@@ -40,6 +40,7 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "纸面与打印区域设置",
             "轨迹规划与小线段前瞻",
             "X/A/B 映射与小线段逼近原则",
+            "绝对位置与手动标零原则",
             "TTL 输出实现（首版采用 MOVE_OP）",
             "验收方案与追溯",
             "版本规划",
@@ -51,6 +52,16 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "用尺测量",
             "S=min(W/Wc, H/Hc)",
             "MOVE_OP",
+            "V0.1-r2",
+            "运动缓冲硬容量为 512 项",
+            "完整安全块",
+            "不执行自动回原",
+            "当前硬件不配置急停",
+            "软件停止，非急停",
+            "D=Dmeas+ΔD",
+            "Xc",
+            "ΔV",
+            "ZAux_Direct_GetRemain_LineBuffer",
         ]
         for phrase in required:
             self.assertIn(phrase, self.full_text)
@@ -59,15 +70,18 @@ class ProductDesignDocumentTests(unittest.TestCase):
         ids = [
             "CON-01",
             "SAFE-01",
+            "SAFE-08",
             "GEO-01",
             "ART-01",
             "PATH-01",
             "PATH-10",
+            "PATH-11",
             "JOB-01",
             "PAR-01",
             "DATA-01",
             "DEMO-01",
             "NFR-01",
+            "NFR-11",
             "ACC-01",
         ]
         for requirement_id in ids:
@@ -83,6 +97,15 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "测距接口",
             "受控低功率",
             "仅 TTL 开/关，还是需要 PWM",
+            "X/A/B 回零",
+            "完成三轴回零",
+            "一键顺序回零",
+            "急停释放",
+            "硬件急停后",
+            "急停锁定",
+            "异常退出后的激光默认状态为关闭",
+            "ACC-03 回零与点动",
+            "跑通安全闭环和核心链路",
         ]
         for phrase in superseded:
             self.assertNotIn(phrase, self.full_text)
@@ -90,6 +113,9 @@ class ProductDesignDocumentTests(unittest.TestCase):
         self.assertIn("所有绘制与空移几何，包括长直线", self.full_text)
         self.assertIn("ZAux_Direct_MoveOp", self.full_text)
         self.assertIn("运动缓冲", self.full_text)
+        self.assertIn("三轴均为绝对值伺服", self.full_text)
+        self.assertIn("无正/负限位和原点开关", self.full_text)
+        self.assertIn("状态未知", self.full_text)
 
     def test_no_authoring_placeholders_or_markdown_leaks(self):
         for token in ("TODO", "TBD", "{{", "}}", "<!--", "**"):
