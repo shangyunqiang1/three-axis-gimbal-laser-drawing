@@ -37,14 +37,20 @@ class ProductDesignDocumentTests(unittest.TestCase):
         required = [
             "产品状态机与安全门",
             "信息架构与页面设计",
+            "纸面与打印区域设置",
             "轨迹规划与小线段前瞻",
+            "X/A/B 映射与小线段逼近原则",
+            "TTL 输出实现（首版采用 MOVE_OP）",
             "验收方案与追溯",
             "版本规划",
             "待确认决策清单",
-            "绘图平面坐标 Xd/Yd",
-            "直线轴 L",
-            "方位轴 A",
-            "俯仰轴 B",
+            "纸面二维坐标 U/V",
+            "X 直线轴",
+            "A 转轴",
+            "B 转轴",
+            "用尺测量",
+            "S=min(W/Wc, H/Hc)",
+            "MOVE_OP",
         ]
         for phrase in required:
             self.assertIn(phrase, self.full_text)
@@ -53,9 +59,10 @@ class ProductDesignDocumentTests(unittest.TestCase):
         ids = [
             "CON-01",
             "SAFE-01",
-            "CAL-01",
+            "GEO-01",
             "ART-01",
             "PATH-01",
+            "PATH-10",
             "JOB-01",
             "PAR-01",
             "DATA-01",
@@ -65,6 +72,24 @@ class ProductDesignDocumentTests(unittest.TestCase):
         ]
         for requirement_id in ids:
             self.assertIn(requirement_id, self.full_text)
+
+    def test_confirmed_motion_model_has_no_superseded_assumptions(self):
+        superseded = [
+            "绘图平面坐标 Xd/Yd",
+            "直线轴 L",
+            "CAL-01",
+            "至少四点标定",
+            "标定档案",
+            "测距接口",
+            "受控低功率",
+            "仅 TTL 开/关，还是需要 PWM",
+        ]
+        for phrase in superseded:
+            self.assertNotIn(phrase, self.full_text)
+
+        self.assertIn("所有绘制与空移几何，包括长直线", self.full_text)
+        self.assertIn("ZAux_Direct_MoveOp", self.full_text)
+        self.assertIn("运动缓冲", self.full_text)
 
     def test_no_authoring_placeholders_or_markdown_leaks(self):
         for token in ("TODO", "TBD", "{{", "}}", "<!--", "**"):
