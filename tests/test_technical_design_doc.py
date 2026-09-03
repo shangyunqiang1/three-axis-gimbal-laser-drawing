@@ -53,18 +53,31 @@ class TechnicalDesignDocumentTests(unittest.TestCase):
 
     def test_product_demo_conflicts_are_resolved(self):
         required = [
-            "产品文档与 Demo 差异",
-            "前端 Demo 是信息架构和交互参考，不是设备行为事实",
-            "D = Dmeas + ΔD",
+            "Demo 对齐结果",
+            "产品设计文档与前端 Demo 冲突时",
+            "前端 Demo 的交互、字段、角色、页面和业务语义优先",
+            "Dcorr=Dref+Dp",
             "U/V→X/A/B",
-            "不允许调用自动回原",
-            "Demo 的 DH 数值仅为占位",
-            "DWG 必须有授权解析器",
+            "伺服自行回零",
+            "程序直接使用伺服坐标",
+            "a/α/d/θ₀",
+            "DXF/DWG",
+            "配方无开关延时",
             "软件停止非急停",
             "软限位非硬限位",
         ]
         for phrase in required:
             self.assertIn(phrase, self.full_text)
+
+        superseded = [
+            "产品安全基线优先，策略接口隔离",
+            "不采用，使用 Dmeas + ΔD",
+            "不允许调用自动回原",
+            "P0 不承诺",
+            "根据已冻结参考策略显示",
+        ]
+        for phrase in superseded:
+            self.assertNotIn(phrase, self.full_text)
 
     def test_control_invariants_and_traceability_are_present(self):
         required = [

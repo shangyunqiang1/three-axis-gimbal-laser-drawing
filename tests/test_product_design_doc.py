@@ -27,6 +27,7 @@ class ProductDesignDocumentTests(unittest.TestCase):
         cls.full_text += "\n" + "\n".join(
             cell.text for table in cls.doc.tables for row in table.rows for cell in row.cells
         )
+        cls.current_source = SOURCE.read_text(encoding="utf-8").split("**变更记录**", 1)[0]
 
     def test_expected_artifacts_exist(self):
         self.assertTrue(SOURCE.exists())
@@ -40,7 +41,7 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "纸面与打印区域设置",
             "轨迹规划与小线段前瞻",
             "X/A/B 映射与小线段逼近原则",
-            "绝对位置与手动标零原则",
+            "伺服回零与直接坐标原则",
             "TTL 输出实现（首版采用 MOVE_OP）",
             "验收方案与追溯",
             "版本规划",
@@ -49,33 +50,37 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "X 直线轴",
             "A 转轴",
             "B 转轴",
-            "用尺测量",
+            "操作员输入的纸面距离",
             "S=min(W/Wc, H/Hc)",
             "MOVE_OP",
-            "V0.1-r4",
+            "V0.1-r5",
             "运动缓冲硬容量为 512 项",
             "完整缓冲块",
-            "不执行自动回原",
+            "回零由伺服本身完成",
             "最终交付不增加硬件急停",
             "软件停止，非急停",
-            "D=Dmeas+ΔD",
+            "Dcorr=Dref+Dp",
             "Xc",
-            "ΔV",
+            "ΔZ",
+            "DXF/DWG",
+            "a/α/d/θ₀",
+            "原点 IN",
+            "正硬限位 IN",
+            "负硬限位 IN",
+            "报警 IN",
             "ZAux_Direct_GetRemain_LineBuffer",
             "工程模式轴调试标准流程",
             "设备与轴调试页",
-            "轴状态、设置、手动标零与动作",
+            "轴状态、设置、伺服回零与动作",
             "Demo2-综合运动",
-            "返回逻辑零位",
             "ZAux_Direct_GetAxisStatus",
             "ZAux_Direct_GetMtype",
             "ZAux_Direct_GetVpSpeed",
             "ZAux_Direct_GetMspeed",
             "ZAux_Direct_Single_Vmove",
-            "ZAux_Direct_Single_MoveAbs",
             "ZAux_Direct_Single_Cancel",
             "ZAux_Direct_Single_Datum",
-            "不直接照搬",
+            "不能由 UI 直接调用 DLL",
             "状态超过 1 s 未更新时标为未知",
         ]
         for phrase in required:
@@ -108,15 +113,11 @@ class ProductDesignDocumentTests(unittest.TestCase):
         superseded = [
             "绘图平面坐标 Xd/Yd",
             "直线轴 L",
-            "CAL-01",
             "至少四点标定",
             "标定档案",
             "测距接口",
             "受控低功率",
             "仅 TTL 开/关，还是需要 PWM",
-            "X/A/B 回零",
-            "完成三轴回零",
-            "一键顺序回零",
             "急停释放",
             "硬件急停后",
             "急停锁定",
@@ -131,17 +132,20 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "安全重启点",
             "从安全点恢复",
             "回到安全位",
-            "回零高速",
-            "回零低速",
+            "D=Dmeas+ΔD",
+            "Xc/ΔV",
+            "DXF+SVG",
+            "P0 仅启用通过验收的 DXF",
         ]
         for phrase in superseded:
-            self.assertNotIn(phrase, self.full_text)
+            self.assertNotIn(phrase, self.current_source)
 
         self.assertIn("所有绘制与空移几何，包括长直线", self.full_text)
         self.assertIn("ZAux_Direct_MoveOp", self.full_text)
         self.assertIn("运动缓冲", self.full_text)
-        self.assertIn("三轴均为绝对值伺服", self.full_text)
-        self.assertIn("无正/负限位和原点开关", self.full_text)
+        self.assertIn("三轴均为 EtherCAT 伺服", self.full_text)
+        self.assertIn("程序直接使用伺服坐标", self.full_text)
+        self.assertIn("原点/正负限位/报警输入", self.full_text)
         self.assertIn("状态未知", self.full_text)
 
     def test_no_authoring_placeholders_or_markdown_leaks(self):
