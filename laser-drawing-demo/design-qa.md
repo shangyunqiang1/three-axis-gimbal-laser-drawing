@@ -24,12 +24,13 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 - Spacing and layout rhythm: the selected design’s left library / central canvas / right parameter sheet arrangement is retained, with a broad central work area and distinct workflow bar. New engineering forms use the same card, field, button, and spacing rhythm rather than copying the dense WinForms grid.
 - Colors and visual tokens: warm white surfaces, cobalt primary actions, green verified states, slate text, and amber boundary copy map consistently to the source’s intent.
 - Image quality and asset fidelity: the selected five-point trajectory is a generated raster asset placed in both the main canvas and pattern list. It has a warm white background and cobalt line treatment; no handcrafted SVG or CSS drawing is used as an asset substitute.
-- Copy and content: labels use X/A/B, `Dmeas`, `D（计算值）`, `W/H`, `Xc`, and `ΔV（上下偏移）`; axis status exposes one `坐标` value only; the axis setting identifies EtherCAT servos; zero-value entry belongs to servo homing; “手动动作” contains only JOG controls; laser delay and TTL terminology are absent; the stop control explicitly says `软件停止（非急停）`.
+- Copy and content: labels use X/A/B, `纸面距离`, `D（计算值）`, `W/H`, `Xc`, and `ΔV（上下偏移）`; axis status exposes one `坐标` value only; the axis setting identifies EtherCAT servos; zero-value entry belongs to servo homing; “手动动作” contains only JOG controls; laser delay and TTL terminology are absent; the stop control explicitly says `软件停止（非急停）`.
+- Pattern sources: the operator sidebar exposes `内置图案` and `自定义图案`; selecting `自定义图案` reveals the `导入 CAD 图` entry for DXF/DWG files.
 - Accessibility and interactions: form fields have associated labels; the selected pattern, preflight transition, start simulation, role switcher, engineer tabs, axis selection, axis-parameter inputs, servo-homing state controls, JOG controls, soft-limit inputs, 0–7 laser-output selector, admin sections, and stop notice are keyboard-reachable native controls.
 
 ## Interaction evidence
 
-- Updating `Dmeas` to `1200.00` immediately updated the read-only calculated `D` to `1200.00`.
+- Updating `纸面距离` to `1200.00` immediately updated the read-only calculated `D` to `1200.00`.
 - `进入预检` revealed all five mock readiness checks and exposed `开始本次演示`.
 - Both “设备工程师” and “维护管理员” role switches rendered their distinct task areas, tabs, and mock actions.
 - The revised axis-status view renders `轴 / 坐标 / 运动状态 / 轴状态 / 回零状态`, then exposes motion type, command/feedback speeds, soft-limit range, and origin/limit/alarm input states for the selected axis. It still contains no absolute-coordinate or logical-coordinate fields.
@@ -48,6 +49,7 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 5. Added Demo2-derived status, parameter, and homing content without adopting the reference project's WinForms layout. Rechecked the browser-rendered axis status, B-axis settings, and X-axis homing completion states; navigation, values, units, and state changes remained visible and usable with no actionable P0/P1/P2 issue.
 6. Rechecked the final build in the Codex in-app Browser at its current desktop viewport. The initial status detail is below the fold but remains reachable; scrolling reveals all homing actions above the reserved bottom spacing. No console warnings or errors were present.
 7. Applied the browser annotations: renamed the tab and heading to “手动动作,” removed the calibration action, moved zero-value input to servo homing, changed the servo type to EtherCAT, removed the pulse-mode row and reference-project copy, and removed laser switch delay. A narrow input-mapping column initially wrapped its labels vertically; the label/input layout was stacked and rechecked after the fix.
+8. Renamed the operator distance field to `纸面距离`, then added a persistent two-level pattern-source selector. Browser verification confirmed that `自定义图案` reveals `导入 CAD 图` with DXF/DWG selection while the built-in library remains available; no console warnings or errors were present.
 
 ## Follow-up polish
 

@@ -61,6 +61,8 @@ function StopNotice({ onStop, message }) {
 
 function Operator({ setMessage }) {
   const [selected, setSelected] = useState(patterns[0]);
+  const [patternSource, setPatternSource] = useState("内置图案");
+  const [importedFile, setImportedFile] = useState("");
   const [step, setStep] = useState(1);
   const [paper, setPaper] = useState({ dmeas: "1000.00", w: "800.00", h: "600.00", xc: "0.00", dv: "0.00" });
   const [checking, setChecking] = useState(false);
@@ -68,6 +70,13 @@ function Operator({ setMessage }) {
   const calculatedDistance = useMemo(() => Number(paper.dmeas || 0).toFixed(2), [paper.dmeas]);
   const update = (field) => (event) => { setPaper({ ...paper, [field]: event.target.value }); setStep(Math.max(step, 2)); };
   const precheck = () => { setChecking(true); setStep(3); setMessage("预检通过：可以开始本次演示"); };
+  const importPattern = (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    setImportedFile(file.name);
+    setSelected(file.name.replace(/\.[^.]+$/, ""));
+    setMessage(`${patternSource}已选择：${file.name}（前端模拟）`);
+  };
 
   return (
     <main className="app-shell">
@@ -76,9 +85,22 @@ function Operator({ setMessage }) {
       </div>
       <section className="operator-grid">
         <aside className="pattern-sidebar">
-          <h2>内置图案</h2>
-          <div className="filter-list"><button className="selected">全部</button><button>几何图形</button><button>徽标图案</button><button>装饰图案</button></div>
-          <div className="pattern-list">{patterns.map((item) => <button className={selected === item ? "pattern-card selected" : "pattern-card"} key={item} onClick={() => setSelected(item)}><img src="/assets/star-trajectory.png" alt="" /><span>{item}</span>{selected === item && <em>已选</em>}</button>)}</div>
+          <h2>图案来源</h2>
+          <div className="pattern-source-tabs" aria-label="图案来源">
+            {["内置图案", "自定义图案"].map((source) => <button key={source} className={patternSource === source ? "selected" : ""} onClick={() => { setPatternSource(source); setImportedFile(""); }}>{source}</button>)}
+          </div>
+          {patternSource === "内置图案" ? <>
+            <div className="filter-list"><button className="selected">全部</button><button>几何图形</button><button>徽标图案</button><button>装饰图案</button></div>
+            <div className="pattern-list">{patterns.map((item) => <button className={selected === item ? "pattern-card selected" : "pattern-card"} key={item} onClick={() => setSelected(item)}><img src="/assets/star-trajectory.png" alt="" /><span>{item}</span>{selected === item && <em>已选</em>}</button>)}</div>
+          </> : <div className="import-panel">
+            <strong>导入 CAD 图</strong>
+            <p>选择 DXF 或 DWG 图纸文件创建自定义图案。</p>
+            <label className="import-button">
+              选择 CAD 文件
+              <input type="file" accept=".dxf,.dwg" onChange={importPattern} />
+            </label>
+            <span className="import-status">{importedFile || "尚未选择文件"}</span>
+          </div>}
         </aside>
         <section className="drawing-stage">
           <div className="stage-title"><span>当前图形：<b>{selected}</b></span><span className="axis-note">纸面坐标 U / V（mm）</span></div>
@@ -87,7 +109,7 @@ function Operator({ setMessage }) {
         </section>
         <aside className="paper-panel">
           <h2>纸面设置</h2><p>请确认感光纸端正、正对设备基准方向。</p>
-          <label>Dmeas <input inputMode="decimal" value={paper.dmeas} onChange={update("dmeas")} /><small>mm</small></label>
+          <label>纸面距离 <input inputMode="decimal" value={paper.dmeas} onChange={update("dmeas")} /><small>mm</small></label>
           <label>D（计算值）<input value={calculatedDistance} readOnly /><small>mm</small></label>
           <div className="two-fields"><label>W（宽度）<input value={paper.w} onChange={update("w")} /><small>mm</small></label><label>H（高度）<input value={paper.h} onChange={update("h")} /><small>mm</small></label></div>
           <label>Xc（中心 X）<input value={paper.xc} onChange={update("xc")} /><small>mm</small></label>

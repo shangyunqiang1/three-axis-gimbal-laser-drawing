@@ -11,6 +11,8 @@ test("implements the three product roles", () => {
 });
 
 test("keeps the documented paper parameter semantics and stop boundary", () => {
+  assert.match(source, /纸面距离/);
+  assert.doesNotMatch(source, />Dmeas\s/);
   assert.match(source, /ΔV（上下偏移）/);
   assert.match(source, /软件停止（非急停）/);
   assert.match(source, /不能替代急停或安全停止/);
@@ -20,6 +22,15 @@ test("keeps the operator's guided core path interactive", () => {
   for (const action of ["选择图案", "纸面设置", "进入预检", "开始本次演示"]) {
     assert.match(source, new RegExp(action));
   }
+});
+
+test("shows all operator pattern sources and frontend import controls", () => {
+  for (const sourceLabel of ["内置图案", "自定义图案", "导入 CAD 图", "选择 CAD 文件"]) {
+    assert.match(source, new RegExp(sourceLabel));
+  }
+  assert.doesNotMatch(source, /自定义图像|选择图像文件/);
+  assert.match(source, /type="file"/);
+  assert.match(source, /\.dxf,\.dwg/);
 });
 
 test("uses the servo coordinate model requested for axis status", () => {
