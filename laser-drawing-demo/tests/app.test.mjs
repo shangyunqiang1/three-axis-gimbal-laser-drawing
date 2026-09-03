@@ -29,26 +29,26 @@ test("uses the servo coordinate model requested for axis status", () => {
   assert.match(source, /不做坐标转换/);
 });
 
-test("supports manual zeroing, soft limits, and selectable laser output", () => {
-  for (const copy of ["JOG−", "JOG+", "点动速度", "点动最大距离", "零点值", "软限位", "激光控制"]) {
+test("supports manual actions, soft limits, and selectable laser output", () => {
+  for (const copy of ["手动动作", "JOG−", "JOG+", "点动速度", "点动最大距离", "软限位", "激光控制"]) {
     assert.match(source, new RegExp(copy));
   }
   assert.match(source, /Array\.from\(\{ length: 8 \}/);
-  assert.doesNotMatch(source, /TTL 输出|TTL 延时/);
+  assert.doesNotMatch(source, /手动标零|刻度对齐，标定为设定零点|TTL 输出|TTL 延时/);
 });
 
-test("maps Demo2 axis status content without copying its interface", () => {
+test("shows controller axis status content without leaking reference-project copy", () => {
   for (const copy of ["运动状态", "运动类型", "命令速度", "反馈速度", "原点输入", "正限位输入", "负限位输入", "报警输入"]) {
     assert.match(source, new RegExp(copy));
   }
-  assert.match(source, /状态字段参考 Demo2-综合运动/);
-  assert.doesNotMatch(source, /命令坐标|反馈坐标/);
+  assert.doesNotMatch(source, /Demo2|命令坐标|反馈坐标/);
 });
 
-test("includes the controller axis settings represented by Demo2", () => {
-  for (const setting of ["轴类型", "脉冲模式", "脉冲当量", "轴速度", "轴加速度", "轴减速度", "S 曲线时间", "快减减速度", "原点 IN", "正硬限位 IN", "负硬限位 IN", "报警 IN"]) {
+test("includes the requested EtherCAT axis settings", () => {
+  for (const setting of ["伺服类型", "EtherCAT", "脉冲当量", "轴速度", "轴加速度", "轴减速度", "S 曲线时间", "快减减速度", "原点 IN", "正硬限位 IN", "负硬限位 IN", "报警 IN"]) {
     assert.match(source, new RegExp(setting));
   }
+  assert.doesNotMatch(source, /脉冲模式|脉冲轴（1）|虚拟轴（0）/);
   assert.match(source, /应用当前轴设置/);
 });
 
@@ -56,7 +56,15 @@ test("models servo-native homing controls and keeps coordinate conversion out", 
   for (const action of ["伺服回零", "回零模式", "回零高速", "回零低速", "开始伺服回零", "停止回零", "清除伺服报警"]) {
     assert.match(source, new RegExp(action));
   }
-  assert.match(source, /页面只下发回零或停止指令并读取结果/);
-  assert.match(source, /不设置坐标，也不做任何坐标转换/);
+  const servoHomeSource = source.slice(source.indexOf("function ServoHome"), source.indexOf("function ManualAction"));
+  const manualActionSource = source.slice(source.indexOf("function ManualAction"), source.indexOf("function SoftLimits"));
+  assert.match(servoHomeSource, /零点值/);
+  assert.doesNotMatch(manualActionSource, /零点值/);
+  assert.match(source, /零点值作为伺服回零参数设置/);
+  assert.match(source, /程序只下发指令并读取结果，不做坐标转换/);
   assert.doesNotMatch(source, /坐标清零/);
+});
+
+test("removes the laser switch delay from the process recipe", () => {
+  assert.doesNotMatch(source, /激光开关延时/);
 });
