@@ -12,6 +12,18 @@ const statusItems = [
   ["运动缓冲区", "可用 512 项"],
 ];
 
+const axisStatusData = {
+  X: { coordinate: "+124.86", unit: "mm", softLimit: "-500.00 ~ +500.00 mm", motion: "停止", motionType: "没有运动", commandSpeed: "0.00 mm/s", feedbackSpeed: "0.00 mm/s", axisState: "正常", homeState: "已完成", datumInput: "IN 0 · OFF", forwardInput: "IN 1 · OFF", reverseInput: "IN 2 · OFF", alarmInput: "IN 3 · OFF" },
+  A: { coordinate: "+2.14", unit: "°", softLimit: "-90.00 ~ +90.00°", motion: "停止", motionType: "没有运动", commandSpeed: "0.00 °/s", feedbackSpeed: "0.00 °/s", axisState: "正常", homeState: "已完成", datumInput: "IN 4 · OFF", forwardInput: "IN 5 · OFF", reverseInput: "IN 6 · OFF", alarmInput: "IN 7 · OFF" },
+  B: { coordinate: "-1.02", unit: "°", softLimit: "-60.00 ~ +60.00°", motion: "停止", motionType: "没有运动", commandSpeed: "0.00 °/s", feedbackSpeed: "0.00 °/s", axisState: "正常", homeState: "已完成", datumInput: "IN 8 · OFF", forwardInput: "IN 9 · OFF", reverseInput: "IN 10 · OFF", alarmInput: "IN 11 · OFF" },
+};
+
+const defaultAxisSettings = {
+  X: { type: "1", pulseMode: "0", units: "1000.00", speed: "100.00", accel: "1000.00", decel: "1000.00", sramp: "0.00", fastDecel: "1000000.00", datumIn: "0", forwardIn: "1", reverseIn: "2", alarmIn: "3" },
+  A: { type: "1", pulseMode: "0", units: "10000.00", speed: "30.00", accel: "300.00", decel: "300.00", sramp: "0.00", fastDecel: "3000.00", datumIn: "4", forwardIn: "5", reverseIn: "6", alarmIn: "7" },
+  B: { type: "1", pulseMode: "0", units: "10000.00", speed: "30.00", accel: "300.00", decel: "300.00", sramp: "0.00", fastDecel: "3000.00", datumIn: "8", forwardIn: "9", reverseIn: "10", alarmIn: "11" },
+};
+
 function StatusBand() {
   return (
     <div className="status-band" aria-label="设备状态">
@@ -89,12 +101,106 @@ function Operator({ setMessage }) {
 }
 
 function AxisStatus() {
-  const rows = [
-    ["X", "+124.86 mm", "-500.00 ~ +500.00 mm", "已标定"],
-    ["A", "+2.14°", "-90.00 ~ +90.00°", "已标定"],
-    ["B", "-1.02°", "-60.00 ~ +60.00°", "已标定"],
-  ];
-  return <><div className="table-head axis-status"><span>轴</span><span>坐标</span><span>软限位</span><span>伺服零点</span><span>伺服状态</span></div>{rows.map((row) => <div className="table-row axis-status" key={row[0]}>{row.map((cell) => <span key={cell}>{cell}</span>)}<strong>无报警</strong></div>)}</>;
+  const [axis, setAxis] = useState("X");
+  const current = axisStatusData[axis];
+  return (
+    <div className="axis-status-panel">
+      <div className="table-head axis-status"><span>轴</span><span>坐标</span><span>运动状态</span><span>轴状态</span><span>回零状态</span></div>
+      {axes.map((item) => {
+        const row = axisStatusData[item];
+        return <button className={`table-row axis-status ${axis === item ? "selected" : ""}`} onClick={() => setAxis(item)} key={item}><span>{item}</span><span>{row.coordinate} {row.unit}</span><span>{row.motion}</span><strong>{row.axisState}</strong><span>{row.homeState}</span></button>;
+      })}
+      <div className="axis-detail">
+        <div className="axis-detail-title"><div><span>当前轴</span><strong>{axis}</strong></div><p>状态字段参考 Demo2-综合运动；本页只显示伺服上报值。</p></div>
+        <div className="metric-grid">
+          <div><span>运动类型</span><strong>{current.motionType}</strong></div>
+          <div><span>命令速度</span><strong>{current.commandSpeed}</strong></div>
+          <div><span>反馈速度</span><strong>{current.feedbackSpeed}</strong></div>
+          <div><span>软限位范围</span><strong>{current.softLimit}</strong></div>
+        </div>
+        <div className="input-state-grid">
+          {[['原点输入', current.datumInput], ['正限位输入', current.forwardInput], ['负限位输入', current.reverseInput], ['报警输入', current.alarmInput]].map(([label, value]) => <div key={label}><span className="io-dot" /> <b>{label}</b><small>{value}</small></div>)}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AxisSettings({ setMessage }) {
+  const [axis, setAxis] = useState("X");
+  const [settings, setSettings] = useState(defaultAxisSettings);
+  const [activeLevel, setActiveLevel] = useState("低电平有效");
+  const current = settings[axis];
+  const update = (field) => (event) => setSettings({ ...settings, [axis]: { ...current, [field]: event.target.value } });
+  return (
+    <div className="axis-settings-panel">
+      <div className="section-intro"><p>按轴配置运动与输入参数。字段沿用 Demo2 的控制器参数含义，当前仅保存到前端模拟状态。</p></div>
+      <div className="axis-picker" aria-label="选择设置轴">{axes.map((item) => <button className={axis === item ? "selected" : ""} onClick={() => setAxis(item)} key={item}>{item} 轴</button>)}</div>
+      <div className="settings-groups">
+        <section>
+          <h3>运动参数</h3>
+          <div className="settings-grid">
+            <label>轴类型<select value={current.type} onChange={update("type")}><option value="1">脉冲轴（1）</option><option value="0">虚拟轴（0）</option></select></label>
+            <label>脉冲模式<select value={current.pulseMode} onChange={update("pulseMode")}><option value="0">脉冲 + 方向，正逻辑（0）</option><option value="1">脉冲 + 方向，负逻辑（1）</option><option value="4">双脉冲，正逻辑（4）</option></select></label>
+            <label>脉冲当量<input value={current.units} onChange={update("units")} /><small>pulse/{currentAxisUnit(axis)}</small></label>
+            <label>轴速度<input value={current.speed} onChange={update("speed")} /><small>{currentAxisUnit(axis)}/s</small></label>
+            <label>轴加速度<input value={current.accel} onChange={update("accel")} /><small>{currentAxisUnit(axis)}/s²</small></label>
+            <label>轴减速度<input value={current.decel} onChange={update("decel")} /><small>{currentAxisUnit(axis)}/s²</small></label>
+            <label>S 曲线时间<input value={current.sramp} onChange={update("sramp")} /><small>ms</small></label>
+            <label>快减减速度<input value={current.fastDecel} onChange={update("fastDecel")} /><small>{currentAxisUnit(axis)}/s²</small></label>
+          </div>
+        </section>
+        <section>
+          <h3>输入映射</h3>
+          <div className="settings-grid input-mapping">
+            <label>原点 IN<input value={current.datumIn} onChange={update("datumIn")} /></label>
+            <label>正硬限位 IN<input value={current.forwardIn} onChange={update("forwardIn")} /></label>
+            <label>负硬限位 IN<input value={current.reverseIn} onChange={update("reverseIn")} /></label>
+            <label>报警 IN<input value={current.alarmIn} onChange={update("alarmIn")} /></label>
+            <label>输入有效状态<select value={activeLevel} onChange={(event) => setActiveLevel(event.target.value)}><option>低电平有效</option><option>高电平有效</option></select></label>
+          </div>
+        </section>
+      </div>
+      <div className="panel-actions"><button onClick={() => setMessage(`${axis} 轴参数已读取（前端模拟）`)}>重新读取</button><button className="primary" onClick={() => setMessage(`${axis} 轴参数已应用（前端模拟）`)}>应用当前轴设置</button></div>
+    </div>
+  );
+}
+
+function currentAxisUnit(axis) {
+  return axis === "X" ? "mm" : "°";
+}
+
+function ServoHome({ setMessage }) {
+  const [axis, setAxis] = useState("X");
+  const [mode, setMode] = useState("4");
+  const [highSpeed, setHighSpeed] = useState("100.00");
+  const [lowSpeed, setLowSpeed] = useState("10.00");
+  const [homeStates, setHomeStates] = useState({ X: "待命", A: "待命", B: "待命" });
+  const state = homeStates[axis];
+  const status = axisStatusData[axis];
+  const setAxisState = (value) => setHomeStates({ ...homeStates, [axis]: value });
+  const startHome = () => { setAxisState("回零中"); setMessage(`${axis} 轴伺服回零已启动（前端模拟）`); };
+  const stopHome = () => { setAxisState("已停止"); setMessage(`${axis} 轴回零已停止（前端模拟）`); };
+  const finishHome = () => { setAxisState("已完成"); setMessage(`${axis} 轴伺服回零完成（前端模拟）`); };
+  return (
+    <div className="home-panel">
+      <div className="home-callout"><b>伺服本身回零</b><p>页面只下发回零或停止指令并读取结果；不设置坐标，也不做任何坐标转换。</p></div>
+      <div className="axis-picker" aria-label="选择回零轴">{axes.map((item) => <button className={axis === item ? "selected" : ""} onClick={() => setAxis(item)} key={item}>{item} 轴</button>)}</div>
+      <div className="home-layout">
+        <div className="home-settings">
+          <label>回零模式<select value={mode} onChange={(event) => setMode(event.target.value)}><option value="4">模式 4（设备配置）</option><option value="3">模式 3（设备配置）</option><option value="1">模式 1（设备配置）</option></select></label>
+          <label>回零高速<input value={highSpeed} onChange={(event) => setHighSpeed(event.target.value)} /><small>{currentAxisUnit(axis)}/s</small></label>
+          <label>回零低速<input value={lowSpeed} onChange={(event) => setLowSpeed(event.target.value)} /><small>{currentAxisUnit(axis)}/s</small></label>
+          <label>输入有效状态<select defaultValue="低电平有效"><option>低电平有效</option><option>高电平有效</option></select></label>
+        </div>
+        <div className="home-status-card">
+          <div className="home-state"><span className={state === "回零中" ? "home-state-dot running" : "home-state-dot"} /><div><small>{axis} 轴回零状态</small><strong>{state}</strong></div></div>
+          <dl><dt>坐标</dt><dd>{state === "已完成" ? `0.00 ${status.unit}` : `${status.coordinate} ${status.unit}`}</dd><dt>原点输入</dt><dd>{status.datumInput}</dd><dt>正 / 负限位</dt><dd>{status.forwardInput} / {status.reverseInput}</dd><dt>报警输入</dt><dd>{status.alarmInput}</dd></dl>
+        </div>
+      </div>
+      <div className="home-actions"><button className="primary" onClick={startHome}>开始伺服回零</button><button onClick={stopHome}>停止回零</button><button onClick={() => setMessage(`${axis} 轴伺服报警清除已请求（前端模拟）`)}>清除伺服报警</button>{state === "回零中" && <button className="simulate-complete" onClick={finishHome}>模拟回零完成</button>}</div>
+    </div>
+  );
 }
 
 function ManualZero({ setMessage }) {
@@ -167,14 +273,14 @@ function LaserControl({ setMessage }) {
 
 function Engineer({ setMessage }) {
   const [tab, setTab] = useState("轴状态");
-  const tabs = ["轴状态", "手动标零", "软限位", "工艺配方", "激光控制"];
+  const tabs = ["轴状态", "轴设置", "伺服回零", "手动标零", "软限位", "工艺配方", "激光控制"];
   return (
     <main className="workspace">
       <div className="workspace-heading"><div><span>设备工程师</span><h1>设备与轴调试</h1><p>伺服完成回零并直接提供坐标，程序不做坐标转换。</p></div><button className="primary compact" onClick={() => setMessage("已读取控制器状态（前端模拟）")}>读取设备状态</button></div>
       <div className="workspace-tabs">{tabs.map((item) => <button className={tab === item ? "selected" : ""} onClick={() => setTab(item)} key={item}>{item}</button>)}</div>
       <section className="engineer-grid">
-        <div className="data-table"><h2>{tab}</h2>{tab === "轴状态" && <AxisStatus />}{tab === "手动标零" && <ManualZero setMessage={setMessage} />}{tab === "软限位" && <SoftLimits setMessage={setMessage} />}{tab === "工艺配方" && <Recipe setMessage={setMessage} />}{tab === "激光控制" && <LaserControl setMessage={setMessage} />}</div>
-        <aside className="engineering-note"><h2>受控操作提示</h2><ul><li>回零由伺服本身完成。</li><li>程序直接使用伺服坐标，不做坐标转换。</li><li>手动标零后再设置软限位。</li><li>软件停止不等同于急停。</li></ul><button onClick={() => setMessage("已生成演示诊断摘要")}>查看诊断摘要</button></aside>
+        <div className="data-table"><h2>{tab}</h2>{tab === "轴状态" && <AxisStatus />}{tab === "轴设置" && <AxisSettings setMessage={setMessage} />}{tab === "伺服回零" && <ServoHome setMessage={setMessage} />}{tab === "手动标零" && <ManualZero setMessage={setMessage} />}{tab === "软限位" && <SoftLimits setMessage={setMessage} />}{tab === "工艺配方" && <Recipe setMessage={setMessage} />}{tab === "激光控制" && <LaserControl setMessage={setMessage} />}</div>
+        <aside className="engineering-note"><h2>受控操作提示</h2><ul><li>回零由伺服本身完成，程序只下发指令并读取结果。</li><li>程序直接使用伺服坐标，不做坐标转换。</li><li>轴参数修改需先读取，再按单轴应用。</li><li>手动标零后再设置软限位。</li><li>软件停止不等同于急停。</li></ul><button onClick={() => setMessage("已生成演示诊断摘要")}>查看诊断摘要</button></aside>
       </section>
     </main>
   );
