@@ -52,7 +52,7 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "用尺测量",
             "S=min(W/Wc, H/Hc)",
             "MOVE_OP",
-            "V0.1-r3",
+            "V0.1-r4",
             "运动缓冲硬容量为 512 项",
             "完整缓冲块",
             "不执行自动回原",
@@ -62,6 +62,21 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "Xc",
             "ΔV",
             "ZAux_Direct_GetRemain_LineBuffer",
+            "工程模式轴调试标准流程",
+            "设备与轴调试页",
+            "轴状态、设置、手动标零与动作",
+            "Demo2-综合运动",
+            "返回逻辑零位",
+            "ZAux_Direct_GetAxisStatus",
+            "ZAux_Direct_GetMtype",
+            "ZAux_Direct_GetVpSpeed",
+            "ZAux_Direct_GetMspeed",
+            "ZAux_Direct_Single_Vmove",
+            "ZAux_Direct_Single_MoveAbs",
+            "ZAux_Direct_Single_Cancel",
+            "ZAux_Direct_Single_Datum",
+            "不直接照搬",
+            "状态超过 1 s 未更新时标为未知",
         ]
         for phrase in required:
             self.assertIn(phrase, self.full_text)
@@ -71,6 +86,8 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "CON-01",
             "SAFE-01",
             "SAFE-08",
+            "AXIS-01",
+            "AXIS-12",
             "GEO-01",
             "ART-01",
             "PATH-01",
@@ -113,6 +130,9 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "总安全状态",
             "安全重启点",
             "从安全点恢复",
+            "回到安全位",
+            "回零高速",
+            "回零低速",
         ]
         for phrase in superseded:
             self.assertNotIn(phrase, self.full_text)

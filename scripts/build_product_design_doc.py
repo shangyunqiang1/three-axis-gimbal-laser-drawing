@@ -471,7 +471,7 @@ def set_core_properties(doc):
     props.subject = "上位机软件产品需求、交互、安全、轨迹规划与验收基线"
     props.author = "项目组"
     props.keywords = "三轴云台, 激光绘图, CAD, 轨迹规划, 产品需求"
-    props.comments = "V0.1-r3 需求评审稿：最终交付不增加硬件急停、软件停止非急停、受控运行边界"
+    props.comments = "V0.1-r4 需求评审稿：Demo2 轴状态、参数设置、手动标零与动作控制"
 
 
 def build():
