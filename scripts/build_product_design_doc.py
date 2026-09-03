@@ -181,7 +181,11 @@ def add_page_field(paragraph):
     set_run_font(tail, size=8.5, color=MUTED)
 
 
-def configure_document(doc: Document):
+def configure_document(
+    doc: Document,
+    *,
+    header_text="三轴云台激光绘图上位机软件  |  功能与产品设计",
+):
     section = doc.sections[0]
     section.page_width = Inches(8.5)
     section.page_height = Inches(11)
@@ -248,7 +252,7 @@ def configure_document(doc: Document):
     hp = header.paragraphs[0]
     hp.text = ""
     hp.paragraph_format.space_after = Pt(0)
-    run = hp.add_run("三轴云台激光绘图上位机软件  |  功能与产品设计")
+    run = hp.add_run(header_text)
     set_run_font(run, size=8.5, color=MUTED)
 
     footer = section.footer
@@ -372,15 +376,39 @@ def add_callout(doc, text):
     add_inline(p, text, default_size=10.5)
 
 
-def add_kicker(doc):
+def add_kicker(doc, text="PRODUCT REQUIREMENTS  /  需求评审稿"):
     p = doc.add_paragraph()
     p.paragraph_format.space_before = Pt(10)
     p.paragraph_format.space_after = Pt(4)
-    r = p.add_run("PRODUCT REQUIREMENTS  /  需求评审稿")
+    r = p.add_run(text)
     set_run_font(r, size=9, bold=True, color=BRAND_RED)
 
 
-def render_markdown(doc, text):
+def add_code_block(doc, lines):
+    p = doc.add_paragraph()
+    p.paragraph_format.left_indent = Inches(0.15)
+    p.paragraph_format.right_indent = Inches(0.08)
+    p.paragraph_format.space_before = Pt(5)
+    p.paragraph_format.space_after = Pt(10)
+    p.paragraph_format.line_spacing = 1.0
+    p_pr = p._p.get_or_add_pPr()
+    shd = OxmlElement("w:shd")
+    shd.set(qn("w:fill"), "F6F8FA")
+    p_pr.append(shd)
+    for index, line in enumerate(lines):
+        if index:
+            p.add_run().add_break()
+        run = p.add_run(line or " ")
+        set_run_font(run, size=8.3, color=DARK_BLUE, code=True)
+
+
+def render_markdown(
+    doc,
+    text,
+    *,
+    kicker="PRODUCT REQUIREMENTS  /  需求评审稿",
+    subtitle_text="软件产品需求、交互、安全、运动规划与验收基线",
+):
     lines = text.splitlines()
     i = 0
     title_seen = False
@@ -401,17 +429,28 @@ def render_markdown(doc, text):
             p.paragraph_format.space_after = Pt(8)
             i += 1
             continue
+        if stripped.startswith("```"):
+            i += 1
+            code_lines = []
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                code_lines.append(lines[i].rstrip())
+                i += 1
+            if i >= len(lines):
+                raise ValueError("Unclosed Markdown code fence")
+            i += 1
+            add_code_block(doc, code_lines)
+            continue
         heading = re.match(r"^(#{1,4})\s+(.+)$", stripped)
         if heading:
             level = len(heading.group(1))
             text_value = heading.group(2)
             if level == 1 and not title_seen:
-                add_kicker(doc)
+                add_kicker(doc, kicker)
                 p = doc.add_paragraph(style="Title")
                 add_inline(p, text_value, default_size=24)
                 subtitle = doc.add_paragraph()
                 subtitle.paragraph_format.space_after = Pt(16)
-                r = subtitle.add_run("软件产品需求、交互、安全、运动规划与验收基线")
+                r = subtitle.add_run(subtitle_text)
                 set_run_font(r, size=11, color=MUTED)
                 title_seen = True
             else:
