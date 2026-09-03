@@ -35,7 +35,7 @@ class ProductDesignDocumentTests(unittest.TestCase):
 
     def test_required_sections_and_decisions_are_present(self):
         required = [
-            "产品状态机与安全门",
+            "产品状态机与启动预检",
             "信息架构与页面设计",
             "纸面与打印区域设置",
             "轨迹规划与小线段前瞻",
@@ -52,11 +52,11 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "用尺测量",
             "S=min(W/Wc, H/Hc)",
             "MOVE_OP",
-            "V0.1-r2",
+            "V0.1-r3",
             "运动缓冲硬容量为 512 项",
-            "完整安全块",
+            "完整缓冲块",
             "不执行自动回原",
-            "当前硬件不配置急停",
+            "最终交付不增加硬件急停",
             "软件停止，非急停",
             "D=Dmeas+ΔD",
             "Xc",
@@ -106,6 +106,13 @@ class ProductDesignDocumentTests(unittest.TestCase):
             "异常退出后的激光默认状态为关闭",
             "ACC-03 回零与点动",
             "跑通安全闭环和核心链路",
+            "是否增设硬件急停",
+            "是否增加能直接关光的硬件急停",
+            "安全块",
+            "安全门",
+            "总安全状态",
+            "安全重启点",
+            "从安全点恢复",
         ]
         for phrase in superseded:
             self.assertNotIn(phrase, self.full_text)
