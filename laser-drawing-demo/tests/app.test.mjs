@@ -21,3 +21,18 @@ test("keeps the operator's guided core path interactive", () => {
     assert.match(source, new RegExp(action));
   }
 });
+
+test("uses the servo coordinate model requested for axis status", () => {
+  assert.match(source, /<span>坐标<\/span>/);
+  assert.doesNotMatch(source, /绝对位置|逻辑坐标/);
+  assert.match(source, /回零由伺服本身完成/);
+  assert.match(source, /不做坐标转换/);
+});
+
+test("supports manual zeroing, soft limits, and selectable laser output", () => {
+  for (const copy of ["JOG−", "JOG+", "点动速度", "点动最大距离", "零点值", "软限位", "激光控制"]) {
+    assert.match(source, new RegExp(copy));
+  }
+  assert.match(source, /Array\.from\(\{ length: 8 \}/);
+  assert.doesNotMatch(source, /TTL 输出|TTL 延时/);
+});
