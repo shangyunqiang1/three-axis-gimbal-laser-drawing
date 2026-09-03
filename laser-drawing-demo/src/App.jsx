@@ -1,7 +1,14 @@
 import { useEffect, useState } from "react";
+import { validatePaperSetup } from "./preflight.js";
 
 const roles = ["演示操作员", "设备工程师", "维护管理员"];
-const patterns = ["五角星", "莲花", "旋涡", "爱心", "雪花"];
+const patterns = [
+  { id: "star", name: "五角星", size: "420 × 400 mm", duration: "2 分 40 秒", recipe: "演示", asset: "/assets/star-trajectory.png" },
+  { id: "lotus", name: "莲花", size: "500 × 500 mm", duration: "3 分 10 秒", recipe: "精细", asset: "/assets/gear-trajectory.png" },
+  { id: "spiral", name: "旋涡", size: "460 × 460 mm", duration: "2 分 55 秒", recipe: "演示", asset: "/assets/star-trajectory.png" },
+  { id: "heart", name: "爱心", size: "460 × 420 mm", duration: "2 分 48 秒", recipe: "演示", asset: "/assets/gear-trajectory.png" },
+  { id: "snowflake", name: "雪花", size: "520 × 520 mm", duration: "3 分 25 秒", recipe: "精细", asset: "/assets/star-trajectory.png" },
+];
 const axes = ["X", "A", "B"];
 const laserOutputs = Array.from({ length: 8 }, (_, index) => `输出 ${index}`);
 const statusItems = [
@@ -24,10 +31,10 @@ const defaultAxisSettings = {
   B: { type: "EtherCAT", units: "10000.00", speed: "30.00", accel: "300.00", decel: "300.00", sramp: "0.00", fastDecel: "3000.00", datumIn: "8", forwardIn: "9", reverseIn: "10", alarmIn: "11" },
 };
 
-function StatusBand() {
+function StatusBand({ jobState }) {
   return (
     <div className="status-band" aria-label="设备状态">
-      {statusItems.map(([title, value]) => (
+      {[...statusItems, ["作业状态", jobState]].map(([title, value]) => (
         <div className="status-token" key={title}>
           <span className="status-dot" aria-hidden="true" />
           <span><b>{title}</b><small>{value}</small></span>
@@ -59,24 +66,50 @@ function StopNotice({ onStop, message }) {
   );
 }
 
-function Operator({ setMessage, paperDistance, setPaperDistance }) {
-  const [selected, setSelected] = useState(patterns[0]);
+function Operator({ setMessage, paperDistance, setPaperDistance, jobState, setJobState }) {
+  const [selectedId, setSelectedId] = useState(patterns[0].id);
   const [patternSource, setPatternSource] = useState("内置图案");
   const [importedFile, setImportedFile] = useState("");
   const [step, setStep] = useState(1);
   const [paper, setPaper] = useState({ w: "800.00", h: "600.00", xc: "0.00", dz: "0.00" });
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
-  const update = (field) => (event) => { setPaper({ ...paper, [field]: event.target.value }); setStep(Math.max(step, 2)); };
-  const updatePaperDistance = (event) => { setPaperDistance(event.target.value); setStep(Math.max(step, 2)); };
-  const precheck = () => { setChecking(true); setStep(3); setMessage("预检通过：可以开始本次演示"); };
+  const [precheckIssues, setPrecheckIssues] = useState([]);
+  const selectedPattern = patterns.find((pattern) => pattern.id === selectedId) ?? patterns[0];
+  const invalidatePrecheck = () => {
+    setChecking(false);
+    setPrecheckIssues([]);
+    if (!running) setJobState("待预检");
+  };
+  const update = (field) => (event) => { setPaper({ ...paper, [field]: event.target.value }); setStep(Math.max(step, 2)); invalidatePrecheck(); };
+  const updatePaperDistance = (event) => { setPaperDistance(event.target.value); setStep(Math.max(step, 2)); invalidatePrecheck(); };
+  const precheck = () => {
+    const errors = validatePaperSetup(paperDistance, paper);
+    setPrecheckIssues(errors);
+    setStep(3);
+    if (errors.length) {
+      setChecking(false);
+      setJobState("预检未通过");
+      setMessage(`预检未通过：${errors[0]}`);
+      return;
+    }
+    setChecking(true);
+    setJobState("预检通过");
+    setMessage("预检通过：可以开始本次演示");
+  };
   const importPattern = (event) => {
     const file = event.target.files?.[0];
     if (!file) return;
     setImportedFile(file.name);
-    setSelected(file.name.replace(/\.[^.]+$/, ""));
+    setSelectedId("custom");
+    invalidatePrecheck();
     setMessage(`${patternSource}已选择：${file.name}（前端模拟）`);
   };
+  const selectedName = selectedId === "custom" ? importedFile.replace(/\.[^.]+$/, "") : selectedPattern.name;
+  const selectedAsset = selectedId === "custom" ? "/assets/gear-trajectory.png" : selectedPattern.asset;
+  useEffect(() => {
+    if (jobState === "已停止" || jobState === "已完成") setRunning(false);
+  }, [jobState]);
 
   return (
     <main className="app-shell">
@@ -91,7 +124,7 @@ function Operator({ setMessage, paperDistance, setPaperDistance }) {
           </div>
           {patternSource === "内置图案" ? <>
             <div className="filter-list"><button className="selected">全部</button><button>几何图形</button><button>徽标图案</button><button>装饰图案</button></div>
-            <div className="pattern-list">{patterns.map((item) => <button className={selected === item ? "pattern-card selected" : "pattern-card"} key={item} onClick={() => setSelected(item)}><img src="/assets/star-trajectory.png" alt="" /><span>{item}</span>{selected === item && <em>已选</em>}</button>)}</div>
+            <div className="pattern-list">{patterns.map((item) => <button className={selectedId === item.id ? "pattern-card selected" : "pattern-card"} key={item.id} onClick={() => { setSelectedId(item.id); invalidatePrecheck(); }}><img src={item.asset} alt="" /><span>{item.name}</span><small>{item.size} · {item.duration}</small><small>推荐：{item.recipe}</small>{selectedId === item.id && <em>已选</em>}</button>)}</div>
           </> : <div className="import-panel">
             <strong>导入 CAD 图</strong>
             <p>选择 DXF 或 DWG 图纸文件创建自定义图案。</p>
@@ -103,9 +136,9 @@ function Operator({ setMessage, paperDistance, setPaperDistance }) {
           </div>}
         </aside>
         <section className="drawing-stage">
-          <div className="stage-title"><span>当前图形：<b>{selected}</b></span></div>
-          <div className="canvas"><img src="/assets/star-trajectory.png" alt={`${selected} 绘制轨迹预览`} /></div>
-          <div className="legend"><span><b className="line solid" />绘制轨迹</span><span><b className="line dashed" />空移轨迹</span><span>预计 2 分 40 秒</span></div>
+          <div className="stage-title"><span>当前图形：<b>{selectedName || "尚未选择"}</b></span><small>{selectedId === "custom" ? "自定义图案 · 演示配方" : `${selectedPattern.size} · 推荐${selectedPattern.recipe}配方`}</small></div>
+          <div className="canvas"><img src={selectedAsset} alt={`${selectedName || "CAD 图"}绘制轨迹预览`} /></div>
+          <div className="legend"><span><b className="line solid" />绘制轨迹</span><span><b className="line dashed" />空移轨迹</span><span>预计 {selectedId === "custom" ? "待规划" : selectedPattern.duration}</span></div>
         </section>
         <aside className="paper-panel">
           <h2>纸面设置</h2><p>请确认感光纸端正、正对设备基准方向。</p>
@@ -113,7 +146,7 @@ function Operator({ setMessage, paperDistance, setPaperDistance }) {
           <div className="two-fields"><label>W（宽度）<input value={paper.w} onChange={update("w")} /><small>mm</small></label><label>H（高度）<input value={paper.h} onChange={update("h")} /><small>mm</small></label></div>
           <label>Xc（中心 X）<input value={paper.xc} onChange={update("xc")} /><small>mm</small></label>
           <label>ΔZ（上下偏移）<input value={paper.dz} onChange={update("dz")} /><small>mm</small></label>
-          {!checking ? <button className="primary" onClick={precheck}>进入预检</button> : <><div className="precheck">{statusItems.map(([title, value]) => <span key={title}><b>通过</b>{title}：{value}</span>)}</div><button className="primary" onClick={() => { setRunning(true); setMessage("演示已开始（前端模拟）"); }}>{running ? "演示运行中（模拟）" : "开始本次演示"}</button></>}
+          {!checking ? <><button className="primary" onClick={precheck}>进入预检</button>{precheckIssues.length > 0 && <div className="precheck failed" role="alert">{precheckIssues.map((issue) => <span key={issue}><b>修正</b>{issue}</span>)}</div>}</> : <><div className="precheck">{[...statusItems, ["纸面与打印区域", "参数有效"]].map(([title, value]) => <span key={title}><b>通过</b>{title}：{value}</span>)}</div><button className="primary" disabled={running} onClick={() => { setRunning(true); setJobState("运行中"); setMessage("演示已开始（前端模拟）"); }}>{running ? "演示运行中（模拟）" : "开始本次演示"}</button>{running && <button className="secondary-action" onClick={() => { setRunning(false); setJobState("已完成"); setMessage("演示已完成，TTL 已关闭（前端模拟）"); }}>完成模拟演示</button>}</>}
           <button className="engineer-link" onClick={() => setMessage("工程设置仅在设备工程师角色下开放")}>工程设置</button>
         </aside>
       </section>
@@ -360,10 +393,15 @@ export function App() {
   const [role, setRole] = useState("演示操作员");
   const [message, setMessage] = useState("");
   const [paperDistance, setPaperDistance] = useState("1000.00");
+  const [jobState, setJobState] = useState("就绪");
   useEffect(() => {
     if (!message) return undefined;
     const timer = window.setTimeout(() => setMessage(""), 2800);
     return () => window.clearTimeout(timer);
   }, [message]);
-  return <><Topbar role={role} setRole={setRole} /><StatusBand />{role === "演示操作员" ? <Operator setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} /> : role === "设备工程师" ? <Engineer setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} /> : <Administrator setMessage={setMessage} />}<StopNotice onStop={() => setMessage("已请求软件停止（前端模拟，未连接真实设备）")} message={message} /></>;
+  const stopJob = () => {
+    setJobState("已停止");
+    setMessage("已请求软件停止，模拟 TTL 已关闭且运动缓冲已清空（未连接真实设备）");
+  };
+  return <><Topbar role={role} setRole={setRole} /><StatusBand jobState={jobState} />{role === "演示操作员" ? <Operator setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} jobState={jobState} setJobState={setJobState} /> : role === "设备工程师" ? <Engineer setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} /> : <Administrator setMessage={setMessage} />}<StopNotice onStop={stopJob} message={message} /></>;
 }

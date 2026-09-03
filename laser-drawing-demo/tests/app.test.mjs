@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
+import { validatePaperSetup } from "../src/preflight.js";
 
 const source = await readFile(new URL("../src/App.jsx", import.meta.url), "utf8");
 
@@ -90,4 +91,12 @@ test("adds mechanism calibration with DH and paper-distance correction", () => {
   assert.match(source, /基准纸面距离 \+ 实测纸面距离/);
   assert.match(source, /Number\(referenceDistance\) \+ Number\(paperDistance\)/);
   assert.match(source, /MechanismCalibration setMessage=\{setMessage\} paperDistance=\{paperDistance\} setPaperDistance=\{setPaperDistance\}/);
+});
+
+test("validates paper setup before the demo can start", () => {
+  assert.deepEqual(validatePaperSetup("1000", { w: "800", h: "600", xc: "0", dz: "0" }), []);
+  assert.match(validatePaperSetup("400", { w: "800", h: "600", xc: "0", dz: "0" }).join("\n"), /500–2000/);
+  assert.match(validatePaperSetup("1000", { w: "1200", h: "600", xc: "0", dz: "0" }).join("\n"), /打印区域宽度超出 X 轴软限位/);
+  assert.match(validatePaperSetup("1000", { w: "800", h: "0", xc: "0", dz: "not-a-number" }).join("\n"), /H（高度）必须大于 0/);
+  assert.match(validatePaperSetup("1000", { w: "800", h: "600", xc: "0", dz: "not-a-number" }).join("\n"), /ΔZ（上下偏移）必须为有效数字/);
 });
