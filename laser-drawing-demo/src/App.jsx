@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 
 const roles = ["演示操作员", "设备工程师", "维护管理员"];
 const patterns = ["五角星", "莲花", "旋涡", "爱心", "雪花"];
@@ -64,10 +64,9 @@ function Operator({ setMessage }) {
   const [patternSource, setPatternSource] = useState("内置图案");
   const [importedFile, setImportedFile] = useState("");
   const [step, setStep] = useState(1);
-  const [paper, setPaper] = useState({ dmeas: "1000.00", w: "800.00", h: "600.00", xc: "0.00", dv: "0.00" });
+  const [paper, setPaper] = useState({ dmeas: "1000.00", w: "800.00", h: "600.00", xc: "0.00", dz: "0.00" });
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
-  const calculatedDistance = useMemo(() => Number(paper.dmeas || 0).toFixed(2), [paper.dmeas]);
   const update = (field) => (event) => { setPaper({ ...paper, [field]: event.target.value }); setStep(Math.max(step, 2)); };
   const precheck = () => { setChecking(true); setStep(3); setMessage("预检通过：可以开始本次演示"); };
   const importPattern = (event) => {
@@ -110,10 +109,9 @@ function Operator({ setMessage }) {
         <aside className="paper-panel">
           <h2>纸面设置</h2><p>请确认感光纸端正、正对设备基准方向。</p>
           <label>纸面距离 <input inputMode="decimal" value={paper.dmeas} onChange={update("dmeas")} /><small>mm</small></label>
-          <label>D（计算值）<input value={calculatedDistance} readOnly /><small>mm</small></label>
           <div className="two-fields"><label>W（宽度）<input value={paper.w} onChange={update("w")} /><small>mm</small></label><label>H（高度）<input value={paper.h} onChange={update("h")} /><small>mm</small></label></div>
           <label>Xc（中心 X）<input value={paper.xc} onChange={update("xc")} /><small>mm</small></label>
-          <label>ΔV（上下偏移）<input value={paper.dv} onChange={update("dv")} /><small>mm</small></label>
+          <label>ΔZ（上下偏移）<input value={paper.dz} onChange={update("dz")} /><small>mm</small></label>
           {!checking ? <button className="primary" onClick={precheck}>进入预检</button> : <><div className="precheck">{statusItems.map(([title, value]) => <span key={title}><b>通过</b>{title}：{value}</span>)}</div><button className="primary" onClick={() => { setRunning(true); setMessage("演示已开始（前端模拟）"); }}>{running ? "演示运行中（模拟）" : "开始本次演示"}</button></>}
           <button className="engineer-link" onClick={() => setMessage("工程设置仅在设备工程师角色下开放")}>工程设置</button>
         </aside>

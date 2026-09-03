@@ -10,7 +10,7 @@
 
 ## Full-view comparison evidence
 
-The implementation preserves the selected design’s major structure: three-step workflow at the top, pattern library on the left, a centered trajectory canvas, paper settings on the right, a compact always-visible software-stop boundary, and a status strip above the work area. The requested ΔV copy reads `ΔV（上下偏移）` with an `mm` unit.
+The implementation preserves the selected design’s major structure: three-step workflow at the top, pattern library on the left, a centered trajectory canvas, paper settings on the right, a compact always-visible software-stop boundary, and a status strip above the work area. The vertical offset reads `ΔZ（上下偏移）` with an `mm` unit.
 
 Focused review was required for the paper-parameter area, persistent stop boundary, engineer axis table, axis-settings editor, servo-homing controls, manual-action controls, process recipe, soft-limit editor, and laser-control output selector because they contain device-specific terminology and actions.
 
@@ -24,13 +24,13 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 - Spacing and layout rhythm: the selected design’s left library / central canvas / right parameter sheet arrangement is retained, with a broad central work area and distinct workflow bar. New engineering forms use the same card, field, button, and spacing rhythm rather than copying the dense WinForms grid.
 - Colors and visual tokens: warm white surfaces, cobalt primary actions, green verified states, slate text, and amber boundary copy map consistently to the source’s intent.
 - Image quality and asset fidelity: the selected five-point trajectory is a generated raster asset placed in both the main canvas and pattern list. It has a warm white background and cobalt line treatment; no handcrafted SVG or CSS drawing is used as an asset substitute.
-- Copy and content: labels use X/A/B, `纸面距离`, `D（计算值）`, `W/H`, `Xc`, and `ΔV（上下偏移）`; axis status exposes one `坐标` value only; the axis setting identifies EtherCAT servos; zero-value entry belongs to servo homing; “手动动作” contains only JOG controls; laser delay and TTL terminology are absent; the stop control explicitly says `软件停止（非急停）`.
+- Copy and content: labels use X/A/B, `纸面距离`, `W/H`, `Xc`, and `ΔZ（上下偏移）`; the calculated-D row is absent; axis status exposes one `坐标` value only; the axis setting identifies EtherCAT servos; zero-value entry belongs to servo homing; “手动动作” contains only JOG controls; laser delay and TTL terminology are absent; the stop control explicitly says `软件停止（非急停）`.
 - Pattern sources: the operator sidebar exposes `内置图案` and `自定义图案`; selecting `自定义图案` reveals the `导入 CAD 图` entry for DXF/DWG files.
 - Accessibility and interactions: form fields have associated labels; the selected pattern, preflight transition, start simulation, role switcher, engineer tabs, axis selection, axis-parameter inputs, servo-homing state controls, JOG controls, soft-limit inputs, 0–7 laser-output selector, admin sections, and stop notice are keyboard-reachable native controls.
 
 ## Interaction evidence
 
-- Updating `纸面距离` to `1200.00` immediately updated the read-only calculated `D` to `1200.00`.
+- Updating `纸面距离` remains a direct front-end form interaction without a secondary calculated-distance field.
 - `进入预检` revealed all five mock readiness checks and exposed `开始本次演示`.
 - Both “设备工程师” and “维护管理员” role switches rendered their distinct task areas, tabs, and mock actions.
 - The revised axis-status view renders `轴 / 坐标 / 运动状态 / 轴状态 / 回零状态`, then exposes motion type, command/feedback speeds, soft-limit range, and origin/limit/alarm input states for the selected axis. It still contains no absolute-coordinate or logical-coordinate fields.
@@ -50,6 +50,7 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 6. Rechecked the final build in the Codex in-app Browser at its current desktop viewport. The initial status detail is below the fold but remains reachable; scrolling reveals all homing actions above the reserved bottom spacing. No console warnings or errors were present.
 7. Applied the browser annotations: renamed the tab and heading to “手动动作,” removed the calibration action, moved zero-value input to servo homing, changed the servo type to EtherCAT, removed the pulse-mode row and reference-project copy, and removed laser switch delay. A narrow input-mapping column initially wrapped its labels vertically; the label/input layout was stacked and rechecked after the fix.
 8. Renamed the operator distance field to `纸面距离`, then added a persistent two-level pattern-source selector. Browser verification confirmed that `自定义图案` reveals `导入 CAD 图` with DXF/DWG selection while the built-in library remains available; no console warnings or errors were present.
+9. Removed the calculated `D` field and renamed the vertical offset from `ΔV` to `ΔZ`, preserving the existing paper-settings layout and input behavior.
 
 ## Follow-up polish
 

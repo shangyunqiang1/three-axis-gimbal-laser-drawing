@@ -13,7 +13,8 @@ test("implements the three product roles", () => {
 test("keeps the documented paper parameter semantics and stop boundary", () => {
   assert.match(source, /纸面距离/);
   assert.doesNotMatch(source, />Dmeas\s/);
-  assert.match(source, /ΔV（上下偏移）/);
+  assert.match(source, /ΔZ（上下偏移）/);
+  assert.doesNotMatch(source, /D（计算值）|ΔV（上下偏移）/);
   assert.match(source, /软件停止（非急停）/);
   assert.match(source, /不能替代急停或安全停止/);
 });
