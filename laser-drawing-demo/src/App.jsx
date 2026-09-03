@@ -59,15 +59,16 @@ function StopNotice({ onStop, message }) {
   );
 }
 
-function Operator({ setMessage }) {
+function Operator({ setMessage, paperDistance, setPaperDistance }) {
   const [selected, setSelected] = useState(patterns[0]);
   const [patternSource, setPatternSource] = useState("内置图案");
   const [importedFile, setImportedFile] = useState("");
   const [step, setStep] = useState(1);
-  const [paper, setPaper] = useState({ dmeas: "1000.00", w: "800.00", h: "600.00", xc: "0.00", dz: "0.00" });
+  const [paper, setPaper] = useState({ w: "800.00", h: "600.00", xc: "0.00", dz: "0.00" });
   const [checking, setChecking] = useState(false);
   const [running, setRunning] = useState(false);
   const update = (field) => (event) => { setPaper({ ...paper, [field]: event.target.value }); setStep(Math.max(step, 2)); };
+  const updatePaperDistance = (event) => { setPaperDistance(event.target.value); setStep(Math.max(step, 2)); };
   const precheck = () => { setChecking(true); setStep(3); setMessage("预检通过：可以开始本次演示"); };
   const importPattern = (event) => {
     const file = event.target.files?.[0];
@@ -102,13 +103,13 @@ function Operator({ setMessage }) {
           </div>}
         </aside>
         <section className="drawing-stage">
-          <div className="stage-title"><span>当前图形：<b>{selected}</b></span><span className="axis-note">纸面坐标 U / V（mm）</span></div>
+          <div className="stage-title"><span>当前图形：<b>{selected}</b></span></div>
           <div className="canvas"><img src="/assets/star-trajectory.png" alt={`${selected} 绘制轨迹预览`} /></div>
           <div className="legend"><span><b className="line solid" />绘制轨迹</span><span><b className="line dashed" />空移轨迹</span><span>预计 2 分 40 秒</span></div>
         </section>
         <aside className="paper-panel">
           <h2>纸面设置</h2><p>请确认感光纸端正、正对设备基准方向。</p>
-          <label>纸面距离 <input inputMode="decimal" value={paper.dmeas} onChange={update("dmeas")} /><small>mm</small></label>
+          <label>纸面距离 <input inputMode="decimal" value={paperDistance} onChange={updatePaperDistance} /><small>mm</small></label>
           <div className="two-fields"><label>W（宽度）<input value={paper.w} onChange={update("w")} /><small>mm</small></label><label>H（高度）<input value={paper.h} onChange={update("h")} /><small>mm</small></label></div>
           <label>Xc（中心 X）<input value={paper.xc} onChange={update("xc")} /><small>mm</small></label>
           <label>ΔZ（上下偏移）<input value={paper.dz} onChange={update("dz")} /><small>mm</small></label>
@@ -213,7 +214,6 @@ function ServoHome({ setMessage }) {
           <label>回零高速<input value={highSpeed} onChange={(event) => setHighSpeed(event.target.value)} /><small>{currentAxisUnit(axis)}/s</small></label>
           <label>回零低速<input value={lowSpeed} onChange={(event) => setLowSpeed(event.target.value)} /><small>{currentAxisUnit(axis)}/s</small></label>
           <label>零点值<input value={zeroValue} onChange={(event) => setZeroValues({ ...zeroValues, [axis]: event.target.value })} /><small>{currentAxisUnit(axis)}</small></label>
-          <label>输入有效状态<select defaultValue="低电平有效"><option>低电平有效</option><option>高电平有效</option></select></label>
         </div>
         <div className="home-status-card">
           <div className="home-state"><span className={state === "回零中" ? "home-state-dot running" : "home-state-dot"} /><div><small>{axis} 轴回零状态</small><strong>{state}</strong></div></div>
@@ -267,6 +267,45 @@ function SoftLimits({ setMessage }) {
   );
 }
 
+const initialDhParameters = [
+  { joint: "关节 1（X）", a: "0.00", alpha: "0.00", d: "320.00", theta: "0.00" },
+  { joint: "关节 2（A）", a: "185.00", alpha: "90.00", d: "0.00", theta: "0.00" },
+  { joint: "关节 3（B）", a: "145.00", alpha: "0.00", d: "0.00", theta: "0.00" },
+];
+
+function MechanismCalibration({ setMessage, paperDistance, setPaperDistance }) {
+  const [dhParameters, setDhParameters] = useState(initialDhParameters);
+  const [referenceDistance, setReferenceDistance] = useState("1000.00");
+  const correction = Number(referenceDistance) + Number(paperDistance);
+  const correctionValue = Number.isFinite(correction) ? `${correction >= 0 ? "+" : ""}${correction.toFixed(2)}` : "—";
+  const updateDh = (rowIndex, field, value) => setDhParameters(dhParameters.map((row, index) => index === rowIndex ? { ...row, [field]: value } : row));
+  return (
+    <div className="mechanism-panel">
+      <div className="section-intro"><p>设置机构的 DH 结构参数，并根据基准距离修正纸面距离。当前仅保存到前端模拟状态。</p></div>
+      <div className="calibration-layout">
+        <section className="calibration-card">
+          <h3>DH 结构参数</h3>
+          <div className="dh-row dh-head"><span>关节 / 轴</span><span>a（mm）</span><span>α（°）</span><span>d（mm）</span><span>θ₀（°）</span></div>
+          {dhParameters.map((row, rowIndex) => <div className="dh-row" key={row.joint}>
+            <strong>{row.joint}</strong>
+            {["a", "alpha", "d", "theta"].map((field) => <input key={field} aria-label={`${row.joint} ${field}`} value={row[field]} onChange={(event) => updateDh(rowIndex, field, event.target.value)} />)}
+          </div>)}
+        </section>
+        <section className="calibration-card">
+          <h3>纸面距离修正</h3>
+          <p>修正量 = 基准纸面距离 + 实测纸面距离。</p>
+          <div className="paper-correction">
+            <label>基准纸面距离<input value={referenceDistance} onChange={(event) => setReferenceDistance(event.target.value)} /><small>mm</small></label>
+            <label>实测纸面距离<input value={paperDistance} onChange={(event) => setPaperDistance(event.target.value)} /><small>mm</small></label>
+            <label>距离修正量<input value={correctionValue} readOnly /><small>mm</small></label>
+          </div>
+        </section>
+      </div>
+      <div className="panel-actions"><button onClick={() => { setDhParameters(initialDhParameters); setReferenceDistance("1000.00"); setPaperDistance("1000.00"); setMessage("机构标定参数已重新读取（前端模拟）"); }}>重新读取</button><button className="primary" onClick={() => setMessage(`机构标定已应用，纸面距离修正 ${correctionValue} mm（前端模拟）`)}>应用机构标定</button></div>
+    </div>
+  );
+}
+
 function Recipe({ setMessage }) {
   return <div className="recipe-grid"><label>当前配方<select><option>演示（批准）</option><option>精细（批准）</option><option>快速（批准）</option></select></label><label>绘制速度<input defaultValue="120" /><small>mm/s</small></label><label>小线段容差<input defaultValue="0.20" /><small>mm</small></label><button className="primary" onClick={() => setMessage("配方变更仅作前端演示，未写入设备")}>保存演示配方</button></div>;
 }
@@ -288,15 +327,15 @@ function LaserControl({ setMessage }) {
   );
 }
 
-function Engineer({ setMessage }) {
+function Engineer({ setMessage, paperDistance, setPaperDistance }) {
   const [tab, setTab] = useState("轴状态");
-  const tabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "软限位", "工艺配方", "激光控制"];
+  const tabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "软限位", "机构标定", "工艺配方", "激光控制"];
   return (
     <main className="workspace">
       <div className="workspace-heading"><div><span>设备工程师</span><h1>设备与轴调试</h1><p>伺服完成回零并直接提供坐标，程序不做坐标转换。</p></div><button className="primary compact" onClick={() => setMessage("已读取控制器状态（前端模拟）")}>读取设备状态</button></div>
       <div className="workspace-tabs">{tabs.map((item) => <button className={tab === item ? "selected" : ""} onClick={() => setTab(item)} key={item}>{item}</button>)}</div>
       <section className="engineer-grid">
-        <div className="data-table"><h2>{tab}</h2>{tab === "轴状态" && <AxisStatus />}{tab === "轴设置" && <AxisSettings setMessage={setMessage} />}{tab === "伺服回零" && <ServoHome setMessage={setMessage} />}{tab === "手动动作" && <ManualAction setMessage={setMessage} />}{tab === "软限位" && <SoftLimits setMessage={setMessage} />}{tab === "工艺配方" && <Recipe setMessage={setMessage} />}{tab === "激光控制" && <LaserControl setMessage={setMessage} />}</div>
+        <div className="data-table"><h2>{tab}</h2>{tab === "轴状态" && <AxisStatus />}{tab === "轴设置" && <AxisSettings setMessage={setMessage} />}{tab === "伺服回零" && <ServoHome setMessage={setMessage} />}{tab === "手动动作" && <ManualAction setMessage={setMessage} />}{tab === "软限位" && <SoftLimits setMessage={setMessage} />}{tab === "机构标定" && <MechanismCalibration setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} />}{tab === "工艺配方" && <Recipe setMessage={setMessage} />}{tab === "激光控制" && <LaserControl setMessage={setMessage} />}</div>
         <aside className="engineering-note"><h2>受控操作提示</h2><ul><li>回零由伺服本身完成，程序只下发指令并读取结果。</li><li>程序直接使用伺服坐标，不做坐标转换。</li><li>轴参数修改需先读取，再按单轴应用。</li><li>完成伺服回零和手动动作检查后再设置软限位。</li><li>软件停止不等同于急停。</li></ul><button onClick={() => setMessage("已生成演示诊断摘要")}>查看诊断摘要</button></aside>
       </section>
     </main>
@@ -320,10 +359,11 @@ function Administrator({ setMessage }) {
 export function App() {
   const [role, setRole] = useState("演示操作员");
   const [message, setMessage] = useState("");
+  const [paperDistance, setPaperDistance] = useState("1000.00");
   useEffect(() => {
     if (!message) return undefined;
     const timer = window.setTimeout(() => setMessage(""), 2800);
     return () => window.clearTimeout(timer);
   }, [message]);
-  return <><Topbar role={role} setRole={setRole} /><StatusBand />{role === "演示操作员" ? <Operator setMessage={setMessage} /> : role === "设备工程师" ? <Engineer setMessage={setMessage} /> : <Administrator setMessage={setMessage} />}<StopNotice onStop={() => setMessage("已请求软件停止（前端模拟，未连接真实设备）")} message={message} /></>;
+  return <><Topbar role={role} setRole={setRole} /><StatusBand />{role === "演示操作员" ? <Operator setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} /> : role === "设备工程师" ? <Engineer setMessage={setMessage} paperDistance={paperDistance} setPaperDistance={setPaperDistance} /> : <Administrator setMessage={setMessage} />}<StopNotice onStop={() => setMessage("已请求软件停止（前端模拟，未连接真实设备）")} message={message} /></>;
 }

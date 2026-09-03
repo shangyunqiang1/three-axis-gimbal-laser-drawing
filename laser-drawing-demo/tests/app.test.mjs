@@ -23,6 +23,7 @@ test("keeps the operator's guided core path interactive", () => {
   for (const action of ["选择图案", "纸面设置", "进入预检", "开始本次演示"]) {
     assert.match(source, new RegExp(action));
   }
+  assert.doesNotMatch(source, /纸面坐标 U \/ V/);
 });
 
 test("shows all operator pattern sources and frontend import controls", () => {
@@ -71,6 +72,7 @@ test("models servo-native homing controls and keeps coordinate conversion out", 
   const servoHomeSource = source.slice(source.indexOf("function ServoHome"), source.indexOf("function ManualAction"));
   const manualActionSource = source.slice(source.indexOf("function ManualAction"), source.indexOf("function SoftLimits"));
   assert.match(servoHomeSource, /零点值/);
+  assert.doesNotMatch(servoHomeSource, /输入有效状态/);
   assert.doesNotMatch(manualActionSource, /零点值/);
   assert.match(source, /零点值作为伺服回零参数设置/);
   assert.match(source, /程序只下发指令并读取结果，不做坐标转换/);
@@ -79,4 +81,13 @@ test("models servo-native homing controls and keeps coordinate conversion out", 
 
 test("removes the laser switch delay from the process recipe", () => {
   assert.doesNotMatch(source, /激光开关延时/);
+});
+
+test("adds mechanism calibration with DH and paper-distance correction", () => {
+  for (const copy of ["机构标定", "DH 结构参数", "关节 1（X）", "a（mm）", "α（°）", "d（mm）", "θ₀（°）", "纸面距离修正", "基准纸面距离", "实测纸面距离", "距离修正量", "应用机构标定"]) {
+    assert.match(source, new RegExp(copy));
+  }
+  assert.match(source, /基准纸面距离 \+ 实测纸面距离/);
+  assert.match(source, /Number\(referenceDistance\) \+ Number\(paperDistance\)/);
+  assert.match(source, /MechanismCalibration setMessage=\{setMessage\} paperDistance=\{paperDistance\} setPaperDistance=\{setPaperDistance\}/);
 });

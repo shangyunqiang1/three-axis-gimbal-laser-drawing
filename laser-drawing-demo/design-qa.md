@@ -6,7 +6,7 @@
 - Implementation screenshots: Codex in-app Browser captures of `http://127.0.0.1:4173/` at the desktop viewport (browser-rendered operator default, engineer axis status, axis settings, servo homing, manual actions, process recipe, and laser-control states; captured 2026-09-03 in the local Browser).
 - Functional content reference: `doc/参考项目/Demo2-综合运动/WindowsFormsApplication1/WindowsFormsApplication1/main.cs` and `main.Designer.cs`. These files inform fields and behavior only; their WinForms visual styling is intentionally not a design reference.
 - Density normalization: the established visual comparison used the 1440 × 1024 desktop design target. The final engineering-state regression check used a 1280 × 720 CSS viewport at device-pixel-ratio 1 (1280 × 720 capture); the page measured 1265 px of content width after the scrollbar and 982 px of scrollable height.
-- States: “演示操作员” default; “设备工程师” axis status; EtherCAT axis settings; servo homing with a custom zero value; manual actions with X/A/B selection; process recipe without laser delay; soft limits; and laser output selection.
+- States: “演示操作员” default; “设备工程师” axis status; EtherCAT axis settings; servo homing with a custom zero value; manual actions with X/A/B selection; soft limits; mechanism calibration with DH parameters and paper-distance correction; process recipe without laser delay; and laser output selection.
 
 ## Full-view comparison evidence
 
@@ -38,6 +38,7 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 - Setting the X-axis servo-homing zero value to `1.25`, starting homing, and selecting simulated completion changed the status to `已完成` and the displayed servo coordinate to `1.25 mm`. The page explicitly states that this is a servo parameter and the program performs no coordinate conversion.
 - The “手动动作” tab contains only axis selection, point speed, maximum point distance, and hold-to-run JOG− / JOG+ controls. The old calibration button and zero-value field are absent.
 - The axis setting exposes a read-only `EtherCAT` servo type for X/A/B; the pulse-mode row and reference-project name are absent from the rendered UI. The process recipe contains only recipe, drawing speed, and small-segment tolerance; laser switch delay is absent.
+- The “机构标定” tab exposes editable DH rows for joints X/A/B and a paper-distance correction panel. Browser verification changed the operator’s paper distance to `1234.50`; the engineering view immediately showed the same measured value and calculated `1000.00 + 1234.50 = +2234.50`.
 - The laser-control selector exposed exactly `输出 0` through `输出 7`, plus effective-level selection, simulated on/off state, and a save action.
 
 ## Comparison history
@@ -51,6 +52,9 @@ No actionable P0/P1/P2 differences remain for the selected operator-home directi
 7. Applied the browser annotations: renamed the tab and heading to “手动动作,” removed the calibration action, moved zero-value input to servo homing, changed the servo type to EtherCAT, removed the pulse-mode row and reference-project copy, and removed laser switch delay. A narrow input-mapping column initially wrapped its labels vertically; the label/input layout was stacked and rechecked after the fix.
 8. Renamed the operator distance field to `纸面距离`, then added a persistent two-level pattern-source selector. Browser verification confirmed that `自定义图案` reveals `导入 CAD 图` with DXF/DWG selection while the built-in library remains available; no console warnings or errors were present.
 9. Removed the calculated `D` field and renamed the vertical offset from `ΔV` to `ΔZ`, preserving the existing paper-settings layout and input behavior.
+10. Added the “机构标定” engineering tab, using the existing card and field language for a compact DH table and paper-distance correction workflow.
+11. Removed the operator canvas caption `纸面坐标 U / V（mm）` while preserving the selected-pattern title and drawing preview.
+12. Removed the servo-homing input-level selector, changed paper-distance correction to addition, and lifted the measured distance into shared state so operator and engineering views edit the same value.
 
 ## Follow-up polish
 
