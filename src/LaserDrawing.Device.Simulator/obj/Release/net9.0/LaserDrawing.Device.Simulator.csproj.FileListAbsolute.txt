@@ -1,0 +1,17 @@
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Device.Simulator.deps.json
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Device.Simulator.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Device.Simulator.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Device.Abstractions.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Domain.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Device.Abstractions.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\bin\Release\net9.0\LaserDrawing.Domain.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.csproj.AssemblyReference.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.GeneratedMSBuildEditorConfig.editorconfig
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.AssemblyInfoInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.AssemblyInfo.cs
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.csproj.CoreCompileInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDra.569A1F01.Up2Date
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\refint\LaserDrawing.Device.Simulator.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\LaserDrawing.Device.Simulator.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Simulator\obj\Release\net9.0\ref\LaserDrawing.Device.Simulator.dll

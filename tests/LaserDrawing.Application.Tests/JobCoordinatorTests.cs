@@ -1,0 +1,35 @@
+using LaserDrawing.Application;
+using LaserDrawing.Device.Simulator;
+using LaserDrawing.Domain;
+
+namespace LaserDrawing.Application.Tests;
+
+public class JobCoordinatorTests
+{
+    [Fact]
+    public async Task Start_requires_connection_and_then_preloads_a_valid_block()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var offline = await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        Assert.False(offline.Passed);
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var started = await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        Assert.True(started.Passed);
+        Assert.Equal(JobState.Running, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Software_stop_is_idempotent()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
+        await coordinator.StopAsync(CancellationToken.None);
+        Assert.Equal(JobState.Ready, coordinator.State);
+    }
+}

@@ -1,0 +1,55 @@
+namespace LaserDrawing.Domain;
+
+public readonly record struct Millimeters(double Value)
+{
+    public static Millimeters operator +(Millimeters left, Millimeters right) => new(left.Value + right.Value);
+    public override string ToString() => $"{Value:F2} mm";
+}
+
+public readonly record struct Degrees(double Value)
+{
+    public override string ToString() => $"{Value:F2}°";
+}
+
+public sealed record PaperPoint(Millimeters U, Millimeters V);
+public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B);
+
+public sealed record PaperSetup(
+    Millimeters PaperDistance,
+    Millimeters ReferenceDistance,
+    Millimeters Width,
+    Millimeters Height,
+    Millimeters CenterX,
+    Millimeters VerticalOffsetZ,
+    string DhCalibrationVersion)
+{
+    public Millimeters CorrectedDistance => PaperDistance + ReferenceDistance;
+
+    public IReadOnlyList<string> Validate()
+    {
+        var errors = new List<string>();
+        if (PaperDistance.Value is < 500 or > 2000) errors.Add("纸面距离必须在 500–2000 mm 范围内。");
+        if (Width.Value <= 0 || Height.Value <= 0) errors.Add("打印区域 W/H 必须大于 0。");
+        if (string.IsNullOrWhiteSpace(DhCalibrationVersion)) errors.Add("缺少有效的 DH 机构标定版本。");
+        if (CenterX.Value - Width.Value / 2 < -500 || CenterX.Value + Width.Value / 2 > 500) errors.Add("打印区域超出 X 轴软限位。");
+        return errors;
+    }
+}
+
+public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin, Degrees AMax, Degrees BMin, Degrees BMax)
+{
+    public bool Contains(AxisPoint point) =>
+        point.X.Value >= XMin.Value && point.X.Value <= XMax.Value &&
+        point.A.Value >= AMin.Value && point.A.Value <= AMax.Value &&
+        point.B.Value >= BMin.Value && point.B.Value <= BMax.Value;
+
+    public static SoftLimits Default { get; } = new(new(-500), new(500), new(-90), new(90), new(-60), new(60));
+}
+
+public sealed record Recipe(string Version, double DrawingSpeedMmPerSecond, double SegmentToleranceMm, int EffectiveBufferCapacity = 512)
+{
+    public IReadOnlyList<string> Validate() =>
+        DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 || EffectiveBufferCapacity is < 1 or > 512
+            ? ["配方参数无效。"]
+            : [];
+}

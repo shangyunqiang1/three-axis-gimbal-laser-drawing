@@ -1,0 +1,39 @@
+{
+  "runtimeTarget": {
+    "name": ".NETCoreApp,Version=v9.0",
+    "signature": ""
+  },
+  "compilationOptions": {},
+  "targets": {
+    ".NETCoreApp,Version=v9.0": {
+      "LaserDrawing.TrajectoryCli/1.0.0": {
+        "dependencies": {
+          "LaserDrawing.Domain": "1.0.0"
+        },
+        "runtime": {
+          "LaserDrawing.TrajectoryCli.dll": {}
+        }
+      },
+      "LaserDrawing.Domain/1.0.0": {
+        "runtime": {
+          "LaserDrawing.Domain.dll": {
+            "assemblyVersion": "1.0.0.0",
+            "fileVersion": "1.0.0.0"
+          }
+        }
+      }
+    }
+  },
+  "libraries": {
+    "LaserDrawing.TrajectoryCli/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    },
+    "LaserDrawing.Domain/1.0.0": {
+      "type": "project",
+      "serviceable": false,
+      "sha512": ""
+    }
+  }
+}

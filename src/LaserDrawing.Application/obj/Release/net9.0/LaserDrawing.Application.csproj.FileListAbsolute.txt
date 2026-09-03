@@ -1,0 +1,17 @@
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Application.deps.json
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Application.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Application.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Device.Abstractions.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Domain.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Domain.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\bin\Release\net9.0\LaserDrawing.Device.Abstractions.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.csproj.AssemblyReference.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.GeneratedMSBuildEditorConfig.editorconfig
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.AssemblyInfoInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.AssemblyInfo.cs
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.csproj.CoreCompileInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDra.2E8E116E.Up2Date
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\refint\LaserDrawing.Application.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\LaserDrawing.Application.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Application\obj\Release\net9.0\ref\LaserDrawing.Application.dll

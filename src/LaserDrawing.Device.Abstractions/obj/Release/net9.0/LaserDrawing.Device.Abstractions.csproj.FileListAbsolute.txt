@@ -1,0 +1,15 @@
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.GeneratedMSBuildEditorConfig.editorconfig
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.AssemblyInfoInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.AssemblyInfo.cs
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.csproj.CoreCompileInputs.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\bin\Release\net9.0\LaserDrawing.Device.Abstractions.deps.json
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\bin\Release\net9.0\LaserDrawing.Device.Abstractions.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\bin\Release\net9.0\LaserDrawing.Device.Abstractions.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\bin\Release\net9.0\LaserDrawing.Domain.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\bin\Release\net9.0\LaserDrawing.Domain.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.csproj.AssemblyReference.cache
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDra.8AF6507B.Up2Date
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\refint\LaserDrawing.Device.Abstractions.dll
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\LaserDrawing.Device.Abstractions.pdb
+F:\Users\Desktop\三轴云台激光绘图\src\LaserDrawing.Device.Abstractions\obj\Release\net9.0\ref\LaserDrawing.Device.Abstractions.dll

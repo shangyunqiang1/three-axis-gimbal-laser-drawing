@@ -1,0 +1,98 @@
+using LaserDrawing.Device;
+using LaserDrawing.Domain;
+
+namespace LaserDrawing.Application;
+
+public enum JobState { Offline, ConnectedUnverified, Ready, Prechecking, Preloading, Running, Stopping, Paused, Unknown, FaultLocked, Completed }
+
+public sealed record PreflightResult(bool Passed, IReadOnlyList<string> Failures)
+{
+    public static PreflightResult Success { get; } = new(true, []);
+}
+
+public sealed class PreflightService
+{
+    public PreflightResult Validate(DeviceSnapshot snapshot, PaperSetup setup, Recipe recipe, PlanSnapshot? plan, bool operatorConfirmed)
+    {
+        var failures = new List<string>();
+        if (snapshot.Connection != ConnectionState.Connected) failures.Add("控制器未连接或状态未知。");
+        if (!snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed) failures.Add("X/A/B 伺服回零未完成。");
+        if (snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm) failures.Add("存在伺服报警。");
+        if (!snapshot.Buffer.IsEmpty) failures.Add("运动缓冲不为空。");
+        if (snapshot.Laser != OutputState.Off) failures.Add("激光 TTL 未确认关闭。");
+        failures.AddRange(setup.Validate());
+        failures.AddRange(recipe.Validate());
+        if (plan is null || plan.Blocks.Count == 0 || plan.Blocks.Any(x => !x.IsValid(recipe.EffectiveBufferCapacity))) failures.Add("轨迹计划或缓冲块无效。");
+        if (!operatorConfirmed) failures.Add("尚未完成现场安全确认。");
+        return failures.Count == 0 ? PreflightResult.Success : new(false, failures);
+    }
+}
+
+public sealed class JobCoordinator(IMotionController controller, PreflightService preflight)
+{
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    public JobState State { get; private set; } = JobState.Offline;
+    public event EventHandler<JobState>? StateChanged;
+
+    public async Task ConnectAsync(CancellationToken cancellationToken)
+    {
+        await controller.ConnectAsync(cancellationToken);
+        Transition(JobState.ConnectedUnverified);
+        var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        Transition(snapshot.Connection == ConnectionState.Connected ? JobState.Ready : JobState.Unknown);
+    }
+
+    public async Task<PreflightResult> StartAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            Transition(JobState.Prechecking);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            var result = preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed);
+            if (!result.Passed) { Transition(JobState.FaultLocked); return result; }
+            var block = plan.Blocks[0];
+            Transition(JobState.Preloading);
+            var accepted = await controller.PreloadAsync(block, cancellationToken);
+            if (accepted.AcceptedItems != block.Commands.Count) { Transition(JobState.FaultLocked); return new(false, ["控制器未完整接受缓冲块。"]); }
+            await controller.StartPreloadedAsync(block.Index, cancellationToken);
+            Transition(JobState.Running);
+            return PreflightResult.Success;
+        }
+        catch
+        {
+            Transition(JobState.Unknown);
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
+    {
+        var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        return preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed);
+    }
+
+    public async Task StopAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (State is JobState.Offline or JobState.Completed) return;
+            Transition(JobState.Stopping);
+            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            await controller.CancelAndClearAsync(cancellationToken);
+            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            Transition(snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty ? JobState.Ready : JobState.Unknown);
+        }
+        catch { Transition(JobState.Unknown); throw; }
+        finally { _gate.Release(); }
+    }
+
+    private void Transition(JobState state)
+    {
+        State = state;
+        StateChanged?.Invoke(this, state);
+    }
+}
