@@ -4,6 +4,7 @@ using System.Windows;
 using LaserDrawing.Application;
 using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Diagnostics;
+using LaserDrawing.Domain;
 using LaserDrawing.Persistence;
 
 namespace LaserDrawing.App;
@@ -15,10 +16,12 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        var coordinator = new JobCoordinator(new ZMotionController(ZMotionOptions.LoadDefault()), new PreflightService());
+        var machineOptions = ZMotionOptions.LoadDefault();
+        var coordinator = new JobCoordinator(new ZMotionController(machineOptions), new PreflightService());
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
         var viewModel = new MainWindowViewModel(
             coordinator,
+            kinematics: machineOptions.Kinematics is { Approved: true } calibration ? new CalibratedKinematicsModel(calibration, SoftLimits.Default) : null,
             runHistory: new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
             diagnosticBundleWriter: new DiagnosticBundleWriter(),
             dataDirectory: dataDirectory);

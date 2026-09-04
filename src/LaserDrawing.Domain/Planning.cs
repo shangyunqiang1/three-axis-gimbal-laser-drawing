@@ -30,7 +30,7 @@ public sealed record KinematicsResult<T>(T? Value, string? Error)
     public static KinematicsResult<T> Failure(string error) => new(default, error);
 }
 
-/// <summary>Deterministic, calibrated-model placeholder for offline planning. Real DH values are supplied after HIL calibration.</summary>
+/// <summary>Test-only deterministic mapping. Production composition must use <see cref="CalibratedKinematicsModel"/>.</summary>
 public sealed class DemoKinematicsModel(SoftLimits limits) : IKinematicsModel
 {
     public string ModelVersion => "demo-dh-v1";
@@ -45,6 +45,69 @@ public sealed class DemoKinematicsModel(SoftLimits limits) : IKinematicsModel
         limits.Contains(axes)
             ? KinematicsResult<PaperPoint>.Success(new(new Millimeters(axes.X.Value), new Millimeters(axes.A.Value * 10)))
             : KinematicsResult<PaperPoint>.Failure("轴坐标超出软限位。");
+}
+
+/// <summary>
+/// P0-approved two-dimensional calibration of paper U/V to the three directly reported servo coordinates.
+/// Coefficients are obtained from the mechanical/DH calibration procedure; the software never adds an implicit zero offset.
+/// </summary>
+public sealed record KinematicCalibration(
+    string Version,
+    double XFromU,
+    double XFromV,
+    double XOffset,
+    double AFromU,
+    double AFromV,
+    double AOffset,
+    double BFromU,
+    double BFromV,
+    double BOffset,
+    bool Approved)
+{
+    public void Validate()
+    {
+        if (string.IsNullOrWhiteSpace(Version)) throw new InvalidOperationException("缺少机构标定版本。" );
+        if (!Approved) throw new InvalidOperationException("机构标定尚未通过 P0 批准。" );
+        var values = new[] { XFromU, XFromV, XOffset, AFromU, AFromV, AOffset, BFromU, BFromV, BOffset };
+        if (values.Any(value => !double.IsFinite(value))) throw new InvalidOperationException("机构标定包含无效数值。" );
+        var determinant = AFromU * BFromV - AFromV * BFromU;
+        if (Math.Abs(determinant) < 1e-9) throw new InvalidOperationException("机构标定的 A/B 映射不可逆，无法验证纸面反投影。" );
+    }
+}
+
+public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : IKinematicsModel
+{
+    public string ModelVersion => calibration.Version;
+
+    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
+    {
+        try
+        {
+            calibration.Validate();
+            var axes = new AxisPoint(
+                new Millimeters(calibration.XFromU * point.U.Value + calibration.XFromV * point.V.Value + calibration.XOffset),
+                new Degrees(calibration.AFromU * point.U.Value + calibration.AFromV * point.V.Value + calibration.AOffset),
+                new Degrees(calibration.BFromU * point.U.Value + calibration.BFromV * point.V.Value + calibration.BOffset));
+            return limits.Contains(axes) ? KinematicsResult<AxisPoint>.Success(axes) : KinematicsResult<AxisPoint>.Failure("纸面点映射后超出已批准的 X/A/B 软限位。" );
+        }
+        catch (InvalidOperationException ex) { return KinematicsResult<AxisPoint>.Failure(ex.Message); }
+    }
+
+    public KinematicsResult<PaperPoint> Forward(AxisPoint axes)
+    {
+        try
+        {
+            calibration.Validate();
+            if (!limits.Contains(axes)) return KinematicsResult<PaperPoint>.Failure("轴坐标超出已批准的 X/A/B 软限位。" );
+            var a = axes.A.Value - calibration.AOffset;
+            var b = axes.B.Value - calibration.BOffset;
+            var determinant = calibration.AFromU * calibration.BFromV - calibration.AFromV * calibration.BFromU;
+            var u = (a * calibration.BFromV - calibration.AFromV * b) / determinant;
+            var v = (calibration.AFromU * b - a * calibration.BFromU) / determinant;
+            return KinematicsResult<PaperPoint>.Success(new(new Millimeters(u), new Millimeters(v)));
+        }
+        catch (InvalidOperationException ex) { return KinematicsResult<PaperPoint>.Failure(ex.Message); }
+    }
 }
 
 public sealed class TrajectoryPlanner(IKinematicsModel kinematics)

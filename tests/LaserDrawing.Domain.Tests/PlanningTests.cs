@@ -30,4 +30,34 @@ public class PlanningTests
         Assert.Single(blocks);
         Assert.True(blocks[0].IsValid(512));
     }
+
+    [Fact]
+    public void Approved_kinematics_maps_and_reverse_maps_paper_coordinates()
+    {
+        var calibration = new KinematicCalibration("p0-grid-v1", 1, 0, 10, 0, .5, 2, .2, -.25, -3, true);
+        var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+
+        var axes = model.Inverse(new(new(20), new(40)), null);
+        var paper = model.Forward(axes.Value!);
+
+        Assert.True(axes.IsSuccess);
+        Assert.True(paper.IsSuccess);
+        Assert.Equal(30, axes.Value!.X.Value);
+        Assert.Equal(22, axes.Value.A.Value);
+        Assert.Equal(-9, axes.Value.B.Value);
+        Assert.Equal(20, paper.Value!.U.Value, 6);
+        Assert.Equal(40, paper.Value.V.Value, 6);
+    }
+
+    [Fact]
+    public void Unapproved_kinematics_refuses_motion_mapping()
+    {
+        var calibration = new KinematicCalibration("not-approved", 1, 0, 0, 0, 1, 0, 1, 0, 0, false);
+        var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+
+        var result = model.Inverse(new(new(0), new(0)), null);
+
+        Assert.False(result.IsSuccess);
+        Assert.Contains("P0", result.Error);
+    }
 }

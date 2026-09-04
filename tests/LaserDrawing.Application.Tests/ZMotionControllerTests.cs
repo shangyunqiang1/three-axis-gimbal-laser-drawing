@@ -63,7 +63,8 @@ public sealed class ZMotionControllerTests
         BufferStateVerified = true,
         ReportedLineBufferIsFreeSlots = false,
         BufferedMoveAbsRequiresResume = true,
-        MotionCommandsApproved = true
+        MotionCommandsApproved = true,
+        Kinematics = new KinematicCalibration("p0-test", 1, 0, 0, 0, 1, 0, 1, 0, 0, true)
     };
 
     private sealed class FakeZMotionNative : IZMotionNative

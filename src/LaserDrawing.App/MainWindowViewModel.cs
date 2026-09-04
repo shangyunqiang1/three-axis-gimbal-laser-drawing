@@ -22,6 +22,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly IRunHistoryStore? _runHistory;
     private readonly DiagnosticBundleWriter? _diagnosticBundleWriter;
     private readonly string? _dataDirectory;
+    private readonly IKinematicsModel? _kinematics;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
     private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
     private int _currentStep = 1;
@@ -38,13 +39,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         ArtworkImportService? artworkImporter = null,
         IRunHistoryStore? runHistory = null,
         DiagnosticBundleWriter? diagnosticBundleWriter = null,
-        string? dataDirectory = null)
+        string? dataDirectory = null,
+        IKinematicsModel? kinematics = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter ?? new ArtworkImportService();
         _runHistory = runHistory;
         _diagnosticBundleWriter = diagnosticBundleWriter;
         _dataDirectory = dataDirectory;
+        _kinematics = kinematics;
         _coordinator.StateChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(StateText));
@@ -239,7 +242,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             var artwork = CurrentArtwork();
             if (artwork.Count < 2)
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
-            _plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan(artwork, BuildSetup(), Recipe());
+            if (_kinematics is null)
+                throw new InvalidOperationException("未加载经 P0 批准的机构标定；machine.json 配置完成前不允许规划或真实运动。" );
+            _plan = new TrajectoryPlanner(_kinematics).Plan(artwork, BuildSetup(), Recipe());
             var result = await _coordinator.CheckAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
             Failures = result.Failures;
             CanStart = result.Passed;

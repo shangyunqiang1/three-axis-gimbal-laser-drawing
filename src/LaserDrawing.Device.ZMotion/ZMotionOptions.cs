@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LaserDrawing.Domain;
 
 namespace LaserDrawing.Device.ZMotion;
 
@@ -26,6 +27,7 @@ public sealed record ZMotionOptions
     public bool BufferedMoveAbsRequiresResume { get; init; }
     public bool MotionCommandsApproved { get; init; }
     public int CancelMode { get; init; } = 2;
+    public KinematicCalibration? Kinematics { get; init; }
 
     public static ZMotionOptions LoadDefault()
     {
@@ -55,5 +57,7 @@ public sealed record ZMotionOptions
         ValidateForConnection();
         if (!MotionCommandsApproved || !BufferStateVerified || !BufferedMoveAbsRequiresResume || HomedStatusMask == 0)
             throw new InvalidOperationException("真实运动未获 P0 批准。需在 machine.json 明确确认缓冲语义、MoveAbs/Resume 启动语义、回零状态位，并将 MotionCommandsApproved 设为 true。");
+        if (Kinematics is null) throw new InvalidOperationException("未配置经批准的机构标定，拒绝真实运动。" );
+        Kinematics.Validate();
     }
 }

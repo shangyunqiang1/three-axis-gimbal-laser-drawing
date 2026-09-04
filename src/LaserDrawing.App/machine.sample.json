@@ -16,5 +16,18 @@
   "reportedLineBufferIsFreeSlots": false,
   "bufferedMoveAbsRequiresResume": false,
   "motionCommandsApproved": false,
-  "cancelMode": 2
+  "cancelMode": 2,
+  "kinematics": {
+    "version": "SET_AFTER_P0_CALIBRATION",
+    "xFromU": 0,
+    "xFromV": 0,
+    "xOffset": 0,
+    "aFromU": 0,
+    "aFromV": 0,
+    "aOffset": 0,
+    "bFromU": 0,
+    "bFromV": 0,
+    "bOffset": 0,
+    "approved": false
+  }
 }

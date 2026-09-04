@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\LaserDrawing.Device.Abstractions\LaserDrawing.Device.Abstractions.csproj" />
+    <ProjectReference Include="..\LaserDrawing.Domain\LaserDrawing.Domain.csproj" />
   </ItemGroup>
 
   <PropertyGroup>
