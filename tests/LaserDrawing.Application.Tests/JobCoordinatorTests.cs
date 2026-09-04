@@ -47,4 +47,23 @@ public class JobCoordinatorTests
         Assert.Equal(JobState.Ready, coordinator.State);
         Assert.Equal(ConnectionState.Connected, snapshot.Connection);
     }
+
+    [Fact]
+    public async Task Running_job_becomes_completed_only_after_the_controller_reports_idle_empty_and_ttl_off()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Equal(JobState.Running, coordinator.State);
+
+        await controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Equal(JobState.Completed, coordinator.State);
+    }
 }

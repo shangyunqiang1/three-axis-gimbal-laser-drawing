@@ -85,8 +85,17 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         {
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
-            if (State is not (JobState.Running or JobState.Preloading or JobState.Stopping))
-                Transition(snapshot.Connection == ConnectionState.Connected ? JobState.Ready : JobState.Unknown);
+            if (snapshot.Connection != ConnectionState.Connected)
+                Transition(JobState.Unknown);
+            else if (State == JobState.Running)
+            {
+                if (snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm)
+                    Transition(JobState.FaultLocked);
+                else if (!snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving && snapshot.Buffer.IsEmpty && snapshot.Laser == OutputState.Off)
+                    Transition(JobState.Completed);
+            }
+            else if (State is not (JobState.Preloading or JobState.Stopping))
+                Transition(JobState.Ready);
             return snapshot;
         }
         catch

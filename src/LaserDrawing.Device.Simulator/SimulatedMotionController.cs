@@ -73,6 +73,14 @@ public sealed class SimulatedMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    /// <summary>Test seam that models a controller-completed preloaded block; the production app never invokes it.</summary>
+    public async Task CompleteCurrentBlockForTestAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try { _moving = false; _block = null; _laser = OutputState.Off; }
+        finally { _gate.Release(); }
+    }
+
     public ValueTask DisposeAsync()
     {
         _gate.Dispose();
