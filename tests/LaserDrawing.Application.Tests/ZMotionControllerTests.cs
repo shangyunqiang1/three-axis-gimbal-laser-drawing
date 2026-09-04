@@ -84,6 +84,10 @@ public sealed class ZMotionControllerTests
         Assert.Contains((0, 500f), native.AccelWrites);
         Assert.Contains((0, -500f), native.ReverseLimitWrites);
         Assert.Contains((0, 500f), native.ForwardLimitWrites);
+        Assert.Contains((0, 3), native.DatumInputWrites);
+        Assert.Contains((0, 4), native.ForwardInputWrites);
+        Assert.Contains((0, 5), native.ReverseInputWrites);
+        Assert.Contains((0, 6), native.AlarmInputWrites);
         Assert.Equal((1, 1), native.SingleVmoveRequest);
         Assert.Contains(1, native.CancelledAxes);
     }
@@ -114,7 +118,7 @@ public sealed class ZMotionControllerTests
             Approved = true,
             X = new EngineeringAxisProfile
             {
-                Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, Approved = true },
+                Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, DatumInput = 3, ForwardLimitInput = 4, ReverseLimitInput = 5, AlarmInput = 6, Approved = true },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 50, Creep = 5, Offset = 1.5f, Approved = true },
                 Jog = new AxisJogProfile { Speed = 10, StopMode = 2, Approved = true }
             },
@@ -147,6 +151,10 @@ public sealed class ZMotionControllerTests
         public List<(int Axis, float Accel)> AccelWrites { get; } = [];
         public List<(int Axis, float Limit)> ForwardLimitWrites { get; } = [];
         public List<(int Axis, float Limit)> ReverseLimitWrites { get; } = [];
+        public List<(int Axis, int Input)> DatumInputWrites { get; } = [];
+        public List<(int Axis, int Input)> ForwardInputWrites { get; } = [];
+        public List<(int Axis, int Input)> ReverseInputWrites { get; } = [];
+        public List<(int Axis, int Input)> AlarmInputWrites { get; } = [];
         public List<(int Axis, float Creep)> SetCreeps { get; } = [];
         public List<string> DirectCommands { get; } = [];
         public (int Axis, int Mode) SingleDatumRequest { get; private set; } = (-1, -1);
@@ -172,6 +180,10 @@ public sealed class ZMotionControllerTests
         public int SetFastDec(IntPtr handle, int axis, float fastDecel) => 0;
         public int SetFsLimit(IntPtr handle, int axis, float limit) { ForwardLimitWrites.Add((axis, limit)); return 0; }
         public int SetRsLimit(IntPtr handle, int axis, float limit) { ReverseLimitWrites.Add((axis, limit)); return 0; }
+        public int SetDatumIn(IntPtr handle, int axis, int input) { DatumInputWrites.Add((axis, input)); return 0; }
+        public int SetFwdIn(IntPtr handle, int axis, int input) { ForwardInputWrites.Add((axis, input)); return 0; }
+        public int SetRevIn(IntPtr handle, int axis, int input) { ReverseInputWrites.Add((axis, input)); return 0; }
+        public int SetAlmIn(IntPtr handle, int axis, int input) { AlarmInputWrites.Add((axis, input)); return 0; }
         public int SetCreep(IntPtr handle, int axis, float creep) { SetCreeps.Add((axis, creep)); return 0; }
         public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) { DirectCommands.Add(command); return 0; }
         public int SingleDatum(IntPtr handle, int axis, int mode) { SingleDatumRequest = (axis, mode); return 0; }

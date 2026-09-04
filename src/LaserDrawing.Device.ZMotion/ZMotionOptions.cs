@@ -130,12 +130,16 @@ public sealed record AxisDriveProfile
     public float FastDecel { get; init; }
     public float ForwardSoftLimit { get; init; }
     public float ReverseSoftLimit { get; init; }
+    public int DatumInput { get; init; } = -1;
+    public int ForwardLimitInput { get; init; } = -1;
+    public int ReverseLimitInput { get; init; } = -1;
+    public int AlarmInput { get; init; } = -1;
     public bool Approved { get; init; }
 
     public void Validate(EngineeringAxis axis)
     {
         var values = new[] { Units, Speed, Accel, Decel, Sramp, FastDecel, ForwardSoftLimit, ReverseSoftLimit };
-        if (values.Any(value => !float.IsFinite(value)) || Units <= 0 || Speed <= 0 || Accel <= 0 || Decel <= 0 || FastDecel <= 0 || Sramp < 0 || ForwardSoftLimit <= ReverseSoftLimit)
+        if (values.Any(value => !float.IsFinite(value)) || Units <= 0 || Speed <= 0 || Accel <= 0 || Decel <= 0 || FastDecel <= 0 || Sramp < 0 || ForwardSoftLimit <= ReverseSoftLimit || DatumInput < -1 || ForwardLimitInput < -1 || ReverseLimitInput < -1 || AlarmInput < -1)
             throw new InvalidOperationException($"{axis} 轴驱动参数或软限位无效。请确认单位、速度、加减速和正负限位。" );
     }
 }

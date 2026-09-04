@@ -230,6 +230,10 @@ public sealed class ZMotionController : IMotionController
             Check("ZAux_Direct_SetFastDec", _native.SetFastDec(_handle, axisNumber, profile.FastDecel));
             Check("ZAux_Direct_SetFsLimit", _native.SetFsLimit(_handle, axisNumber, profile.ForwardSoftLimit));
             Check("ZAux_Direct_SetRsLimit", _native.SetRsLimit(_handle, axisNumber, profile.ReverseSoftLimit));
+            Check("ZAux_Direct_SetDatumIn", _native.SetDatumIn(_handle, axisNumber, profile.DatumInput));
+            Check("ZAux_Direct_SetFwdIn", _native.SetFwdIn(_handle, axisNumber, profile.ForwardLimitInput));
+            Check("ZAux_Direct_SetRevIn", _native.SetRevIn(_handle, axisNumber, profile.ReverseLimitInput));
+            Check("ZAux_Direct_SetAlmIn", _native.SetAlmIn(_handle, axisNumber, profile.AlarmInput));
         }
         finally { _gate.Release(); }
     }

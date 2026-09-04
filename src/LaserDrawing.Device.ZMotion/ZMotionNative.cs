@@ -53,6 +53,10 @@ public sealed class ZMotionNative : IZMotionNative
     public int SetFastDec(IntPtr handle, int axis, float fastDecel) => NativeSetFastDec(handle, axis, fastDecel);
     public int SetFsLimit(IntPtr handle, int axis, float limit) => NativeSetFsLimit(handle, axis, limit);
     public int SetRsLimit(IntPtr handle, int axis, float limit) => NativeSetRsLimit(handle, axis, limit);
+    public int SetDatumIn(IntPtr handle, int axis, int input) => NativeSetDatumIn(handle, axis, input);
+    public int SetFwdIn(IntPtr handle, int axis, int input) => NativeSetFwdIn(handle, axis, input);
+    public int SetRevIn(IntPtr handle, int axis, int input) => NativeSetRevIn(handle, axis, input);
+    public int SetAlmIn(IntPtr handle, int axis, int input) => NativeSetAlmIn(handle, axis, input);
     public int SetCreep(IntPtr handle, int axis, float creep) => NativeSetCreep(handle, axis, creep);
     public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) => NativeDirectCommand(handle, command, response, responseCapacity);
     public int SingleDatum(IntPtr handle, int axis, int mode) => NativeSingleDatum(handle, axis, mode);
@@ -99,6 +103,14 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSetFsLimit(IntPtr handle, int axis, float limit);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetRsLimit", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetRsLimit(IntPtr handle, int axis, float limit);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetDatumIn", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetDatumIn(IntPtr handle, int axis, int input);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetFwdIn", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetFwdIn(IntPtr handle, int axis, int input);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetRevIn", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetRevIn(IntPtr handle, int axis, int input);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetAlmIn", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetAlmIn(IntPtr handle, int axis, int input);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetCreep", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetCreep(IntPtr handle, int axis, float creep);
     [DllImport(LibraryName, EntryPoint = "ZAux_DirectCommand", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
