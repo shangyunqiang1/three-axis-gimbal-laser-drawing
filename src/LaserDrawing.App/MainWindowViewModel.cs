@@ -16,6 +16,7 @@ namespace LaserDrawing.App;
 
 public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe, IReadOnlyList<PaperPoint> Points);
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance);
+public sealed record EngineerDetailRow(string Label, string Value, string Hint);
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
@@ -206,6 +207,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(EngineerTabDescription));
             OnPropertyChanged(nameof(EngineerConfigurationTitle));
             OnPropertyChanged(nameof(EngineerConfigurationText));
+            OnPropertyChanged(nameof(EngineerDetailRows));
         }
     }
     public string AdministratorTab { get => _adminTab; set => Set(ref _adminTab, value); }
@@ -281,10 +283,72 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         "机构标定" => _kinematics is null ? "未加载经 P0 批准的机构标定；真实轨迹规划保持锁定。" : $"版本 {_kinematics.ModelVersion} · 已加载并用于预检与轨迹规划。",
         _ => _machineOptions is null
             ? "未加载 machine.json；无法连接或下发真实设备动作。"
-            : $"{_machineOptions.ControllerModel} · X/A/B 轴 {_machineOptions.XAxis}/{_machineOptions.AAxis}/{_machineOptions.BAxis} · P0 运动放行：{(_machineOptions.MotionCommandsApproved ? "已配置（仍需全部语义校验）" : "未放行")}"
+            : !_machineOptions.IsConnectionConfigured
+                ? "machine.json 未提供有效的控制器 IP 和厂商 DLL 路径；真实连接保持锁定。"
+                : $"{_machineOptions.ControllerModel} · X/A/B 轴 {_machineOptions.XAxis}/{_machineOptions.AAxis}/{_machineOptions.BAxis} · P0 运动放行：{(_machineOptions.MotionCommandsApproved ? "已配置（仍需全部语义校验）" : "未放行")}"
     };
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
     public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version, Parse(DrawingSpeed), Parse(SegmentTolerance), EffectiveBufferCapacity);
+    public IReadOnlyList<EngineerDetailRow> EngineerDetailRows => EngineerTab switch
+    {
+        "轴状态" =>
+        [
+            new("X 轴", $"{XAxisPosition} · {XAxisStatus}", "实际控制器快照"),
+            new("A 轴", $"{AAxisPosition} · {AAxisStatus}", "实际控制器快照"),
+            new("B 轴", $"{BAxisPosition} · {BAxisStatus}", "实际控制器快照"),
+            new("运动缓冲", BufferText, "实际控制器快照")
+        ],
+        "轴设置" =>
+        [
+            new("控制器", _machineOptions?.ControllerModel ?? "未加载", "来自 machine.json"),
+            new("轴映射", _machineOptions is { IsConnectionConfigured: true } options ? $"X={options.XAxis}，A={options.AAxis}，B={options.BAxis}" : "未配置", "仅展示已加载配置，不伪造驱动参数"),
+            new("固件", _machineOptions?.Firmware ?? "未配置", "P0 探测记录"),
+            new("参数写入", "锁定", "等待厂商参数读写 API 与 P0 语义确认")
+        ],
+        "伺服回零" =>
+        [
+            new("X 轴回零", XAxisStatus, "状态位实时读回"),
+            new("A 轴回零", AAxisStatus, "状态位实时读回"),
+            new("B 轴回零", BAxisStatus, "状态位实时读回"),
+            new("回零状态位", _machineOptions is { HomedStatusMask: not 0 } options ? $"0x{options.HomedStatusMask:X}" : "未配置", "未确认时拒绝下发回零")
+        ],
+        "手动动作" =>
+        [
+            new("设备状态", StateText, "实时作业状态"),
+            new("点动", "锁定", "需固定安全速度、行程与松手停止语义"),
+            new("当前坐标", CoordinateText, "实际控制器快照"),
+            new("软件停止", "可用", "关闭 TTL 并取消/清空运动缓冲；不替代急停")
+        ],
+        "软限位" =>
+        [
+            new("X 轴规划限位", "-500.00 ~ +500.00 mm", "当前安全规划边界"),
+            new("A 轴规划限位", "-90.00 ~ +90.00 °", "当前安全规划边界"),
+            new("B 轴规划限位", "-60.00 ~ +60.00 °", "当前安全规划边界"),
+            new("设备写入", "锁定", "需 P0 确认厂商软限位参数语义")
+        ],
+        "机构标定" =>
+        [
+            new("标定版本", _kinematics?.ModelVersion ?? "未加载", "仅接受 P0 批准的可逆映射"),
+            new("规划状态", _kinematics is null ? "锁定" : "可用于预检", "纸面 U/V 映射至 X/A/B"),
+            new("纸面距离", $"{PaperDistance} mm", "进入实际预检"),
+            new("机构写入", "锁定", "标定文件需经 P0 签署后重新加载")
+        ],
+        "工艺配方" =>
+        [
+            new("当前配方", SelectedRecipeName, CurrentRecipe.Version),
+            new("绘制速度", $"{DrawingSpeed} mm/s", "实际进入轨迹估时和预检"),
+            new("线段容差", $"{SegmentTolerance} mm", "实际进入预检"),
+            new("缓冲容量", $"{EffectiveBufferCapacity} 项", "来自已连接控制器或受控配置")
+        ],
+        "激光控制" =>
+        [
+            new("TTL 输出", _machineOptions is { IsConnectionConfigured: true } options ? $"输出 {options.LaserOutput}" : "未配置", "来自 machine.json"),
+            new("有效电平", _machineOptions is { LaserActiveHigh: true } ? "高电平有效" : "低电平有效", "来自 machine.json"),
+            new("实际读回", LaserText, "控制器数字输出读回"),
+            new("手动开光", "锁定", "仅作业计划可按轮廓受控切换 TTL")
+        ],
+        _ => []
+    };
 
     public async Task InitializeAsync()
     {
@@ -490,6 +554,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         SegmentTolerance = recipe.SegmentTolerance;
         OnPropertyChanged(nameof(CurrentRecipe));
         OnPropertyChanged(nameof(EngineerConfigurationText));
+        OnPropertyChanged(nameof(EngineerDetailRows));
     }
 
     private IReadOnlyList<IReadOnlyList<PaperPoint>> CurrentArtwork() => PatternSource == "自定义图案"

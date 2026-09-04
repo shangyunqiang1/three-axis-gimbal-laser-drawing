@@ -27,6 +27,12 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.IsEngineer);
         Assert.Equal("机构标定", viewModel.EngineerTab);
         Assert.Contains("P0", viewModel.EngineerTabDescription);
+        Assert.Equal(4, viewModel.EngineerDetailRows.Count);
+        foreach (var tab in viewModel.EngineerTabs)
+        {
+            viewModel.SelectEngineerTabCommand.Execute(tab);
+            Assert.Equal(4, viewModel.EngineerDetailRows.Count);
+        }
 
         viewModel.SelectRecipeCommand.Execute("精细");
         Assert.Equal("精细", viewModel.SelectedRecipeName);

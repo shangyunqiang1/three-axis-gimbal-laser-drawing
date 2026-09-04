@@ -28,6 +28,7 @@ public sealed record ZMotionOptions
     public bool MotionCommandsApproved { get; init; }
     public int CancelMode { get; init; } = 2;
     public KinematicCalibration? Kinematics { get; init; }
+    public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _) && !string.IsNullOrWhiteSpace(NativeLibraryPath);
 
     public static ZMotionOptions LoadDefault()
     {

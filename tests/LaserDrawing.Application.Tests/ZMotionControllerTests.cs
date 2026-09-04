@@ -7,6 +7,14 @@ namespace LaserDrawing.Application.Tests;
 public sealed class ZMotionControllerTests
 {
     [Fact]
+    public void Connection_configuration_requires_both_real_ip_and_vendor_library()
+    {
+        Assert.False(new ZMotionOptions().IsConnectionConfigured);
+        Assert.False(new ZMotionOptions { ControllerIp = "192.168.10.20" }.IsConnectionConfigured);
+        Assert.True(VerifiedOptions() with { NativeLibraryPath = "C:\\Vendor\\zauxdll.dll" } is { IsConnectionConfigured: true });
+    }
+
+    [Fact]
     public async Task Connect_and_snapshot_use_real_sdk_boundary_without_simulator_fallback()
     {
         var native = new FakeZMotionNative();
