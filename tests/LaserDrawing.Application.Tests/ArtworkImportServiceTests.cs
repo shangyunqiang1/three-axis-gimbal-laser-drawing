@@ -134,10 +134,69 @@ public sealed class ArtworkImportServiceTests
         {
             var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
 
-            Assert.True(result.IsUsable);
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
             Assert.Equal(4, result.Points.Count);
             Assert.Equal(result.Points[0], result.Points[^1]);
             Assert.DoesNotContain(result.Issues, issue => issue.Code == "ART-POLYLINE-LEGACY");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Non_rational_spline_is_sampled_to_a_real_trajectory()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            SPLINE
+            71
+            2
+            40
+            0
+            40
+            0
+            40
+            0
+            40
+            1
+            40
+            1
+            40
+            1
+            10
+            0
+            20
+            0
+            10
+            10
+            20
+            10
+            10
+            20
+            20
+            0
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
+            Assert.True(result.Points.Count >= 12);
+            Assert.Equal(0, result.Points[0].U.Value, 6);
+            Assert.Equal(0, result.Points[0].V.Value, 6);
+            Assert.Equal(20, result.Points[^1].U.Value, 6);
+            Assert.Equal(0, result.Points[^1].V.Value, 6);
         }
         finally
         {

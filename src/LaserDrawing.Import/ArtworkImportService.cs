@@ -114,6 +114,9 @@ public sealed class ArtworkImportService
             case "ARC":
                 AppendArc(entity, points, issues, false);
                 break;
+            case "SPLINE":
+                AppendSpline(entity, points, issues);
+                break;
             default:
                 if (entity.Type is not "EOF")
                     issues.Add(new("ART-ENTITY-SKIPPED", $"已跳过不支持的 DXF 实体：{entity.Type}。"));
@@ -215,6 +218,66 @@ public sealed class ArtworkImportService
             var radians = (start + (end - start) * index / count) * Math.PI / 180;
             points.Add(Point(cx + radius * Math.Cos(radians), cy + radius * Math.Sin(radians)));
         }
+    }
+
+    private static void AppendSpline(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        var xs = entity.Pairs.Where(pair => pair.Code == 10).Select(pair => Parse(pair.Value)).ToArray();
+        var ys = entity.Pairs.Where(pair => pair.Code == 20).Select(pair => Parse(pair.Value)).ToArray();
+        var knots = entity.Pairs.Where(pair => pair.Code == 40).Select(pair => Parse(pair.Value)).ToArray();
+        var weights = entity.Pairs.Where(pair => pair.Code == 41).ToArray();
+        var degreePair = entity.Pairs.FirstOrDefault(pair => pair.Code == 71);
+        if (degreePair is null || !int.TryParse(degreePair.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var degree) ||
+            degree is < 1 or > 8 || xs.Length != ys.Length || xs.Length < degree + 1 || knots.Length != xs.Length + degree + 1)
+        {
+            issues.Add(new("ART-SPLINE", "SPLINE 实体的阶数、控制点或节点矢量无效。"));
+            return;
+        }
+        if (weights.Length > 0)
+        {
+            issues.Add(new("ART-SPLINE-RATIONAL", "暂不接受带权重的有理 SPLINE；请在 CAD 中转换为无权重样条或 LWPOLYLINE。"));
+            return;
+        }
+
+        var first = knots[degree];
+        var last = knots[knots.Length - degree - 1];
+        if (!double.IsFinite(first) || !double.IsFinite(last) || last <= first)
+        {
+            issues.Add(new("ART-SPLINE", "SPLINE 节点范围无效。"));
+            return;
+        }
+        var spans = Math.Max(1, knots.Skip(degree).Take(knots.Length - 2 * degree - 1).Zip(knots.Skip(degree + 1), (left, right) => right > left ? 1 : 0).Sum());
+        var samples = Math.Clamp(spans * 12, 12, 720);
+        var controls = xs.Zip(ys, (x, y) => Point(x, y)).ToArray();
+        for (var index = 0; index <= samples; index++)
+            points.Add(EvaluateBSpline(controls, knots, degree, first + (last - first) * index / samples));
+    }
+
+    private static PaperPoint EvaluateBSpline(IReadOnlyList<PaperPoint> controls, IReadOnlyList<double> knots, int degree, double parameter)
+    {
+        var n = controls.Count - 1;
+        var span = parameter >= knots[n + 1] ? n : degree;
+        if (parameter < knots[n + 1])
+            while (span < n && parameter >= knots[span + 1]) span++;
+
+        var working = new (double X, double Y)[degree + 1];
+        for (var index = 0; index <= degree; index++)
+        {
+            var control = controls[span - degree + index];
+            working[index] = (control.U.Value, control.V.Value);
+        }
+        for (var level = 1; level <= degree; level++)
+        {
+            for (var index = degree; index >= level; index--)
+            {
+                var denominator = knots[span + 1 + index - level] - knots[span - degree + index];
+                var alpha = Math.Abs(denominator) < double.Epsilon ? 0 : (parameter - knots[span - degree + index]) / denominator;
+                working[index] = (
+                    (1 - alpha) * working[index - 1].X + alpha * working[index].X,
+                    (1 - alpha) * working[index - 1].Y + alpha * working[index].Y);
+            }
+        }
+        return Point(working[degree].X, working[degree].Y);
     }
 
     private static bool TryValue(IEnumerable<DxfPair> pairs, int code, out double value)
