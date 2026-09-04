@@ -10,6 +10,8 @@ namespace LaserDrawing.App;
 
 public partial class App : System.Windows.Application
 {
+    private DeviceMonitor? _deviceMonitor;
+
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
@@ -22,5 +24,13 @@ public partial class App : System.Windows.Application
             dataDirectory: dataDirectory);
         new MainWindow(viewModel).Show();
         _ = viewModel.InitializeAsync();
+        _deviceMonitor = new DeviceMonitor(coordinator);
+        _deviceMonitor.Start();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        _deviceMonitor?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        base.OnExit(e);
     }
 }
