@@ -91,4 +91,57 @@ public sealed class ArtworkImportServiceTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public async Task Legacy_closed_polyline_is_converted_from_vertex_entities()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            POLYLINE
+            70
+            1
+            0
+            VERTEX
+            10
+            1
+            20
+            2
+            0
+            VERTEX
+            10
+            3
+            20
+            4
+            0
+            VERTEX
+            10
+            5
+            20
+            6
+            0
+            SEQEND
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable);
+            Assert.Equal(4, result.Points.Count);
+            Assert.Equal(result.Points[0], result.Points[^1]);
+            Assert.DoesNotContain(result.Issues, issue => issue.Code == "ART-POLYLINE-LEGACY");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

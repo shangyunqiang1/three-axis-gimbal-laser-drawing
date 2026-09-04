@@ -47,8 +47,7 @@ public sealed class ArtworkImportService
             var entities = ExtractEntities(pairs);
             var points = new List<PaperPoint>();
             var issues = new List<ImportIssue>();
-            foreach (var entity in entities)
-                AppendEntity(entity, points, issues);
+            AppendEntities(entities, points, issues);
 
             if (points.Count < 2)
                 issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE 或 ARC 实体。"));
@@ -109,24 +108,65 @@ public sealed class ArtworkImportService
             case "LWPOLYLINE":
                 AppendPolyline(entity.Pairs, points, issues);
                 break;
-            case "POLYLINE":
-                // Legacy POLYLINE vertices appear as VERTEX entities and are collected below by the streaming fallback.
-                issues.Add(new("ART-POLYLINE-LEGACY", "检测到旧式 POLYLINE；请另存为 LWPOLYLINE 或使用现代 ASCII DXF。"));
-                break;
             case "CIRCLE":
                 AppendArc(entity, points, issues, true);
                 break;
             case "ARC":
                 AppendArc(entity, points, issues, false);
                 break;
-            case "VERTEX":
-            case "SEQEND":
-                break;
             default:
                 if (entity.Type is not "EOF")
                     issues.Add(new("ART-ENTITY-SKIPPED", $"已跳过不支持的 DXF 实体：{entity.Type}。"));
                 break;
         }
+    }
+
+    private static void AppendEntities(IReadOnlyList<DxfEntity> entities, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        DxfEntity? legacyPolyline = null;
+        var legacyVertices = new List<PaperPoint>();
+
+        foreach (var entity in entities)
+        {
+            if (entity.Type == "POLYLINE")
+            {
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+                legacyPolyline = entity;
+                legacyVertices = [];
+                continue;
+            }
+            if (entity.Type == "VERTEX" && legacyPolyline is not null)
+            {
+                if (TryVertex(entity.Pairs, out var vertex)) legacyVertices.Add(vertex);
+                else issues.Add(new("ART-POLYLINE", "POLYLINE 顶点缺少有效的 X/Y 坐标。"));
+                continue;
+            }
+            if (entity.Type == "SEQEND" && legacyPolyline is not null)
+            {
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+                legacyPolyline = null;
+                legacyVertices = [];
+                continue;
+            }
+
+            CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+            legacyPolyline = null;
+            legacyVertices = [];
+            if (entity.Type is not "VERTEX" and not "SEQEND") AppendEntity(entity, points, issues);
+        }
+        CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+    }
+
+    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        if (polyline is null) return;
+        if (vertices.Count < 2)
+        {
+            issues.Add(new("ART-POLYLINE", "POLYLINE 至少需要两个有效顶点。"));
+            return;
+        }
+        foreach (var vertex in vertices) points.Add(vertex);
+        if (IsClosed(polyline.Pairs)) points.Add(vertices[0]);
     }
 
     private static void AppendLine(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
@@ -150,6 +190,7 @@ public sealed class ArtworkImportService
             return;
         }
         for (var index = 0; index < xs.Length; index++) points.Add(Point(xs[index], ys[index]));
+        if (IsClosed(pairs)) points.Add(Point(xs[0], ys[0]));
     }
 
     private static void AppendArc(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, bool fullCircle)
@@ -182,6 +223,23 @@ public sealed class ArtworkImportService
         if (pair is null) { value = 0; return false; }
         value = Parse(pair.Value);
         return !double.IsNaN(value) && !double.IsInfinity(value);
+    }
+
+    private static bool TryVertex(IReadOnlyList<DxfPair> pairs, out PaperPoint point)
+    {
+        if (TryValue(pairs, 10, out var x) && TryValue(pairs, 20, out var y))
+        {
+            point = Point(x, y);
+            return true;
+        }
+        point = default!;
+        return false;
+    }
+
+    private static bool IsClosed(IEnumerable<DxfPair> pairs)
+    {
+        var flags = pairs.FirstOrDefault(pair => pair.Code == 70);
+        return flags is not null && int.TryParse(flags.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && (value & 1) != 0;
     }
 
     private static double Parse(string value) => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
