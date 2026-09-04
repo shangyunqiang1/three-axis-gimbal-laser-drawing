@@ -38,6 +38,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int GetMpos(IntPtr handle, int axis, ref float value) => NativeGetMpos(handle, axis, ref value);
     public int GetIfIdle(IntPtr handle, int axis, ref int value) => NativeGetIfIdle(handle, axis, ref value);
     public int GetAxisStatus(IntPtr handle, int axis, ref int value) => NativeGetAxisStatus(handle, axis, ref value);
+    public int GetIn(IntPtr handle, int input, ref uint value) => NativeGetIn(handle, input, ref value);
     public int GetOp(IntPtr handle, int output, ref uint value) => NativeGetOp(handle, output, ref value);
     public int SetOp(IntPtr handle, int output, uint value) => NativeSetOp(handle, output, value);
     public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) => NativeGetRemainLineBuffer(handle, axis, ref value);
@@ -73,6 +74,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeGetIfIdle(IntPtr handle, int axis, ref int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetAxisStatus", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetAxisStatus(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetIn", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetIn(IntPtr handle, int input, ref uint value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetOp", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetOp(IntPtr handle, int output, ref uint value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetOp", CallingConvention = CallingConvention.StdCall)]

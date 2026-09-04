@@ -10,6 +10,7 @@ public interface IZMotionNative
     int GetMpos(IntPtr handle, int axis, ref float value);
     int GetIfIdle(IntPtr handle, int axis, ref int value);
     int GetAxisStatus(IntPtr handle, int axis, ref int value);
+    int GetIn(IntPtr handle, int input, ref uint value);
     int GetOp(IntPtr handle, int output, ref uint value);
     int SetOp(IntPtr handle, int output, uint value);
     int GetRemainLineBuffer(IntPtr handle, int axis, ref int value);

@@ -189,6 +189,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string XAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.X);
     public string AAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.A);
     public string BAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.B);
+    public string XAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.X.Inputs);
+    public string AAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.A.Inputs);
+    public string BAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.B.Inputs);
     public string StateText => _coordinator.State switch
     {
         JobState.Offline => "未连接",
@@ -361,9 +364,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         "轴状态" =>
         [
-            new("X 轴", $"{XAxisPosition} · {XAxisStatus}", "实际控制器快照"),
-            new("A 轴", $"{AAxisPosition} · {AAxisStatus}", "实际控制器快照"),
-            new("B 轴", $"{BAxisPosition} · {BAxisStatus}", "实际控制器快照"),
+            new("X 轴", $"{XAxisPosition} · {XAxisStatus}", XAxisInputs),
+            new("A 轴", $"{AAxisPosition} · {AAxisStatus}", AAxisInputs),
+            new("B 轴", $"{BAxisPosition} · {BAxisStatus}", BAxisInputs),
             new("运动缓冲", BufferText, "实际控制器快照")
         ],
         "轴设置" =>
@@ -748,6 +751,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     };
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
+    private static string AxisInputsText(AxisInputs? inputs) => inputs is null
+        ? "输入映射未配置"
+        : $"原点 {InputState(inputs.Datum)} · 正限位 {InputState(inputs.ForwardLimit)} · 负限位 {InputState(inputs.ReverseLimit)} · 报警 {InputState(inputs.Alarm)}";
+    private static string InputState(bool? value) => value switch { true => "有效", false => "无效", _ => "未映射" };
 
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
@@ -773,6 +780,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(XAxisStatus));
         OnPropertyChanged(nameof(AAxisStatus));
         OnPropertyChanged(nameof(BAxisStatus));
+        OnPropertyChanged(nameof(XAxisInputs));
+        OnPropertyChanged(nameof(AAxisInputs));
+        OnPropertyChanged(nameof(BAxisInputs));
         OnPropertyChanged(nameof(CanPause));
         OnPropertyChanged(nameof(EffectiveBufferCapacity));
         OnPropertyChanged(nameof(CurrentRecipe));

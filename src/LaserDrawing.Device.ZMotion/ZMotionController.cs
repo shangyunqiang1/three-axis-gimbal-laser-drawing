@@ -81,9 +81,9 @@ public sealed class ZMotionController : IMotionController
             var aTelemetry = ReadAxisTelemetry(_options.AAxis);
             var bTelemetry = ReadAxisTelemetry(_options.BAxis);
             var position = new AxisPoint(new Millimeters(xTelemetry.Position), new Degrees(aTelemetry.Position), new Degrees(bTelemetry.Position));
-            var x = ToAxisSnapshot(position, xTelemetry);
-            var a = ToAxisSnapshot(position, aTelemetry);
-            var b = ToAxisSnapshot(position, bTelemetry);
+            var x = ToAxisSnapshot(position, xTelemetry, ReadAxisInputs(EngineeringAxis.X));
+            var a = ToAxisSnapshot(position, aTelemetry, ReadAxisInputs(EngineeringAxis.A));
+            var b = ToAxisSnapshot(position, bTelemetry, ReadAxisInputs(EngineeringAxis.B));
             uint output = 0;
             Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
             var lineBuffer = 0;
@@ -300,11 +300,30 @@ public sealed class ZMotionController : IMotionController
         return new AxisTelemetry(position, idle, status);
     }
 
-    private AxisSnapshot ToAxisSnapshot(AxisPoint position, AxisTelemetry telemetry)
+    private AxisSnapshot ToAxisSnapshot(AxisPoint position, AxisTelemetry telemetry, AxisInputs? inputs)
     {
         var homed = _options.HomedStatusMask != 0 && (telemetry.Status & _options.HomedStatusMask) == _options.HomedStatusMask;
         var alarm = _options.AlarmStatusMask != 0 && (telemetry.Status & _options.AlarmStatusMask) != 0;
-        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1);
+        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1, inputs);
+    }
+
+    private AxisInputs? ReadAxisInputs(EngineeringAxis axis)
+    {
+        var profile = _options.Engineering?.ForAxis(axis).Drive;
+        if (profile is null) return null;
+        return new AxisInputs(
+            ReadInput(profile.DatumInput),
+            ReadInput(profile.ForwardLimitInput),
+            ReadInput(profile.ReverseLimitInput),
+            ReadInput(profile.AlarmInput));
+    }
+
+    private bool? ReadInput(int input)
+    {
+        if (input < 0) return null;
+        uint value = 0;
+        Check("ZAux_Direct_GetIn", _native.GetIn(_handle, input, ref value));
+        return value != 0;
     }
 
     private BufferSnapshot TranslateBuffer(int reportedValue)

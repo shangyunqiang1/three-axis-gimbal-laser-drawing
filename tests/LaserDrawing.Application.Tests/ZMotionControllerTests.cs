@@ -34,6 +34,7 @@ public sealed class ZMotionControllerTests
         Assert.Equal(-1.5, snapshot.B.Position.B.Value, 3);
         Assert.True(snapshot.X.Homed && snapshot.A.Homed && snapshot.B.Homed);
         Assert.False(snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm);
+        Assert.Equal(new AxisInputs(true, false, true, false), snapshot.X.Inputs);
         Assert.Equal(OutputState.Off, snapshot.Laser);
         Assert.True(snapshot.Buffer.IsEmpty);
     }
@@ -165,6 +166,7 @@ public sealed class ZMotionControllerTests
         public int GetMpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 124.5f, 1 => 2.25f, _ => -1.5f }; return 0; }
         public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = -1; return 0; }
         public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return 0; }
+        public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = 0; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; return 0; }
         public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveOpValues.Count; return 0; }
