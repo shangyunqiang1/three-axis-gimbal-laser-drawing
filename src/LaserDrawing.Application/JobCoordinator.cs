@@ -73,9 +73,28 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
     {
-        var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
-        LatestSnapshot = snapshot;
+        var snapshot = await RefreshAsync(cancellationToken);
         return preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed);
+    }
+
+    /// <summary>Reads an authoritative device snapshot without issuing a motion or output command.</summary>
+    public async Task<DeviceSnapshot> RefreshAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            if (State is not (JobState.Running or JobState.Preloading or JobState.Stopping))
+                Transition(snapshot.Connection == ConnectionState.Connected ? JobState.Ready : JobState.Unknown);
+            return snapshot;
+        }
+        catch
+        {
+            Transition(JobState.Unknown);
+            throw;
+        }
+        finally { _gate.Release(); }
     }
 
     public async Task StopAsync(CancellationToken cancellationToken)

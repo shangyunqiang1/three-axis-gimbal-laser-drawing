@@ -77,6 +77,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
         StopCommand = new AsyncCommand(_ => StopAsync());
+        RefreshCommand = new AsyncCommand(_ => RefreshAsync());
         NotifyCommand = new RelayCommand(value => Message = value as string ?? "操作已完成");
     }
 
@@ -95,6 +96,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand PrecheckCommand { get; }
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
+    public ICommand RefreshCommand { get; }
     public ICommand NotifyCommand { get; }
 
     public string CurrentRole
@@ -130,6 +132,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string BufferText => _coordinator.LatestSnapshot is { } snapshot
         ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" : $"占用 {snapshot.Buffer.AcceptedItems} 项"
         : "状态未知";
+    public string XAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.X.Position.X.Value:+0.00;-0.00;0.00} mm" : "状态未知";
+    public string AAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.A.Position.A.Value:+0.00;-0.00;0.00} °" : "状态未知";
+    public string BAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.B.Position.B.Value:+0.00;-0.00;0.00} °" : "状态未知";
+    public string XAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.X);
+    public string AAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.A);
+    public string BAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.B);
     public string StateText => _coordinator.State switch
     {
         JobState.Offline => "未连接",
@@ -221,6 +229,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
     }
 
+    private async Task RefreshAsync()
+    {
+        try
+        {
+            var snapshot = await _coordinator.RefreshAsync(CancellationToken.None);
+            Message = $"已读取真实设备快照：{snapshot.CapturedAt:HH:mm:ss}";
+        }
+        catch (Exception ex) { Message = $"读取真实设备状态失败：{ex.Message}"; }
+        finally { NotifyDeviceProperties(); }
+    }
+
     private async Task StartAsync()
     {
         if (_plan is null) return;
@@ -294,6 +313,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), "demo-dh-v1");
     private static Recipe Recipe() => new("demo-approved-v1", 120, .2);
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+    private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
 
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
@@ -313,6 +333,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(HomeText));
         OnPropertyChanged(nameof(LaserText));
         OnPropertyChanged(nameof(BufferText));
+        OnPropertyChanged(nameof(XAxisPosition));
+        OnPropertyChanged(nameof(AAxisPosition));
+        OnPropertyChanged(nameof(BAxisPosition));
+        OnPropertyChanged(nameof(XAxisStatus));
+        OnPropertyChanged(nameof(AAxisStatus));
+        OnPropertyChanged(nameof(BAxisStatus));
     }
 }
 

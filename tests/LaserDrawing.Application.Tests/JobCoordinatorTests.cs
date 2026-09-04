@@ -1,4 +1,5 @@
 using LaserDrawing.Application;
+using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
 using LaserDrawing.Domain;
 
@@ -31,5 +32,19 @@ public class JobCoordinatorTests
         await coordinator.StopAsync(CancellationToken.None);
         await coordinator.StopAsync(CancellationToken.None);
         Assert.Equal(JobState.Ready, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Refresh_reads_and_publishes_the_controller_snapshot_without_motion()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var snapshot = await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.Equal(snapshot, coordinator.LatestSnapshot);
+        Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.Equal(ConnectionState.Connected, snapshot.Connection);
     }
 }
