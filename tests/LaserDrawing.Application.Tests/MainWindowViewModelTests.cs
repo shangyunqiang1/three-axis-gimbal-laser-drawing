@@ -42,8 +42,12 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(95.5, viewModel.CurrentRecipe.DrawingSpeedMmPerSecond);
 
         viewModel.SelectRoleCommand.Execute("维护管理员");
-        viewModel.SelectAdministratorTabCommand.Execute("通信统计");
         Assert.True(viewModel.IsAdministrator);
-        Assert.Equal("通信统计", viewModel.AdministratorTab);
+        foreach (var tab in viewModel.AdministratorTabs)
+        {
+            viewModel.SelectAdministratorTabCommand.Execute(tab);
+            Assert.Equal(4, viewModel.AdministratorDetailRows.Count);
+        }
+        Assert.Equal("配置备份", viewModel.AdministratorTab);
     }
 }

@@ -17,6 +17,7 @@ namespace LaserDrawing.App;
 public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe, IReadOnlyList<PaperPoint> Points);
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance);
 public sealed record EngineerDetailRow(string Label, string Value, string Hint);
+public sealed record AdministratorDetailRow(string Label, string Value, string Hint);
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
@@ -210,7 +211,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(EngineerDetailRows));
         }
     }
-    public string AdministratorTab { get => _adminTab; set => Set(ref _adminTab, value); }
+    public string AdministratorTab
+    {
+        get => _adminTab;
+        set
+        {
+            if (!Set(ref _adminTab, value)) return;
+            OnPropertyChanged(nameof(AdministratorTabDescription));
+            OnPropertyChanged(nameof(AdministratorDetailRows));
+            OnPropertyChanged(nameof(IsAdministratorRunRecords));
+        }
+    }
     public string Message { get => _message; private set => Set(ref _message, value); }
     public int CurrentStep { get => _currentStep; private set => Set(ref _currentStep, value); }
     public bool HasPrechecked { get => _hasPrechecked; private set => Set(ref _hasPrechecked, value); }
@@ -256,7 +267,56 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
-    public IReadOnlyList<RunRecord> RunRecords { get => _runRecords; private set => Set(ref _runRecords, value); }
+    public IReadOnlyList<RunRecord> RunRecords
+    {
+        get => _runRecords;
+        private set
+        {
+            if (!Set(ref _runRecords, value)) return;
+            OnPropertyChanged(nameof(AdministratorDetailRows));
+        }
+    }
+    public bool IsAdministratorRunRecords => AdministratorTab == "运行记录";
+    public string AdministratorTabDescription => AdministratorTab switch
+    {
+        "运行记录" => "本机 SQLite 中真实记录的连接、预检、启动、暂停、停止和诊断事件。",
+        "控制器信息" => "仅显示从 machine.json 和已连接控制器读回的身份、轴、缓冲与 TTL 信息。",
+        "通信统计" => "显示可核验的当前通信/作业状态；不以演示数据伪造心跳、包数或重连次数。",
+        "配置备份" => "备份本机 SQLite 运行记录；控制器 IP、DLL 路径和密码不会写入诊断摘要。",
+        _ => "维护页面状态未知。"
+    };
+    public IReadOnlyList<AdministratorDetailRow> AdministratorDetailRows => AdministratorTab switch
+    {
+        "运行记录" =>
+        [
+            new("记录条数", $"当前显示 {RunRecords.Count} 条", "本机 SQLite"),
+            new("当前作业", StateText, "实际协调器状态"),
+            new("最新控制器状态", ConnectionText, "实际连接结果"),
+            new("打开方式", "列表展示最近 20 条", "诊断与备份事件同样可追溯")
+        ],
+        "控制器信息" =>
+        [
+            new("控制器", ControllerText, "已连接身份或配置等待状态"),
+            new("固件", _machineOptions?.Firmware ?? "未配置", "P0 探测记录"),
+            new("轴 / 缓冲", _machineOptions is { IsConnectionConfigured: true } options ? $"X/A/B={options.XAxis}/{options.AAxis}/{options.BAxis} · {EffectiveBufferCapacity} 项" : "未配置", "machine.json 与实际身份"),
+            new("TTL", LaserText, "实际输出读回")
+        ],
+        "通信统计" =>
+        [
+            new("链路状态", ConnectionText, "最后一次实际连接/读取结果"),
+            new("运动状态", StateText, "协调器状态机"),
+            new("缓冲状态", BufferText, "实际控制器快照"),
+            new("通信计数", "未配置", "控制器 SDK 未提供可核验包数/重连计数，因此不显示模拟指标")
+        ],
+        "配置备份" =>
+        [
+            new("运行记录数据库", _runHistory is null ? "未配置" : "已配置", "SQLite 本地持久化"),
+            new("备份操作", "可用", "创建 SQLite 备份，不操作设备"),
+            new("诊断包", _diagnosticBundleWriter is null ? "未配置" : "可导出", "脱敏 JSON 摘要"),
+            new("真实机器配置", _machineOptions is { IsConnectionConfigured: true } ? "已加载（不在备份中导出）" : "未配置", "避免泄露控制器连接信息")
+        ],
+        _ => []
+    };
     public string EngineerTabDescription => EngineerTab switch
     {
         "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
@@ -555,6 +615,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(CurrentRecipe));
         OnPropertyChanged(nameof(EngineerConfigurationText));
         OnPropertyChanged(nameof(EngineerDetailRows));
+        OnPropertyChanged(nameof(AdministratorDetailRows));
     }
 
     private IReadOnlyList<IReadOnlyList<PaperPoint>> CurrentArtwork() => PatternSource == "自定义图案"
