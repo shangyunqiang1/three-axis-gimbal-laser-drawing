@@ -186,7 +186,7 @@
                         <Border Grid.Column="1" Background="White" BorderBrush="#D9E2ED" BorderThickness="1" Padding="18">
                             <DockPanel>
                                 <Grid DockPanel.Dock="Top" Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBlock FontSize="14" Foreground="#566A82"><Run Text="当前图形："/><Run Text="{Binding DrawingName}" FontWeight="Bold" Foreground="#172C44"/></TextBlock>
+                                    <TextBlock FontSize="14" Foreground="#566A82"><Run Text="当前图形："/><Run Text="{Binding DrawingName, Mode=OneWay}" FontWeight="Bold" Foreground="#172C44"/></TextBlock>
                                     <TextBlock Grid.Column="1" Text="{Binding DrawingSize}" Foreground="#74869B" FontSize="11"/>
                                 </Grid>
                                 <Grid Background="#FCFDFF" ClipToBounds="True">
