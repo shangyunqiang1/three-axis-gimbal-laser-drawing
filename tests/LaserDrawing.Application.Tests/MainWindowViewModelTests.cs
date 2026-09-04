@@ -19,6 +19,7 @@ public sealed class MainWindowViewModelTests
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[3]);
         Assert.Equal("爱心", viewModel.SelectedPattern?.Name);
         Assert.Equal("内置图案", viewModel.PatternSource);
+        Assert.NotEmpty(viewModel.PreviewPoints);
 
         viewModel.SelectRoleCommand.Execute("设备工程师");
         viewModel.SelectEngineerTabCommand.Execute("机构标定");

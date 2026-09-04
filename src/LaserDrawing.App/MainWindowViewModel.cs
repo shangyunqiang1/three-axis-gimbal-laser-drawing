@@ -1,17 +1,21 @@
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
+using System.Windows;
+using System.Windows.Media;
 using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Domain;
+using LaserDrawing.Import;
 
 namespace LaserDrawing.App;
 
-public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe);
+public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe, IReadOnlyList<PaperPoint> Points);
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly JobCoordinator _coordinator;
+    private readonly ArtworkImportService _artworkImporter;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
     private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
     private int _currentStep = 1;
@@ -19,10 +23,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private PatternCard? _selectedPattern;
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
+    private ArtworkDocument? _customArtwork;
+    private PointCollection _previewPoints = [];
 
-    public MainWindowViewModel(JobCoordinator coordinator)
+    public MainWindowViewModel(JobCoordinator coordinator, ArtworkImportService? artworkImporter = null)
     {
         _coordinator = coordinator;
+        _artworkImporter = artworkImporter ?? new ArtworkImportService();
         _coordinator.StateChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(StateText));
@@ -31,15 +38,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
         Patterns =
         [
-            new("star", "五角星", "☆", "420 × 400 mm", "2 分 40 秒", "演示"),
-            new("lotus", "莲花", "✿", "500 × 500 mm", "3 分 10 秒", "精细"),
-            new("spiral", "旋涡", "◎", "460 × 460 mm", "2 分 55 秒", "演示"),
-            new("heart", "爱心", "♡", "460 × 420 mm", "2 分 48 秒", "演示"),
-            new("snowflake", "雪花", "❄", "520 × 520 mm", "3 分 25 秒", "精细")
+            new("star", "五角星", "☆", "420 × 400 mm", "2 分 40 秒", "演示", Star()),
+            new("lotus", "莲花", "✿", "500 × 500 mm", "3 分 10 秒", "精细", Lotus()),
+            new("spiral", "旋涡", "◎", "460 × 460 mm", "2 分 55 秒", "演示", Spiral()),
+            new("heart", "爱心", "♡", "460 × 420 mm", "2 分 48 秒", "演示", Heart()),
+            new("snowflake", "雪花", "❄", "520 × 520 mm", "3 分 25 秒", "精细", Snowflake())
         ];
         EngineerTabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "软限位", "机构标定", "工艺配方", "激光控制"];
         AdministratorTabs = ["运行记录", "控制器信息", "通信统计", "配置备份"];
         SelectedPattern = Patterns[0];
+        UpdatePreview(SelectedPattern.Points);
 
         ConnectCommand = new AsyncCommand(_ => ConnectAsync());
         SelectRoleCommand = new RelayCommand(value => CurrentRole = value as string ?? "演示操作员");
@@ -47,10 +55,22 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             if (value is PatternCard pattern) SelectedPattern = pattern;
             PatternSource = "内置图案";
+            _customArtwork = null;
+            UpdatePreview(SelectedPattern?.Points ?? []);
+            OnPropertyChanged(nameof(DrawingName));
+            OnPropertyChanged(nameof(DrawingSize));
+            OnPropertyChanged(nameof(ImportStatus));
+            OnPropertyChanged(nameof(ImportIssues));
             CurrentStep = 1;
             InvalidatePrecheck();
         });
-        SelectPatternSourceCommand = new RelayCommand(value => PatternSource = value as string ?? "内置图案");
+        SelectPatternSourceCommand = new RelayCommand(value =>
+        {
+            PatternSource = value as string ?? "内置图案";
+            if (PatternSource == "内置图案") UpdatePreview(SelectedPattern?.Points ?? []);
+            OnPropertyChanged(nameof(DrawingName));
+            OnPropertyChanged(nameof(DrawingSize));
+        });
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
         SelectAdministratorTabCommand = new RelayCommand(value => AdministratorTab = value as string ?? "运行记录");
         EngineerCommand = new RelayCommand(_ => CurrentRole = "设备工程师");
@@ -138,6 +158,29 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool CanStart { get => _canStart; private set => Set(ref _canStart, value); }
     public PatternCard? SelectedPattern { get => _selectedPattern; set => Set(ref _selectedPattern, value); }
     public IReadOnlyList<string> Failures { get => _failures; private set => Set(ref _failures, value); }
+    public PointCollection PreviewPoints { get => _previewPoints; private set => Set(ref _previewPoints, value); }
+    public string DrawingName => PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择";
+    public string DrawingSize => PatternSource == "自定义图案"
+        ? _customArtwork is { IsUsable: true } ? $"{_customArtwork.Points.Count} 个轨迹点" : "等待导入 DXF"
+        : SelectedPattern?.Size ?? "";
+    public string ImportStatus => _customArtwork is null ? "可导入 ASCII DXF；DWG 需已批准的解析适配器。" :
+        _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
+        string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
+    public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
+
+    public async Task ImportCadAsync(string path, CancellationToken cancellationToken = default)
+    {
+        var artwork = await _artworkImporter.ImportAsync(path, cancellationToken);
+        _customArtwork = artwork;
+        PatternSource = "自定义图案";
+        UpdatePreview(artwork.Points);
+        OnPropertyChanged(nameof(DrawingName));
+        OnPropertyChanged(nameof(DrawingSize));
+        OnPropertyChanged(nameof(ImportStatus));
+        OnPropertyChanged(nameof(ImportIssues));
+        InvalidatePrecheck();
+        Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；请进入预检。" : $"导入失败：{ImportStatus}";
+    }
 
     private async Task ConnectAsync()
     {
@@ -157,8 +200,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         try
         {
-            _plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan(
-                [new(new(-120), new(-80)), new(new(120), new(-80)), new(new(0), new(100)), new(new(-120), new(-80))], BuildSetup(), Recipe());
+            var artwork = CurrentArtwork();
+            if (artwork.Count < 2)
+                throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
+            _plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan(artwork, BuildSetup(), Recipe());
             var result = await _coordinator.CheckAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
             Failures = result.Failures;
             CanStart = result.Passed;
@@ -209,6 +254,42 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         CanStart = false;
         Failures = [];
     }
+
+    private IReadOnlyList<PaperPoint> CurrentArtwork() => PatternSource == "自定义图案"
+        ? _customArtwork?.IsUsable == true ? _customArtwork.Points : []
+        : SelectedPattern?.Points ?? [];
+
+    private void UpdatePreview(IReadOnlyList<PaperPoint> artwork)
+    {
+        if (artwork.Count == 0) { PreviewPoints = []; return; }
+        var minX = artwork.Min(point => point.U.Value);
+        var maxX = artwork.Max(point => point.U.Value);
+        var minY = artwork.Min(point => point.V.Value);
+        var maxY = artwork.Max(point => point.V.Value);
+        var width = Math.Max(maxX - minX, 1);
+        var height = Math.Max(maxY - minY, 1);
+        const double padding = 52;
+        var scale = Math.Min((620 - 2 * padding) / width, (500 - 2 * padding) / height);
+        PreviewPoints = new PointCollection(artwork.Select(point => new Point(
+            padding + (point.U.Value - minX) * scale,
+            500 - padding - (point.V.Value - minY) * scale)));
+    }
+
+    private static IReadOnlyList<PaperPoint> Star() => Points((-120, -80), (120, -80), (0, 100), (-120, -80));
+    private static IReadOnlyList<PaperPoint> Lotus() => Points((0, 0), (-110, 80), (0, 160), (110, 80), (0, 0), (-80, -90), (0, -160), (80, -90), (0, 0));
+    private static IReadOnlyList<PaperPoint> Spiral() => Enumerable.Range(0, 72).Select(index =>
+    {
+        var angle = index * Math.PI / 9;
+        var radius = 4 + index * 1.7;
+        return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
+    }).ToArray();
+    private static IReadOnlyList<PaperPoint> Heart() => Enumerable.Range(0, 80).Select(index =>
+    {
+        var t = index * 2 * Math.PI / 79;
+        return new PaperPoint(new(9 * Math.Pow(Math.Sin(t), 3)), new(7 * Math.Cos(t) - 3 * Math.Cos(2 * t) - 1.5 * Math.Cos(3 * t) - .7 * Math.Cos(4 * t)));
+    }).ToArray();
+    private static IReadOnlyList<PaperPoint> Snowflake() => Points((0, 0), (0, 150), (0, 0), (130, 75), (0, 0), (130, -75), (0, 0), (0, -150), (0, 0), (-130, -75), (0, 0), (-130, 75), (0, 0));
+    private static IReadOnlyList<PaperPoint> Points(params (double X, double Y)[] coordinates) => coordinates.Select(point => new PaperPoint(new(point.X), new(point.Y))).ToArray();
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), "demo-dh-v1");
     private static Recipe Recipe() => new("demo-approved-v1", 120, .2);

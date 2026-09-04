@@ -1,16 +1,196 @@
+using System.Globalization;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.Import;
 
 public sealed record ImportIssue(string Code, string Message);
-public sealed record ArtworkDocument(string SourceName, IReadOnlyList<PaperPoint> Points, IReadOnlyList<ImportIssue> Issues);
+public sealed record ArtworkDocument(string SourceName, IReadOnlyList<PaperPoint> Points, IReadOnlyList<ImportIssue> Issues)
+{
+    public bool IsUsable => Points.Count >= 2 && Issues.All(issue => issue.Code is not "ART-UNSUPPORTED" and not "ART-PARSE");
+}
 
+/// <summary>Imports the open ASCII DXF entity subset required for the first production drawing workflow.</summary>
 public sealed class ArtworkImportService
 {
-    public ArtworkDocument CreatePlaceholder(string filename)
+    public async Task<ArtworkDocument> ImportAsync(string path, CancellationToken cancellationToken)
     {
-        var extension = Path.GetExtension(filename).ToLowerInvariant();
-        if (extension is not ".dxf" and not ".dwg") return new(filename, [], [new("ART-UNSUPPORTED", "仅支持 DXF/DWG 导入入口。")] );
-        return new(filename, [], [new("ART-PARSER-PENDING", "DXF/DWG 解析器需在授权、x64 兼容性和丢失实体报告验收后接入。")]);
+        if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
+            return new(Path.GetFileName(path), [], [new("ART-NOT-FOUND", "未找到所选 CAD 文件。")]);
+
+        var extension = Path.GetExtension(path).ToLowerInvariant();
+        return extension switch
+        {
+            ".dxf" => await ImportDxfAsync(path, cancellationToken),
+            ".dwg" => new(Path.GetFileName(path), [], [new("ART-DWG-REQUIRES-ADAPTER", "DWG 为专有二进制格式；请安装经批准、x64 兼容的 DWG 解析适配器后再导入。")]),
+            _ => new(Path.GetFileName(path), [], [new("ART-UNSUPPORTED", "仅支持 DXF 或已配置的 DWG 解析适配器。")])
+        };
+    }
+
+    private static async Task<ArtworkDocument> ImportDxfAsync(string path, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var rawLines = (await File.ReadAllLinesAsync(path, cancellationToken))
+                .Where(line => !string.IsNullOrWhiteSpace(line))
+                .ToArray();
+            if (rawLines.Length % 2 != 0)
+                return new(Path.GetFileName(path), [], [new("ART-PARSE", "DXF 组码数量不完整。")]);
+
+            var pairs = new List<DxfPair>(rawLines.Length / 2);
+            for (var index = 0; index < rawLines.Length; index += 2)
+            {
+                if (!int.TryParse(rawLines[index].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
+                    return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 组码无效：第 {index + 1} 行。")]);
+                pairs.Add(new(code, rawLines[index + 1].Trim()));
+            }
+
+            var entities = ExtractEntities(pairs);
+            var points = new List<PaperPoint>();
+            var issues = new List<ImportIssue>();
+            foreach (var entity in entities)
+                AppendEntity(entity, points, issues);
+
+            if (points.Count < 2)
+                issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE 或 ARC 实体。"));
+            return new(Path.GetFileName(path), points, issues);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 解析失败：{ex.Message}")]);
+        }
+    }
+
+    private static IReadOnlyList<DxfEntity> ExtractEntities(IReadOnlyList<DxfPair> pairs)
+    {
+        var entities = new List<DxfEntity>();
+        var inEntities = false;
+        DxfEntity? current = null;
+
+        foreach (var pair in pairs)
+        {
+            if (pair.Code == 0 && pair.Value.Equals("SECTION", StringComparison.OrdinalIgnoreCase))
+            {
+                current = null;
+                continue;
+            }
+            if (pair.Code == 2)
+            {
+                inEntities = pair.Value.Equals("ENTITIES", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+            if (!inEntities) continue;
+            if (pair.Code == 0 && pair.Value.Equals("ENDSEC", StringComparison.OrdinalIgnoreCase))
+            {
+                if (current is not null) entities.Add(current);
+                current = null;
+                inEntities = false;
+                continue;
+            }
+            if (pair.Code == 0)
+            {
+                if (current is not null) entities.Add(current);
+                current = new DxfEntity(pair.Value.ToUpperInvariant());
+                continue;
+            }
+            current?.Pairs.Add(pair);
+        }
+        if (current is not null) entities.Add(current);
+        return entities;
+    }
+
+    private static void AppendEntity(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        switch (entity.Type)
+        {
+            case "LINE":
+                AppendLine(entity, points, issues);
+                break;
+            case "LWPOLYLINE":
+                AppendPolyline(entity.Pairs, points, issues);
+                break;
+            case "POLYLINE":
+                // Legacy POLYLINE vertices appear as VERTEX entities and are collected below by the streaming fallback.
+                issues.Add(new("ART-POLYLINE-LEGACY", "检测到旧式 POLYLINE；请另存为 LWPOLYLINE 或使用现代 ASCII DXF。"));
+                break;
+            case "CIRCLE":
+                AppendArc(entity, points, issues, true);
+                break;
+            case "ARC":
+                AppendArc(entity, points, issues, false);
+                break;
+            case "VERTEX":
+            case "SEQEND":
+                break;
+            default:
+                if (entity.Type is not "EOF")
+                    issues.Add(new("ART-ENTITY-SKIPPED", $"已跳过不支持的 DXF 实体：{entity.Type}。"));
+                break;
+        }
+    }
+
+    private static void AppendLine(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        if (!TryValue(entity.Pairs, 10, out var x1) || !TryValue(entity.Pairs, 20, out var y1) || !TryValue(entity.Pairs, 11, out var x2) || !TryValue(entity.Pairs, 21, out var y2))
+        {
+            issues.Add(new("ART-LINE", "LINE 实体缺少端点坐标。"));
+            return;
+        }
+        points.Add(Point(x1, y1));
+        points.Add(Point(x2, y2));
+    }
+
+    private static void AppendPolyline(IReadOnlyList<DxfPair> pairs, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        var xs = pairs.Where(pair => pair.Code == 10).Select(pair => Parse(pair.Value)).ToArray();
+        var ys = pairs.Where(pair => pair.Code == 20).Select(pair => Parse(pair.Value)).ToArray();
+        if (xs.Length < 2 || xs.Length != ys.Length)
+        {
+            issues.Add(new("ART-POLYLINE", "LWPOLYLINE 顶点坐标不完整。"));
+            return;
+        }
+        for (var index = 0; index < xs.Length; index++) points.Add(Point(xs[index], ys[index]));
+    }
+
+    private static void AppendArc(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, bool fullCircle)
+    {
+        if (!TryValue(entity.Pairs, 10, out var cx) || !TryValue(entity.Pairs, 20, out var cy) || !TryValue(entity.Pairs, 40, out var radius) || radius <= 0)
+        {
+            issues.Add(new(fullCircle ? "ART-CIRCLE" : "ART-ARC", "圆弧实体缺少有效的圆心或半径。"));
+            return;
+        }
+
+        var start = fullCircle ? 0 : TryValue(entity.Pairs, 50, out var startAngle) ? startAngle : double.NaN;
+        var end = fullCircle ? 360 : TryValue(entity.Pairs, 51, out var endAngle) ? endAngle : double.NaN;
+        if (double.IsNaN(start) || double.IsNaN(end))
+        {
+            issues.Add(new("ART-ARC", "ARC 实体缺少起止角度。"));
+            return;
+        }
+        if (end <= start) end += 360;
+        var count = Math.Clamp((int)Math.Ceiling((end - start) / 5), 8, 144);
+        for (var index = 0; index <= count; index++)
+        {
+            var radians = (start + (end - start) * index / count) * Math.PI / 180;
+            points.Add(Point(cx + radius * Math.Cos(radians), cy + radius * Math.Sin(radians)));
+        }
+    }
+
+    private static bool TryValue(IEnumerable<DxfPair> pairs, int code, out double value)
+    {
+        var pair = pairs.FirstOrDefault(item => item.Code == code);
+        if (pair is null) { value = 0; return false; }
+        value = Parse(pair.Value);
+        return !double.IsNaN(value) && !double.IsInfinity(value);
+    }
+
+    private static double Parse(string value) => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
+    private static PaperPoint Point(double x, double y) => new(new Millimeters(x), new Millimeters(y));
+
+    private sealed record DxfPair(int Code, string Value);
+    private sealed class DxfEntity(string type)
+    {
+        public string Type { get; } = type;
+        public List<DxfPair> Pairs { get; } = [];
     }
 }

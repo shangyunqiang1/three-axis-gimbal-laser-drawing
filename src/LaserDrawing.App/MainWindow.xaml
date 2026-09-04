@@ -157,6 +157,9 @@
                                         <Button Grid.Column="0" Content="内置图案" Command="{Binding SelectPatternSourceCommand}" CommandParameter="内置图案" Padding="6,6"/>
                                         <Button Grid.Column="1" Content="自定义图案" Command="{Binding SelectPatternSourceCommand}" CommandParameter="自定义图案" Padding="6,6"/>
                                     </Grid>
+                                    <Button Content="导入 CAD 文件（DXF）" Click="ImportCad_Click" Style="{StaticResource PrimaryButton}" Margin="0,0,0,8" />
+                                    <TextBlock Text="{Binding ImportStatus}" Foreground="#718197" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8"/>
+                                    <ItemsControl ItemsSource="{Binding ImportIssues}" Margin="0,0,0,8"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Foreground="#B45309" FontSize="10" TextWrapping="Wrap" Margin="0,2"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
                                     <StackPanel Orientation="Horizontal" Margin="0,0,0,10">
                                         <Button Content="全部" Padding="8,5" MinHeight="28" Margin="0,0,4,0"/>
                                         <Button Content="几何" Padding="8,5" MinHeight="28" Margin="0,0,4,0"/>
@@ -183,8 +186,8 @@
                         <Border Grid.Column="1" Background="White" BorderBrush="#D9E2ED" BorderThickness="1" Padding="18">
                             <DockPanel>
                                 <Grid DockPanel.Dock="Top" Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                                    <TextBlock FontSize="14" Foreground="#566A82"><Run Text="当前图形："/><Run Text="{Binding SelectedPattern.Name}" FontWeight="Bold" Foreground="#172C44"/></TextBlock>
-                                    <TextBlock Grid.Column="1" Text="{Binding SelectedPattern.Size}" Foreground="#74869B" FontSize="11"/>
+                                    <TextBlock FontSize="14" Foreground="#566A82"><Run Text="当前图形："/><Run Text="{Binding DrawingName}" FontWeight="Bold" Foreground="#172C44"/></TextBlock>
+                                    <TextBlock Grid.Column="1" Text="{Binding DrawingSize}" Foreground="#74869B" FontSize="11"/>
                                 </Grid>
                                 <Grid Background="#FCFDFF" ClipToBounds="True">
                                     <Viewbox Stretch="Uniform" Margin="8">
@@ -192,7 +195,7 @@
                                             <Rectangle Width="620" Height="500" Fill="White" Stroke="#D9E3EF"/>
                                             <Line X1="62" Y1="0" X2="62" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="124" Y1="0" X2="124" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="186" Y1="0" X2="186" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="248" Y1="0" X2="248" Y2="500" Stroke="#C8D3E2" StrokeDashArray="5,5"/><Line X1="310" Y1="0" X2="310" Y2="500" Stroke="#C8D3E2" StrokeDashArray="5,5"/><Line X1="372" Y1="0" X2="372" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="434" Y1="0" X2="434" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="496" Y1="0" X2="496" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="558" Y1="0" X2="558" Y2="500" Stroke="#E4EAF2" StrokeDashArray="4,4"/>
                                             <Line X1="0" Y1="50" X2="620" Y2="50" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="0" Y1="110" X2="620" Y2="110" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="0" Y1="170" X2="620" Y2="170" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="0" Y1="230" X2="620" Y2="230" Stroke="#C8D3E2" StrokeDashArray="5,5"/><Line X1="0" Y1="290" X2="620" Y2="290" Stroke="#C8D3E2" StrokeDashArray="5,5"/><Line X1="0" Y1="350" X2="620" Y2="350" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="0" Y1="410" X2="620" Y2="410" Stroke="#E4EAF2" StrokeDashArray="4,4"/><Line X1="0" Y1="470" X2="620" Y2="470" Stroke="#E4EAF2" StrokeDashArray="4,4"/>
-                                            <Polyline Points="310,75 350,190 475,190 375,262 415,390 310,315 205,390 245,262 145,190 270,190 310,75" Fill="Transparent" Stroke="#1267E0" StrokeThickness="2"/>
+                                            <Polyline Points="{Binding PreviewPoints}" Fill="Transparent" Stroke="#1267E0" StrokeThickness="2"/>
                                             <Ellipse Canvas.Left="305" Canvas.Top="225" Width="10" Height="10" Stroke="#1267E0" StrokeThickness="2" Fill="White"/>
                                             <TextBlock Canvas.Left="10" Canvas.Top="8" Text="mm" Foreground="#66788E" FontSize="13"/><TextBlock Canvas.Left="582" Canvas.Top="478" Text="mm" Foreground="#66788E" FontSize="13"/>
                                         </Canvas>
