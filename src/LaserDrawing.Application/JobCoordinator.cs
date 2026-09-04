@@ -124,6 +124,27 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    public async Task PauseAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (State != JobState.Running)
+                throw new InvalidOperationException("仅运行中的作业可以暂停。" );
+            Transition(JobState.Stopping);
+            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            await controller.CancelAndClearAsync(cancellationToken);
+            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            Transition(snapshot.Connection == ConnectionState.Connected && !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving && snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty
+                ? JobState.Paused
+                : JobState.Unknown);
+        }
+        catch { Transition(JobState.Unknown); throw; }
+        finally { _gate.Release(); }
+    }
+
     private void Transition(JobState state)
     {
         State = state;

@@ -95,6 +95,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
         StopCommand = new AsyncCommand(_ => StopAsync());
+        PauseCommand = new AsyncCommand(_ => PauseAsync(), _ => CanPause);
         RefreshCommand = new AsyncCommand(_ => RefreshAsync());
         ExportDiagnosticsCommand = new AsyncCommand(_ => ExportDiagnosticsAsync());
         BackupHistoryCommand = new AsyncCommand(_ => BackupHistoryAsync());
@@ -116,6 +117,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand PrecheckCommand { get; }
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
+    public ICommand PauseCommand { get; }
     public ICommand RefreshCommand { get; }
     public ICommand ExportDiagnosticsCommand { get; }
     public ICommand BackupHistoryCommand { get; }
@@ -169,9 +171,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         JobState.Preloading => "预加载中",
         JobState.Running => "运行中",
         JobState.Stopping => "停止中",
+        JobState.Paused => "已暂停",
+        JobState.FaultLocked => "故障锁定",
+        JobState.Unknown => "状态未知",
         JobState.Completed => "已完成",
         _ => _coordinator.State.ToString()
     };
+    public bool CanPause => _coordinator.State == JobState.Running;
 
     public string PatternSource { get => _patternSource; set => Set(ref _patternSource, value); }
     public string EngineerTab { get => _engineerTab; set => Set(ref _engineerTab, value); }
@@ -308,6 +314,24 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         finally { NotifyDeviceProperties(); }
     }
 
+    private async Task PauseAsync()
+    {
+        try
+        {
+            await _coordinator.PauseAsync(CancellationToken.None);
+            Message = _coordinator.State == JobState.Paused
+                ? "已暂停：TTL 已关闭，运动缓冲已清空。恢复前必须重新预检与规划。"
+                : "暂停状态未能确认。";
+            await RecordAsync(_coordinator.State == JobState.Paused ? "Paused" : "PauseUnconfirmed", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"暂停未确认：{ex.Message}";
+            await RecordAsync("PauseFailed", Message);
+        }
+        finally { NotifyDeviceProperties(); OnPropertyChanged(nameof(CanPause)); }
+    }
+
     private async Task ExportDiagnosticsAsync()
     {
         if (_diagnosticBundleWriter is null || string.IsNullOrWhiteSpace(_dataDirectory))
@@ -442,6 +466,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(XAxisStatus));
         OnPropertyChanged(nameof(AAxisStatus));
         OnPropertyChanged(nameof(BAxisStatus));
+        OnPropertyChanged(nameof(CanPause));
     }
 }
 

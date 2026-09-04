@@ -66,4 +66,22 @@ public class JobCoordinatorTests
         await coordinator.RefreshAsync(CancellationToken.None);
         Assert.Equal(JobState.Completed, coordinator.State);
     }
+
+    [Fact]
+    public async Task Pause_performs_the_same_ttl_off_clear_and_readback_gate_as_a_controlled_stop()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+
+        await coordinator.PauseAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.Paused, coordinator.State);
+        Assert.Equal(OutputState.Off, coordinator.LatestSnapshot?.Laser);
+        Assert.True(coordinator.LatestSnapshot?.Buffer.IsEmpty);
+    }
 }
