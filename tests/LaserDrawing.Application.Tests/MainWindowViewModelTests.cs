@@ -15,6 +15,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.IsOperator);
         Assert.Equal(5, viewModel.Patterns.Count);
         Assert.Equal(8, viewModel.EngineerTabs.Count);
+        Assert.Equal(3, viewModel.Recipes.Count);
 
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[3]);
         Assert.Equal("爱心", viewModel.SelectedPattern?.Name);
@@ -25,6 +26,14 @@ public sealed class MainWindowViewModelTests
         viewModel.SelectEngineerTabCommand.Execute("机构标定");
         Assert.True(viewModel.IsEngineer);
         Assert.Equal("机构标定", viewModel.EngineerTab);
+        Assert.Contains("P0", viewModel.EngineerTabDescription);
+
+        viewModel.SelectRecipeCommand.Execute("精细");
+        Assert.Equal("精细", viewModel.SelectedRecipeName);
+        Assert.Equal(80, viewModel.CurrentRecipe.DrawingSpeedMmPerSecond);
+        Assert.Equal(.10, viewModel.CurrentRecipe.SegmentToleranceMm);
+        viewModel.DrawingSpeed = "95.50";
+        Assert.Equal(95.5, viewModel.CurrentRecipe.DrawingSpeedMmPerSecond);
 
         viewModel.SelectRoleCommand.Execute("维护管理员");
         viewModel.SelectAdministratorTabCommand.Execute("通信统计");

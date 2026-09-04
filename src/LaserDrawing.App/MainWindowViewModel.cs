@@ -10,10 +10,12 @@ using LaserDrawing.Domain;
 using LaserDrawing.Diagnostics;
 using LaserDrawing.Import;
 using LaserDrawing.Persistence;
+using LaserDrawing.Device.ZMotion;
 
 namespace LaserDrawing.App;
 
 public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe, IReadOnlyList<PaperPoint> Points);
+public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance);
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
@@ -23,7 +25,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly DiagnosticBundleWriter? _diagnosticBundleWriter;
     private readonly string? _dataDirectory;
     private readonly IKinematicsModel? _kinematics;
+    private readonly ZMotionOptions? _machineOptions;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
+    private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20";
     private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
     private int _currentStep = 1;
     private bool _operatorConfirmed = true, _canStart, _hasPrechecked;
@@ -40,7 +44,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         IRunHistoryStore? runHistory = null,
         DiagnosticBundleWriter? diagnosticBundleWriter = null,
         string? dataDirectory = null,
-        IKinematicsModel? kinematics = null)
+        IKinematicsModel? kinematics = null,
+        ZMotionOptions? machineOptions = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter ?? new ArtworkImportService();
@@ -48,6 +53,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _diagnosticBundleWriter = diagnosticBundleWriter;
         _dataDirectory = dataDirectory;
         _kinematics = kinematics;
+        _machineOptions = machineOptions;
         _coordinator.StateChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(StateText));
@@ -62,6 +68,12 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             new("heart", "爱心", "♡", "460 × 420 mm", "2 分 48 秒", "演示", Heart()),
             new("snowflake", "雪花", "❄", "520 × 520 mm", "3 分 25 秒", "精细", Snowflake())
         ];
+        Recipes =
+        [
+            new("演示", "demo-approved-v1", "120.00", "0.20"),
+            new("精细", "precision-approved-v1", "80.00", "0.10"),
+            new("快速", "fast-approved-v1", "180.00", "0.35")
+        ];
         EngineerTabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "软限位", "机构标定", "工艺配方", "激光控制"];
         AdministratorTabs = ["运行记录", "控制器信息", "通信统计", "配置备份"];
         SelectedPattern = Patterns[0];
@@ -73,6 +85,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             if (value is PatternCard pattern) SelectedPattern = pattern;
             PatternSource = "内置图案";
+            ApplyRecipe(SelectedPattern?.Recipe ?? "演示");
             _customArtwork = null;
             UpdatePreview(SelectedPattern?.Points ?? []);
             OnPropertyChanged(nameof(DrawingName));
@@ -90,6 +103,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(DrawingSize));
         });
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
+        SelectRecipeCommand = new RelayCommand(value => ApplyRecipe(value as string ?? "演示"));
         SelectAdministratorTabCommand = new RelayCommand(value => AdministratorTab = value as string ?? "运行记录");
         EngineerCommand = new RelayCommand(_ => CurrentRole = "设备工程师");
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
@@ -105,6 +119,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public event PropertyChangedEventHandler? PropertyChanged;
 
     public IReadOnlyList<PatternCard> Patterns { get; }
+    public IReadOnlyList<RecipeCard> Recipes { get; }
     public IReadOnlyList<string> EngineerTabs { get; }
     public IReadOnlyList<string> AdministratorTabs { get; }
     public ICommand ConnectCommand { get; }
@@ -112,6 +127,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand SelectPatternCommand { get; }
     public ICommand SelectPatternSourceCommand { get; }
     public ICommand SelectEngineerTabCommand { get; }
+    public ICommand SelectRecipeCommand { get; }
     public ICommand SelectAdministratorTabCommand { get; }
     public ICommand EngineerCommand { get; }
     public ICommand PrecheckCommand { get; }
@@ -180,7 +196,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool CanPause => _coordinator.State == JobState.Running;
 
     public string PatternSource { get => _patternSource; set => Set(ref _patternSource, value); }
-    public string EngineerTab { get => _engineerTab; set => Set(ref _engineerTab, value); }
+    public string EngineerTab
+    {
+        get => _engineerTab;
+        set
+        {
+            if (!Set(ref _engineerTab, value)) return;
+            OnPropertyChanged(nameof(EngineerTabDescription));
+            OnPropertyChanged(nameof(EngineerConfigurationTitle));
+            OnPropertyChanged(nameof(EngineerConfigurationText));
+        }
+    }
     public string AdministratorTab { get => _adminTab; set => Set(ref _adminTab, value); }
     public string Message { get => _message; private set => Set(ref _message, value); }
     public int CurrentStep { get => _currentStep; private set => Set(ref _currentStep, value); }
@@ -190,6 +216,29 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string Height { get => _height; set { if (Set(ref _height, value)) AdvanceToPaperStep(); } }
     public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) AdvanceToPaperStep(); } }
     public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) AdvanceToPaperStep(); } }
+    public string SelectedRecipeName { get => _selectedRecipeName; private set => Set(ref _selectedRecipeName, value); }
+    public string DrawingSpeed
+    {
+        get => _drawingSpeed;
+        set
+        {
+            if (!Set(ref _drawingSpeed, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+            OnPropertyChanged(nameof(EngineerConfigurationText));
+        }
+    }
+    public string SegmentTolerance
+    {
+        get => _segmentTolerance;
+        set
+        {
+            if (!Set(ref _segmentTolerance, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+            OnPropertyChanged(nameof(EngineerConfigurationText));
+        }
+    }
     public bool OperatorConfirmed { get => _operatorConfirmed; set => Set(ref _operatorConfirmed, value); }
     public bool CanStart { get => _canStart; private set => Set(ref _canStart, value); }
     public PatternCard? SelectedPattern { get => _selectedPattern; set => Set(ref _selectedPattern, value); }
@@ -204,6 +253,36 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
     public IReadOnlyList<RunRecord> RunRecords { get => _runRecords; private set => Set(ref _runRecords, value); }
+    public string EngineerTabDescription => EngineerTab switch
+    {
+        "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
+        "轴设置" => "只显示加载的机器配置与实际通信结果；参数写入需经 P0 冻结厂商 API 语义后开放。",
+        "伺服回零" => "回零状态由伺服状态位读回；尚未确认回零指令与状态位之前不下发动作。",
+        "手动动作" => "点动属于高风险运动。未获设备行程、速度和停止语义批准时保持锁定。",
+        "软限位" => "规划使用已批准的软限位；未加载批准标定时不会生成真实运动轨迹。",
+        "机构标定" => "纸面 U/V 到 X/A/B 的映射仅接受经 P0 批准且可逆的标定版本。",
+        "工艺配方" => "此处修改会进入预检与轨迹规划；重新预检后才可用于真实任务。",
+        "激光控制" => "TTL 状态从控制器输出读回；软件停止始终优先请求关闭 TTL。",
+        _ => "工程页状态未知。"
+    };
+    public string EngineerConfigurationTitle => EngineerTab switch
+    {
+        "工艺配方" => "当前参与规划的配方",
+        "激光控制" => "加载的 TTL 配置与读回状态",
+        "机构标定" => "加载的机构标定",
+        _ => "真实设备与 P0 配置"
+    };
+    public string EngineerConfigurationText => EngineerTab switch
+    {
+        "工艺配方" => $"{SelectedRecipeName} · {CurrentRecipe.Version} · {DrawingSpeed} mm/s · 容差 {SegmentTolerance} mm · 缓冲 {EffectiveBufferCapacity} 项",
+        "激光控制" => _machineOptions is null ? $"未加载 machine.json；输出读回：{LaserText}" : $"输出 {_machineOptions.LaserOutput} · {(_machineOptions.LaserActiveHigh ? "高电平有效" : "低电平有效")} · 读回：{LaserText}",
+        "机构标定" => _kinematics is null ? "未加载经 P0 批准的机构标定；真实轨迹规划保持锁定。" : $"版本 {_kinematics.ModelVersion} · 已加载并用于预检与轨迹规划。",
+        _ => _machineOptions is null
+            ? "未加载 machine.json；无法连接或下发真实设备动作。"
+            : $"{_machineOptions.ControllerModel} · X/A/B 轴 {_machineOptions.XAxis}/{_machineOptions.AAxis}/{_machineOptions.BAxis} · P0 运动放行：{(_machineOptions.MotionCommandsApproved ? "已配置（仍需全部语义校验）" : "未放行")}"
+    };
+    public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
+    public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version, Parse(DrawingSpeed), Parse(SegmentTolerance), EffectiveBufferCapacity);
 
     public async Task InitializeAsync()
     {
@@ -401,6 +480,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         Failures = [];
     }
 
+    private void ApplyRecipe(string name)
+    {
+        var recipe = Recipes.FirstOrDefault(candidate => candidate.Name == name) ?? Recipes[0];
+        SelectedRecipeName = recipe.Name;
+        DrawingSpeed = recipe.DrawingSpeed;
+        SegmentTolerance = recipe.SegmentTolerance;
+        OnPropertyChanged(nameof(CurrentRecipe));
+        OnPropertyChanged(nameof(EngineerConfigurationText));
+    }
+
     private IReadOnlyList<PaperPoint> CurrentArtwork() => PatternSource == "自定义图案"
         ? _customArtwork?.IsUsable == true ? _customArtwork.Points : []
         : SelectedPattern?.Points ?? [];
@@ -437,8 +526,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private static IReadOnlyList<PaperPoint> Snowflake() => Points((0, 0), (0, 150), (0, 0), (130, 75), (0, 0), (130, -75), (0, 0), (0, -150), (0, 0), (-130, -75), (0, 0), (-130, 75), (0, 0));
     private static IReadOnlyList<PaperPoint> Points(params (double X, double Y)[] coordinates) => coordinates.Select(point => new PaperPoint(new(point.X), new(point.Y))).ToArray();
 
-    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), "demo-dh-v1");
-    private static Recipe Recipe() => new("demo-approved-v1", 120, .2);
+    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), _kinematics?.ModelVersion ?? "");
+    private Recipe Recipe() => CurrentRecipe;
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
 
@@ -467,6 +556,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(AAxisStatus));
         OnPropertyChanged(nameof(BAxisStatus));
         OnPropertyChanged(nameof(CanPause));
+        OnPropertyChanged(nameof(EffectiveBufferCapacity));
+        OnPropertyChanged(nameof(CurrentRecipe));
+        OnPropertyChanged(nameof(EngineerConfigurationText));
     }
 }
 

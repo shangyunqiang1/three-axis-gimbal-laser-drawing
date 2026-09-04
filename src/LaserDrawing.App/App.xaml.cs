@@ -24,7 +24,8 @@ public partial class App : System.Windows.Application
             kinematics: machineOptions.Kinematics is { Approved: true } calibration ? new CalibratedKinematicsModel(calibration, SoftLimits.Default) : null,
             runHistory: new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
             diagnosticBundleWriter: new DiagnosticBundleWriter(),
-            dataDirectory: dataDirectory);
+            dataDirectory: dataDirectory,
+            machineOptions: machineOptions);
         new MainWindow(viewModel).Show();
         _ = viewModel.InitializeAsync();
         _deviceMonitor = new DeviceMonitor(coordinator);
