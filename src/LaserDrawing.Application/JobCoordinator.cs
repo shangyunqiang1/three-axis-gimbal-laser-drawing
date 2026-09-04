@@ -145,6 +145,41 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    public async Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (State == JobState.Running) throw new InvalidOperationException("作业运行中，拒绝执行单轴回零。请先停止作业。" );
+            await controller.StartHomingAsync(axis, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (State == JobState.Running) throw new InvalidOperationException("作业运行中，拒绝执行单轴点动。请先停止作业。" );
+            await controller.StartJogAsync(axis, direction, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            await controller.StopAxisAsync(axis, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
     private void Transition(JobState state)
     {
         State = state;

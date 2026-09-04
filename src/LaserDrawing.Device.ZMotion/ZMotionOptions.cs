@@ -1,4 +1,5 @@
 using System.Text.Json;
+using LaserDrawing.Device;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.Device.ZMotion;
@@ -28,6 +29,7 @@ public sealed record ZMotionOptions
     public bool MotionCommandsApproved { get; init; }
     public int CancelMode { get; init; } = 2;
     public KinematicCalibration? Kinematics { get; init; }
+    public EngineeringConfiguration? Engineering { get; init; }
     public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _) && !string.IsNullOrWhiteSpace(NativeLibraryPath);
 
     public static ZMotionOptions LoadDefault()
@@ -60,5 +62,78 @@ public sealed record ZMotionOptions
             throw new InvalidOperationException("真实运动未获 P0 批准。需在 machine.json 明确确认缓冲语义、MoveAbs/Resume 启动语义、回零状态位，并将 MotionCommandsApproved 设为 true。");
         if (Kinematics is null) throw new InvalidOperationException("未配置经批准的机构标定，拒绝真实运动。" );
         Kinematics.Validate();
+    }
+
+    public AxisHomingProfile RequireHomingProfile(EngineeringAxis axis)
+    {
+        ValidateForConnection();
+        var profile = Engineering?.ForAxis(axis).Homing;
+        if (Engineering is not { Approved: true } || profile is not { Approved: true })
+            throw new InvalidOperationException($"{axis} 轴真实回零未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.homing。");
+        profile.Validate(axis);
+        return profile;
+    }
+
+    public AxisJogProfile RequireJogProfile(EngineeringAxis axis)
+    {
+        ValidateForConnection();
+        var profile = Engineering?.ForAxis(axis).Jog;
+        if (Engineering is not { Approved: true } || profile is not { Approved: true })
+            throw new InvalidOperationException($"{axis} 轴真实点动未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.jog。");
+        profile.Validate(axis);
+        return profile;
+    }
+
+    private static string AxisPropertyName(EngineeringAxis axis) => axis switch { EngineeringAxis.X => "x", EngineeringAxis.A => "a", EngineeringAxis.B => "b", _ => "unknown" };
+}
+
+public sealed record EngineeringConfiguration
+{
+    public bool Approved { get; init; }
+    public EngineeringAxisProfile? X { get; init; }
+    public EngineeringAxisProfile? A { get; init; }
+    public EngineeringAxisProfile? B { get; init; }
+
+    public EngineeringAxisProfile ForAxis(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => X ?? new(),
+        EngineeringAxis.A => A ?? new(),
+        EngineeringAxis.B => B ?? new(),
+        _ => throw new ArgumentOutOfRangeException(nameof(axis))
+    };
+}
+
+public sealed record EngineeringAxisProfile
+{
+    public AxisHomingProfile? Homing { get; init; }
+    public AxisJogProfile? Jog { get; init; }
+}
+
+public sealed record AxisHomingProfile
+{
+    public int Mode { get; init; }
+    public float Speed { get; init; }
+    public float Creep { get; init; }
+    public float Offset { get; init; }
+    public bool UseDriveHoming { get; init; }
+    public bool Approved { get; init; }
+
+    public void Validate(EngineeringAxis axis)
+    {
+        if (Mode < 0 || !float.IsFinite(Speed) || Speed <= 0 || !float.IsFinite(Creep) || Creep <= 0 || !float.IsFinite(Offset))
+            throw new InvalidOperationException($"{axis} 轴回零参数无效。模式必须非负，速度与爬行速度必须为正。" );
+    }
+}
+
+public sealed record AxisJogProfile
+{
+    public float Speed { get; init; }
+    public int StopMode { get; init; } = 2;
+    public bool Approved { get; init; }
+
+    public void Validate(EngineeringAxis axis)
+    {
+        if (!float.IsFinite(Speed) || Speed <= 0 || StopMode < 0)
+            throw new InvalidOperationException($"{axis} 轴点动参数无效。速度必须为正，停止模式必须非负。" );
     }
 }

@@ -73,6 +73,15 @@ public sealed class SimulatedMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
+
+    public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
+
+    public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
+
     /// <summary>Test seam that models a controller-completed preloaded block; the production app never invokes it.</summary>
     public async Task CompleteCurrentBlockForTestAsync(CancellationToken cancellationToken)
     {

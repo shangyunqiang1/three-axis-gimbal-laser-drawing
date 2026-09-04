@@ -116,6 +116,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         RefreshCommand = new AsyncCommand(_ => RefreshAsync());
         ExportDiagnosticsCommand = new AsyncCommand(_ => ExportDiagnosticsAsync());
         BackupHistoryCommand = new AsyncCommand(_ => BackupHistoryAsync());
+        HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)));
+        JogAxisCommand = new AsyncCommand(value => StartJogAsync(value as string ?? ""));
+        StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
         NotifyCommand = new RelayCommand(value => Message = value as string ?? "操作已完成");
     }
 
@@ -140,6 +143,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand RefreshCommand { get; }
     public ICommand ExportDiagnosticsCommand { get; }
     public ICommand BackupHistoryCommand { get; }
+    public ICommand HomeAxisCommand { get; }
+    public ICommand JogAxisCommand { get; }
+    public ICommand StopEngineeringAxisCommand { get; }
     public ICommand NotifyCommand { get; }
 
     public string CurrentRole
@@ -537,6 +543,58 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         finally { NotifyDeviceProperties(); OnPropertyChanged(nameof(CanPause)); }
     }
 
+    private async Task StartHomingAsync(EngineeringAxis axis)
+    {
+        try
+        {
+            await _coordinator.StartHomingAsync(axis, CancellationToken.None);
+            Message = $"已向真实控制器下发 {axis} 轴回零命令；请等待状态位确认。";
+            await RecordAsync("HomingStarted", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"{axis} 轴回零被拒绝：{ex.Message}";
+            await RecordAsync("HomingRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task StartJogAsync(string parameter)
+    {
+        try
+        {
+            if (parameter.Length != 2 || parameter[1] is not ('+' or '-'))
+                throw new InvalidOperationException("点动参数无效。");
+            var axis = ParseEngineeringAxis(parameter[..1]);
+            var direction = parameter[1] == '+' ? 1 : -1;
+            await _coordinator.StartJogAsync(axis, direction, CancellationToken.None);
+            Message = $"已向真实控制器下发 {axis} 轴 JOG{parameter[1]}；必须使用“停止该轴”结束点动。";
+            await RecordAsync("JogStarted", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"点动被拒绝：{ex.Message}";
+            await RecordAsync("JogRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task StopEngineeringAxisAsync(EngineeringAxis axis)
+    {
+        try
+        {
+            await _coordinator.StopAxisAsync(axis, CancellationToken.None);
+            Message = $"已向真实控制器请求停止 {axis} 轴，并强制关闭 TTL。";
+            await RecordAsync("EngineeringAxisStopped", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"停止 {axis} 轴失败：{ex.Message}";
+            await RecordAsync("EngineeringAxisStopFailed", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
     private async Task ExportDiagnosticsAsync()
     {
         if (_diagnosticBundleWriter is null || string.IsNullOrWhiteSpace(_dataDirectory))
@@ -663,6 +721,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), _kinematics?.ModelVersion ?? "");
     private Recipe Recipe() => CurrentRecipe;
+    private static EngineeringAxis ParseEngineeringAxis(object? value) => value?.ToString() switch
+    {
+        "X" => EngineeringAxis.X,
+        "A" => EngineeringAxis.A,
+        "B" => EngineeringAxis.B,
+        _ => throw new InvalidOperationException("工程轴必须是 X、A 或 B。")
+    };
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
 

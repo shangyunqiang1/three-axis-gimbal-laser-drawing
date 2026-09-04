@@ -1,5 +1,7 @@
 using LaserDrawing.Device;
 using LaserDrawing.Domain;
+using System.Globalization;
+using System.Text;
 
 namespace LaserDrawing.Device.ZMotion;
 
@@ -189,6 +191,57 @@ public sealed class ZMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    public async Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var profile = _options.RequireHomingProfile(axis);
+            EnsureEngineeringIdle();
+            var axisNumber = AxisNumber(axis);
+            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+            Check("ZAux_Direct_SetCreep", _native.SetCreep(_handle, axisNumber, profile.Creep));
+            var response = new StringBuilder(256);
+            var offset = profile.Offset.ToString("R", CultureInfo.InvariantCulture);
+            Check("ZAux_DirectCommand", _native.DirectCommand(_handle, $"DATUM_OFFSET({axisNumber}) = {offset}", response, response.Capacity));
+            if (profile.UseDriveHoming)
+                Check("ZAux_BusCmd_Datum", _native.BusDatum(_handle, (uint)axisNumber, (uint)profile.Mode));
+            else
+                Check("ZAux_Direct_Single_Datum", _native.SingleDatum(_handle, axisNumber, profile.Mode));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
+    {
+        if (direction is not -1 and not 1) throw new ArgumentOutOfRangeException(nameof(direction), "点动方向必须为 -1 或 1。");
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var profile = _options.RequireJogProfile(axis);
+            EnsureEngineeringIdle();
+            var axisNumber = AxisNumber(axis);
+            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+            Check("ZAux_Direct_Single_Vmove", _native.SingleVmove(_handle, axisNumber, direction));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            SetLaserImmediately(false);
+            var stopMode = _options.Engineering?.ForAxis(axis).Jog?.StopMode ?? _options.CancelMode;
+            Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, AxisNumber(axis), stopMode));
+        }
+        finally { _gate.Release(); }
+    }
+
     public async ValueTask DisposeAsync()
     {
         await _gate.WaitAsync();
@@ -241,6 +294,24 @@ public sealed class ZMotionController : IMotionController
 
     private void SetLaserImmediately(bool on) => Check("ZAux_Direct_SetOp", _native.SetOp(_handle, _options.LaserOutput, (uint)ToNativeOutput(on)));
     private int ToNativeOutput(bool logicalOn) => logicalOn == _options.LaserActiveHigh ? 1 : 0;
+    private int AxisNumber(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => _options.XAxis,
+        EngineeringAxis.A => _options.AAxis,
+        EngineeringAxis.B => _options.BAxis,
+        _ => throw new ArgumentOutOfRangeException(nameof(axis))
+    };
+    private void EnsureEngineeringIdle()
+    {
+        SetLaserImmediately(false);
+        var x = ReadAxisTelemetry(_options.XAxis);
+        var a = ReadAxisTelemetry(_options.AAxis);
+        var b = ReadAxisTelemetry(_options.BAxis);
+        var buffer = 0;
+        Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref buffer));
+        if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1 || !TranslateBuffer(buffer).IsEmpty)
+            throw new InvalidOperationException("存在运动或非空缓冲，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。" );
+    }
     private void EnsureConnected()
     {
         if (!_connected || _handle == IntPtr.Zero) throw new InvalidOperationException("真实 ECI3428 控制器未连接。");

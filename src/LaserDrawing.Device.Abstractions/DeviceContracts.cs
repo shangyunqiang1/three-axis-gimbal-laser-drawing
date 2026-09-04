@@ -18,6 +18,7 @@ public sealed record DeviceSnapshot(
 
 public sealed record DeviceIdentity(string ControllerModel, string Firmware, int BufferCapacity);
 public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
+public enum EngineeringAxis { X, A, B }
 
 public interface IMotionController : IAsyncDisposable
 {
@@ -27,4 +28,7 @@ public interface IMotionController : IAsyncDisposable
     Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken);
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
+    Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken);
+    Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken);
+    Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken);
 }

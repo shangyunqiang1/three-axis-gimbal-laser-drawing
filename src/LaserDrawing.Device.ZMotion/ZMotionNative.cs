@@ -1,5 +1,6 @@
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace LaserDrawing.Device.ZMotion;
 
@@ -44,6 +45,12 @@ public sealed class ZMotionNative : IZMotionNative
     public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
     public int MoveResume(IntPtr handle, int axis) => NativeMoveResume(handle, axis);
     public int SingleCancel(IntPtr handle, int axis, int mode) => NativeSingleCancel(handle, axis, mode);
+    public int SetSpeed(IntPtr handle, int axis, float speed) => NativeSetSpeed(handle, axis, speed);
+    public int SetCreep(IntPtr handle, int axis, float creep) => NativeSetCreep(handle, axis, creep);
+    public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) => NativeDirectCommand(handle, command, response, responseCapacity);
+    public int SingleDatum(IntPtr handle, int axis, int mode) => NativeSingleDatum(handle, axis, mode);
+    public int BusDatum(IntPtr handle, uint axis, uint mode) => NativeBusDatum(handle, axis, mode);
+    public int SingleVmove(IntPtr handle, int axis, int direction) => NativeSingleVmove(handle, axis, direction);
 
     [DllImport(LibraryName, EntryPoint = "ZAux_OpenEth", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeOpenEth(string ipAddress, out IntPtr handle);
@@ -69,4 +76,16 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeMoveResume(IntPtr handle, int axis);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Cancel", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSingleCancel(IntPtr handle, int axis, int mode);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetSpeed", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetSpeed(IntPtr handle, int axis, float speed);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetCreep", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetCreep(IntPtr handle, int axis, float creep);
+    [DllImport(LibraryName, EntryPoint = "ZAux_DirectCommand", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeDirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Datum", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSingleDatum(IntPtr handle, int axis, int mode);
+    [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_Datum", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeBusDatum(IntPtr handle, uint axis, uint mode);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Vmove", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSingleVmove(IntPtr handle, int axis, int direction);
 }

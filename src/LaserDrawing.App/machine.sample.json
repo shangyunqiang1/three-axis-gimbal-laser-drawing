@@ -17,6 +17,21 @@
   "bufferedMoveAbsRequiresResume": false,
   "motionCommandsApproved": false,
   "cancelMode": 2,
+  "engineering": {
+    "approved": false,
+    "x": {
+      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
+      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+    },
+    "a": {
+      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
+      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+    },
+    "b": {
+      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
+      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+    }
+  },
   "kinematics": {
     "version": "SET_AFTER_P0_CALIBRATION",
     "xFromU": 0,

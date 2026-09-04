@@ -1,3 +1,5 @@
+using System.Text;
+
 namespace LaserDrawing.Device.ZMotion;
 
 /// <summary>Minimal native SDK seam. Tests use this interface; production uses <see cref="ZMotionNative"/>.</summary>
@@ -15,4 +17,10 @@ public interface IZMotionNative
     int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     int MoveResume(IntPtr handle, int axis);
     int SingleCancel(IntPtr handle, int axis, int mode);
+    int SetSpeed(IntPtr handle, int axis, float speed);
+    int SetCreep(IntPtr handle, int axis, float creep);
+    int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity);
+    int SingleDatum(IntPtr handle, int axis, int mode);
+    int BusDatum(IntPtr handle, uint axis, uint mode);
+    int SingleVmove(IntPtr handle, int axis, int direction);
 }
