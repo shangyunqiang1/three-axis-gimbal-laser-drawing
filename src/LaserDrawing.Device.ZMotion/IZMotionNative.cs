@@ -18,6 +18,13 @@ public interface IZMotionNative
     int MoveResume(IntPtr handle, int axis);
     int SingleCancel(IntPtr handle, int axis, int mode);
     int SetSpeed(IntPtr handle, int axis, float speed);
+    int SetUnits(IntPtr handle, int axis, float units);
+    int SetAccel(IntPtr handle, int axis, float accel);
+    int SetDecel(IntPtr handle, int axis, float decel);
+    int SetSramp(IntPtr handle, int axis, float sramp);
+    int SetFastDec(IntPtr handle, int axis, float fastDecel);
+    int SetFsLimit(IntPtr handle, int axis, float limit);
+    int SetRsLimit(IntPtr handle, int axis, float limit);
     int SetCreep(IntPtr handle, int axis, float creep);
     int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity);
     int SingleDatum(IntPtr handle, int axis, int mode);

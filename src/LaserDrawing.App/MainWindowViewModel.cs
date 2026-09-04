@@ -117,6 +117,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         ExportDiagnosticsCommand = new AsyncCommand(_ => ExportDiagnosticsAsync());
         BackupHistoryCommand = new AsyncCommand(_ => BackupHistoryAsync());
         HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)));
+        ApplyAxisProfileCommand = new AsyncCommand(value => ApplyAxisProfileAsync(ParseEngineeringAxis(value)));
         JogAxisCommand = new AsyncCommand(value => StartJogAsync(value as string ?? ""));
         StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
         NotifyCommand = new RelayCommand(value => Message = value as string ?? "操作已完成");
@@ -144,6 +145,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand ExportDiagnosticsCommand { get; }
     public ICommand BackupHistoryCommand { get; }
     public ICommand HomeAxisCommand { get; }
+    public ICommand ApplyAxisProfileCommand { get; }
     public ICommand JogAxisCommand { get; }
     public ICommand StopEngineeringAxisCommand { get; }
     public ICommand NotifyCommand { get; }
@@ -555,6 +557,22 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             Message = $"{axis} 轴回零被拒绝：{ex.Message}";
             await RecordAsync("HomingRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task ApplyAxisProfileAsync(EngineeringAxis axis)
+    {
+        try
+        {
+            await _coordinator.ApplyAxisProfileAsync(axis, CancellationToken.None);
+            Message = $"已将 {axis} 轴经 P0 批准的驱动参数和软限位写入真实控制器。";
+            await RecordAsync("AxisProfileApplied", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"{axis} 轴参数写入被拒绝：{ex.Message}";
+            await RecordAsync("AxisProfileRejected", Message);
         }
         finally { NotifyDeviceProperties(); }
     }

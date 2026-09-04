@@ -29,6 +29,7 @@ public interface IMotionController : IAsyncDisposable
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
     Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken);
+    Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken);
     Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken);
     Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken);
 }

@@ -76,6 +76,9 @@ public sealed class SimulatedMotionController : IMotionController
     public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
 
+    public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
+
     public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
 

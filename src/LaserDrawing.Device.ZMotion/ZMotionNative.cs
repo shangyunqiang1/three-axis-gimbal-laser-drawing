@@ -46,6 +46,13 @@ public sealed class ZMotionNative : IZMotionNative
     public int MoveResume(IntPtr handle, int axis) => NativeMoveResume(handle, axis);
     public int SingleCancel(IntPtr handle, int axis, int mode) => NativeSingleCancel(handle, axis, mode);
     public int SetSpeed(IntPtr handle, int axis, float speed) => NativeSetSpeed(handle, axis, speed);
+    public int SetUnits(IntPtr handle, int axis, float units) => NativeSetUnits(handle, axis, units);
+    public int SetAccel(IntPtr handle, int axis, float accel) => NativeSetAccel(handle, axis, accel);
+    public int SetDecel(IntPtr handle, int axis, float decel) => NativeSetDecel(handle, axis, decel);
+    public int SetSramp(IntPtr handle, int axis, float sramp) => NativeSetSramp(handle, axis, sramp);
+    public int SetFastDec(IntPtr handle, int axis, float fastDecel) => NativeSetFastDec(handle, axis, fastDecel);
+    public int SetFsLimit(IntPtr handle, int axis, float limit) => NativeSetFsLimit(handle, axis, limit);
+    public int SetRsLimit(IntPtr handle, int axis, float limit) => NativeSetRsLimit(handle, axis, limit);
     public int SetCreep(IntPtr handle, int axis, float creep) => NativeSetCreep(handle, axis, creep);
     public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) => NativeDirectCommand(handle, command, response, responseCapacity);
     public int SingleDatum(IntPtr handle, int axis, int mode) => NativeSingleDatum(handle, axis, mode);
@@ -78,6 +85,20 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSingleCancel(IntPtr handle, int axis, int mode);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetSpeed", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetSpeed(IntPtr handle, int axis, float speed);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetUnits", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetUnits(IntPtr handle, int axis, float units);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetAccel", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetAccel(IntPtr handle, int axis, float accel);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetDecel", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetDecel(IntPtr handle, int axis, float decel);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetSramp", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetSramp(IntPtr handle, int axis, float sramp);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetFastDec", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetFastDec(IntPtr handle, int axis, float fastDecel);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetFsLimit", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetFsLimit(IntPtr handle, int axis, float limit);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetRsLimit", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetRsLimit(IntPtr handle, int axis, float limit);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetCreep", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetCreep(IntPtr handle, int axis, float creep);
     [DllImport(LibraryName, EntryPoint = "ZAux_DirectCommand", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]

@@ -157,6 +157,18 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    public async Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (State == JobState.Running) throw new InvalidOperationException("作业运行中，拒绝写入轴参数。请先停止作业。" );
+            await controller.ApplyAxisProfileAsync(axis, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);

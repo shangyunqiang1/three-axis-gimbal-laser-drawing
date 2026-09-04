@@ -20,14 +20,17 @@
   "engineering": {
     "approved": false,
     "x": {
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     },
     "a": {
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     },
     "b": {
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     }

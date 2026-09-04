@@ -213,6 +213,27 @@ public sealed class ZMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    public async Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var profile = _options.RequireDriveProfile(axis);
+            EnsureEngineeringIdle();
+            var axisNumber = AxisNumber(axis);
+            Check("ZAux_Direct_SetUnits", _native.SetUnits(_handle, axisNumber, profile.Units));
+            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+            Check("ZAux_Direct_SetAccel", _native.SetAccel(_handle, axisNumber, profile.Accel));
+            Check("ZAux_Direct_SetDecel", _native.SetDecel(_handle, axisNumber, profile.Decel));
+            Check("ZAux_Direct_SetSramp", _native.SetSramp(_handle, axisNumber, profile.Sramp));
+            Check("ZAux_Direct_SetFastDec", _native.SetFastDec(_handle, axisNumber, profile.FastDecel));
+            Check("ZAux_Direct_SetFsLimit", _native.SetFsLimit(_handle, axisNumber, profile.ForwardSoftLimit));
+            Check("ZAux_Direct_SetRsLimit", _native.SetRsLimit(_handle, axisNumber, profile.ReverseSoftLimit));
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
     {
         if (direction is not -1 and not 1) throw new ArgumentOutOfRangeException(nameof(direction), "点动方向必须为 -1 或 1。");

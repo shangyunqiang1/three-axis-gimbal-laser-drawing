@@ -72,6 +72,7 @@ public sealed class ZMotionControllerTests
         await controller.ConnectAsync(CancellationToken.None);
 
         await controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None);
+        await controller.ApplyAxisProfileAsync(EngineeringAxis.X, CancellationToken.None);
         await controller.StartJogAsync(EngineeringAxis.A, 1, CancellationToken.None);
         await controller.StopAxisAsync(EngineeringAxis.A, CancellationToken.None);
 
@@ -79,6 +80,10 @@ public sealed class ZMotionControllerTests
         Assert.Contains((0, 5f), native.SetCreeps);
         Assert.Contains("DATUM_OFFSET(0) = 1.5", native.DirectCommands);
         Assert.Equal((0, 4), native.SingleDatumRequest);
+        Assert.Contains((0, 100f), native.UnitsWrites);
+        Assert.Contains((0, 500f), native.AccelWrites);
+        Assert.Contains((0, -500f), native.ReverseLimitWrites);
+        Assert.Contains((0, 500f), native.ForwardLimitWrites);
         Assert.Equal((1, 1), native.SingleVmoveRequest);
         Assert.Contains(1, native.CancelledAxes);
     }
@@ -91,6 +96,7 @@ public sealed class ZMotionControllerTests
         await controller.ConnectAsync(CancellationToken.None);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ApplyAxisProfileAsync(EngineeringAxis.X, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
     }
 
@@ -108,16 +114,19 @@ public sealed class ZMotionControllerTests
             Approved = true,
             X = new EngineeringAxisProfile
             {
+                Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, Approved = true },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 50, Creep = 5, Offset = 1.5f, Approved = true },
                 Jog = new AxisJogProfile { Speed = 10, StopMode = 2, Approved = true }
             },
             A = new EngineeringAxisProfile
             {
+                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -90, ForwardSoftLimit = 90, Approved = true },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2, Approved = true },
                 Jog = new AxisJogProfile { Speed = 8, StopMode = 2, Approved = true }
             },
             B = new EngineeringAxisProfile
             {
+                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -60, ForwardSoftLimit = 60, Approved = true },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2, Approved = true },
                 Jog = new AxisJogProfile { Speed = 8, StopMode = 2, Approved = true }
             }
@@ -134,6 +143,10 @@ public sealed class ZMotionControllerTests
         public int MoveResumeAxis { get; private set; } = -1;
         public List<int> CancelledAxes { get; } = [];
         public List<(int Axis, float Speed)> SetSpeeds { get; } = [];
+        public List<(int Axis, float Units)> UnitsWrites { get; } = [];
+        public List<(int Axis, float Accel)> AccelWrites { get; } = [];
+        public List<(int Axis, float Limit)> ForwardLimitWrites { get; } = [];
+        public List<(int Axis, float Limit)> ReverseLimitWrites { get; } = [];
         public List<(int Axis, float Creep)> SetCreeps { get; } = [];
         public List<string> DirectCommands { get; } = [];
         public (int Axis, int Mode) SingleDatumRequest { get; private set; } = (-1, -1);
@@ -152,6 +165,13 @@ public sealed class ZMotionControllerTests
         public int MoveResume(IntPtr handle, int axis) { MoveResumeAxis = axis; return 0; }
         public int SingleCancel(IntPtr handle, int axis, int mode) { CancelledAxes.Add(axis); return 0; }
         public int SetSpeed(IntPtr handle, int axis, float speed) { SetSpeeds.Add((axis, speed)); return 0; }
+        public int SetUnits(IntPtr handle, int axis, float units) { UnitsWrites.Add((axis, units)); return 0; }
+        public int SetAccel(IntPtr handle, int axis, float accel) { AccelWrites.Add((axis, accel)); return 0; }
+        public int SetDecel(IntPtr handle, int axis, float decel) => 0;
+        public int SetSramp(IntPtr handle, int axis, float sramp) => 0;
+        public int SetFastDec(IntPtr handle, int axis, float fastDecel) => 0;
+        public int SetFsLimit(IntPtr handle, int axis, float limit) { ForwardLimitWrites.Add((axis, limit)); return 0; }
+        public int SetRsLimit(IntPtr handle, int axis, float limit) { ReverseLimitWrites.Add((axis, limit)); return 0; }
         public int SetCreep(IntPtr handle, int axis, float creep) { SetCreeps.Add((axis, creep)); return 0; }
         public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) { DirectCommands.Add(command); return 0; }
         public int SingleDatum(IntPtr handle, int axis, int mode) { SingleDatumRequest = (axis, mode); return 0; }

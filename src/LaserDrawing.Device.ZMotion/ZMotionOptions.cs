@@ -74,6 +74,16 @@ public sealed record ZMotionOptions
         return profile;
     }
 
+    public AxisDriveProfile RequireDriveProfile(EngineeringAxis axis)
+    {
+        ValidateForConnection();
+        var profile = Engineering?.ForAxis(axis).Drive;
+        if (Engineering is not { Approved: true } || profile is not { Approved: true })
+            throw new InvalidOperationException($"{axis} 轴参数/软限位写入未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.drive。");
+        profile.Validate(axis);
+        return profile;
+    }
+
     public AxisJogProfile RequireJogProfile(EngineeringAxis axis)
     {
         ValidateForConnection();
@@ -105,8 +115,29 @@ public sealed record EngineeringConfiguration
 
 public sealed record EngineeringAxisProfile
 {
+    public AxisDriveProfile? Drive { get; init; }
     public AxisHomingProfile? Homing { get; init; }
     public AxisJogProfile? Jog { get; init; }
+}
+
+public sealed record AxisDriveProfile
+{
+    public float Units { get; init; }
+    public float Speed { get; init; }
+    public float Accel { get; init; }
+    public float Decel { get; init; }
+    public float Sramp { get; init; }
+    public float FastDecel { get; init; }
+    public float ForwardSoftLimit { get; init; }
+    public float ReverseSoftLimit { get; init; }
+    public bool Approved { get; init; }
+
+    public void Validate(EngineeringAxis axis)
+    {
+        var values = new[] { Units, Speed, Accel, Decel, Sramp, FastDecel, ForwardSoftLimit, ReverseSoftLimit };
+        if (values.Any(value => !float.IsFinite(value)) || Units <= 0 || Speed <= 0 || Accel <= 0 || Decel <= 0 || FastDecel <= 0 || Sramp < 0 || ForwardSoftLimit <= ReverseSoftLimit)
+            throw new InvalidOperationException($"{axis} 轴驱动参数或软限位无效。请确认单位、速度、加减速和正负限位。" );
+    }
 }
 
 public sealed record AxisHomingProfile
