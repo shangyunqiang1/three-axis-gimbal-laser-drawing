@@ -15,6 +15,7 @@ public sealed class ZMotionController : IMotionController
     private IntPtr _handle;
     private bool _connected;
     private int _preloadedSemanticCommands;
+    private int _preloadedControllerInstructions;
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
     {
@@ -132,6 +133,17 @@ public sealed class ZMotionController : IMotionController
             if (currentGate != LaserGate.Off)
                 Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(false)));
 
+            _preloadedControllerInstructions = block.ControllerInstructionCount;
+            var reportedLineBuffer = 0;
+            Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref reportedLineBuffer));
+            var acceptedInstructions = TranslateBuffer(reportedLineBuffer).AcceptedItems;
+            if (acceptedInstructions != _preloadedControllerInstructions)
+            {
+                var expectedInstructions = _preloadedControllerInstructions;
+                _preloadedSemanticCommands = 0;
+                _preloadedControllerInstructions = 0;
+                throw new InvalidOperationException($"控制器缓冲读回为 {acceptedInstructions} 项，期望 {expectedInstructions} 项；拒绝启动。");
+            }
             _preloadedSemanticCommands = block.Commands.Count;
             return new AcceptedBlock(block.Index, _preloadedSemanticCommands);
         }
@@ -172,6 +184,7 @@ public sealed class ZMotionController : IMotionController
             foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
                 Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode));
             _preloadedSemanticCommands = 0;
+            _preloadedControllerInstructions = 0;
         }
         finally { _gate.Release(); }
     }
@@ -187,6 +200,7 @@ public sealed class ZMotionController : IMotionController
             _handle = IntPtr.Zero;
             _connected = false;
             _preloadedSemanticCommands = 0;
+            _preloadedControllerInstructions = 0;
         }
         finally
         {

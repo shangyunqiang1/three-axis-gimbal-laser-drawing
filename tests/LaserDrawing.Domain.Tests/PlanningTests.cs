@@ -29,6 +29,22 @@ public class PlanningTests
         var blocks = compiler.Compile([new(point, LaserGate.Off), new(point, LaserGate.On), new(point, LaserGate.Off)], 512);
         Assert.Single(blocks);
         Assert.True(blocks[0].IsValid(512));
+        Assert.Equal(5, blocks[0].ControllerInstructionCount);
+    }
+
+    [Fact]
+    public void Buffer_compiler_counts_move_op_transitions_against_the_512_item_limit()
+    {
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var withinCapacity = new List<MotionCommand> { new(point, LaserGate.Off) };
+        withinCapacity.AddRange(Enumerable.Repeat(new MotionCommand(point, LaserGate.On), 508));
+        withinCapacity.Add(new(point, LaserGate.Off, true));
+
+        var block = Assert.Single(new BufferCompiler().Compile(withinCapacity, 512));
+        Assert.Equal(512, block.ControllerInstructionCount);
+
+        withinCapacity.Insert(withinCapacity.Count - 1, new(point, LaserGate.On));
+        Assert.Throws<InvalidOperationException>(() => new BufferCompiler().Compile(withinCapacity, 512));
     }
 
     [Fact]

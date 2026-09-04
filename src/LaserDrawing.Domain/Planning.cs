@@ -8,10 +8,27 @@ public enum LaserGate { Off, On }
 public sealed record MotionCommand(AxisPoint Target, LaserGate Laser, bool IsContourBoundary = false);
 public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Commands, string Sha256)
 {
+    /// <summary>Number of controller queue instructions: every move plus each queued MOVE_OP transition.</summary>
+    public int ControllerInstructionCount
+    {
+        get
+        {
+            var currentGate = LaserGate.Off;
+            var count = 0;
+            foreach (var command in Commands)
+            {
+                if (command.Laser != currentGate) count++;
+                count++;
+                currentGate = command.Laser;
+            }
+            return count;
+        }
+    }
+
     public bool IsValid(int capacity) =>
-        Commands.Count is > 1 and <= 512 && Commands.Count <= capacity &&
+        Commands.Count > 1 && ControllerInstructionCount <= capacity &&
         Commands[0].Laser == LaserGate.Off && Commands[^1].Laser == LaserGate.Off &&
-        Commands.Aggregate(0, (depth, command) => depth + (command.Laser == LaserGate.On ? 1 : -1)) <= 0;
+        Commands.All(command => double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value));
 }
 
 public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration);
@@ -143,7 +160,9 @@ public sealed class BufferCompiler
         if (capacity is < 2 or > 512) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (commands.Count < 2 || commands[0].Laser != LaserGate.Off || commands[^1].Laser != LaserGate.Off)
             throw new InvalidOperationException("完整缓冲块必须以 TTL 关闭开始和结束。");
-        if (commands.Count > capacity) throw new InvalidOperationException("单个亮光轮廓超过有效缓冲容量，默认拒绝拆分。");
+        var candidate = new BufferBlock(0, commands, "");
+        if (candidate.ControllerInstructionCount > capacity)
+            throw new InvalidOperationException("单个亮光轮廓连同 MOVE_OP TTL 队列指令超过有效缓冲容量，默认拒绝拆分。");
 
         var canonical = string.Join(";", commands.Select(x => $"{x.Target.X.Value:R},{x.Target.A.Value:R},{x.Target.B.Value:R},{x.Laser}"));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));

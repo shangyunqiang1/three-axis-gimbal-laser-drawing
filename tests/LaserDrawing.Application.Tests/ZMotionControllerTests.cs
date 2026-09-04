@@ -83,7 +83,7 @@ public sealed class ZMotionControllerTests
         public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = 0; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; return 0; }
-        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = 0; return 0; }
+        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveOpValues.Count; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
         public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return 0; }
         public int MoveResume(IntPtr handle, int axis) { MoveResumeAxis = axis; return 0; }
