@@ -1,6 +1,10 @@
+using System;
+using System.IO;
 using System.Windows;
 using LaserDrawing.Application;
 using LaserDrawing.Device.ZMotion;
+using LaserDrawing.Diagnostics;
+using LaserDrawing.Persistence;
 
 namespace LaserDrawing.App;
 
@@ -10,6 +14,13 @@ public partial class App : System.Windows.Application
     {
         base.OnStartup(e);
         var coordinator = new JobCoordinator(new ZMotionController(ZMotionOptions.LoadDefault()), new PreflightService());
-        new MainWindow(new MainWindowViewModel(coordinator)).Show();
+        var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
+        var viewModel = new MainWindowViewModel(
+            coordinator,
+            runHistory: new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
+            diagnosticBundleWriter: new DiagnosticBundleWriter(),
+            dataDirectory: dataDirectory);
+        new MainWindow(viewModel).Show();
+        _ = viewModel.InitializeAsync();
     }
 }

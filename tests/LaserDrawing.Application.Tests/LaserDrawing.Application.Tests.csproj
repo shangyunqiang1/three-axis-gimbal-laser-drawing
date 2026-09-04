@@ -27,6 +27,7 @@
     <ProjectReference Include="..\..\src\LaserDrawing.App\LaserDrawing.App.csproj" />
     <ProjectReference Include="..\..\src\LaserDrawing.Device.ZMotion\LaserDrawing.Device.ZMotion.csproj" />
     <ProjectReference Include="..\..\src\LaserDrawing.Import\LaserDrawing.Import.csproj" />
+    <ProjectReference Include="..\..\src\LaserDrawing.Persistence\LaserDrawing.Persistence.csproj" />
   </ItemGroup>
 
 </Project>

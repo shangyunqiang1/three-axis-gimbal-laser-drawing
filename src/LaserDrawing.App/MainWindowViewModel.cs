@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using System.Windows;
@@ -6,7 +7,9 @@ using System.Windows.Media;
 using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Domain;
+using LaserDrawing.Diagnostics;
 using LaserDrawing.Import;
+using LaserDrawing.Persistence;
 
 namespace LaserDrawing.App;
 
@@ -16,6 +19,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly JobCoordinator _coordinator;
     private readonly ArtworkImportService _artworkImporter;
+    private readonly IRunHistoryStore? _runHistory;
+    private readonly DiagnosticBundleWriter? _diagnosticBundleWriter;
+    private readonly string? _dataDirectory;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
     private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
     private int _currentStep = 1;
@@ -25,11 +31,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private PlanSnapshot? _plan;
     private ArtworkDocument? _customArtwork;
     private PointCollection _previewPoints = [];
+    private IReadOnlyList<RunRecord> _runRecords = [];
 
-    public MainWindowViewModel(JobCoordinator coordinator, ArtworkImportService? artworkImporter = null)
+    public MainWindowViewModel(
+        JobCoordinator coordinator,
+        ArtworkImportService? artworkImporter = null,
+        IRunHistoryStore? runHistory = null,
+        DiagnosticBundleWriter? diagnosticBundleWriter = null,
+        string? dataDirectory = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter ?? new ArtworkImportService();
+        _runHistory = runHistory;
+        _diagnosticBundleWriter = diagnosticBundleWriter;
+        _dataDirectory = dataDirectory;
         _coordinator.StateChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(StateText));
@@ -78,6 +93,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
         StopCommand = new AsyncCommand(_ => StopAsync());
         RefreshCommand = new AsyncCommand(_ => RefreshAsync());
+        ExportDiagnosticsCommand = new AsyncCommand(_ => ExportDiagnosticsAsync());
+        BackupHistoryCommand = new AsyncCommand(_ => BackupHistoryAsync());
         NotifyCommand = new RelayCommand(value => Message = value as string ?? "操作已完成");
     }
 
@@ -97,6 +114,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
     public ICommand RefreshCommand { get; }
+    public ICommand ExportDiagnosticsCommand { get; }
+    public ICommand BackupHistoryCommand { get; }
     public ICommand NotifyCommand { get; }
 
     public string CurrentRole
@@ -175,6 +194,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
+    public IReadOnlyList<RunRecord> RunRecords { get => _runRecords; private set => Set(ref _runRecords, value); }
+
+    public async Task InitializeAsync()
+    {
+        if (_runHistory is null) return;
+        try { RunRecords = await _runHistory.GetRecentAsync(20, CancellationToken.None); }
+        catch (Exception ex) { Message = $"运行记录数据库不可用：{ex.Message}"; }
+    }
 
     public async Task ImportCadAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -196,6 +223,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             await _coordinator.ConnectAsync(CancellationToken.None);
             Message = $"真实控制器已连接：{_coordinator.Identity?.ControllerModel}，固件 {_coordinator.Identity?.Firmware}";
+            await RecordAsync("Connected", Message);
         }
         catch (Exception ex)
         {
@@ -243,10 +271,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async Task StartAsync()
     {
         if (_plan is null) return;
-        var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
-        Failures = result.Failures;
-        CanStart = false;
-        Message = result.Passed ? "演示已开始：控制器正在执行受控轨迹" : $"无法启动：{result.Failures.FirstOrDefault() ?? "状态不满足"}";
+        try
+        {
+            var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
+            Failures = result.Failures;
+            CanStart = false;
+            Message = result.Passed ? "演示已开始：控制器正在执行受控轨迹" : $"无法启动：{result.Failures.FirstOrDefault() ?? "状态不满足"}";
+            await RecordAsync(result.Passed ? "Started" : "StartRejected", Message);
+        }
+        catch (Exception ex)
+        {
+            Message = $"启动未确认：{ex.Message}";
+            await RecordAsync("StartFailed", Message);
+        }
     }
 
     private async Task StopAsync()
@@ -256,9 +293,70 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             await _coordinator.StopAsync(CancellationToken.None);
             CanStart = false;
             Message = "已请求软件停止：TTL 已关闭，运动缓冲已清空。";
+            await RecordAsync("Stopped", Message);
         }
-        catch (Exception ex) { Message = $"软件停止未确认：{ex.Message}"; }
+        catch (Exception ex)
+        {
+            Message = $"软件停止未确认：{ex.Message}";
+            await RecordAsync("StopFailed", Message);
+        }
         finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task ExportDiagnosticsAsync()
+    {
+        if (_diagnosticBundleWriter is null || string.IsNullOrWhiteSpace(_dataDirectory))
+        {
+            Message = "当前部署未配置诊断存储位置。";
+            return;
+        }
+        try
+        {
+            var directory = Path.Combine(_dataDirectory, "Diagnostics");
+            Directory.CreateDirectory(directory);
+            var path = Path.Combine(directory, $"diagnostic-{DateTimeOffset.UtcNow:yyyyMMdd-HHmmss}.json");
+            var values = new Dictionary<string, string>
+            {
+                ["controller"] = ControllerText,
+                ["connection"] = ConnectionText,
+                ["coordinates"] = CoordinateText,
+                ["homing"] = HomeText,
+                ["buffer"] = BufferText,
+                ["ttl"] = LaserText,
+                ["jobState"] = StateText
+            };
+            await _diagnosticBundleWriter.WriteAsync(path, new DiagnosticSummary("0.1", DateTimeOffset.UtcNow, values), CancellationToken.None);
+            Message = $"已导出诊断包：{path}";
+            await RecordAsync("DiagnosticExported", "已导出脱敏诊断摘要。");
+        }
+        catch (Exception ex) { Message = $"导出诊断包失败：{ex.Message}"; }
+    }
+
+    private async Task BackupHistoryAsync()
+    {
+        if (_runHistory is null || string.IsNullOrWhiteSpace(_dataDirectory))
+        {
+            Message = "当前部署未配置运行记录数据库。";
+            return;
+        }
+        try
+        {
+            var path = await _runHistory.CreateBackupAsync(Path.Combine(_dataDirectory, "Backups"), CancellationToken.None);
+            Message = $"已创建运行记录备份：{path}";
+            await RecordAsync("HistoryBackup", "已创建本地 SQLite 运行记录备份。");
+        }
+        catch (Exception ex) { Message = $"创建运行记录备份失败：{ex.Message}"; }
+    }
+
+    private async Task RecordAsync(string eventType, string summary)
+    {
+        if (_runHistory is null) return;
+        try
+        {
+            await _runHistory.RecordAsync(new(Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow, eventType, StateText, summary), CancellationToken.None);
+            RunRecords = await _runHistory.GetRecentAsync(20, CancellationToken.None);
+        }
+        catch { /* Logging must never make a safety operation report success or failure differently. */ }
     }
 
     private void AdvanceToPaperStep()
