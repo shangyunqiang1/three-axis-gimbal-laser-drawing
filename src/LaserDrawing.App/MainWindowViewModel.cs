@@ -36,6 +36,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private PlanSnapshot? _plan;
     private ArtworkDocument? _customArtwork;
     private PointCollection _previewPoints = [];
+    private Geometry _previewGeometry = Geometry.Empty;
     private IReadOnlyList<RunRecord> _runRecords = [];
 
     public MainWindowViewModel(
@@ -244,6 +245,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public PatternCard? SelectedPattern { get => _selectedPattern; set => Set(ref _selectedPattern, value); }
     public IReadOnlyList<string> Failures { get => _failures; private set => Set(ref _failures, value); }
     public PointCollection PreviewPoints { get => _previewPoints; private set => Set(ref _previewPoints, value); }
+    public Geometry PreviewGeometry { get => _previewGeometry; private set => Set(ref _previewGeometry, value); }
     public string DrawingName => PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择";
     public string DrawingSize => PatternSource == "自定义图案"
         ? _customArtwork is { IsUsable: true } ? $"{_customArtwork.Points.Count} 个轨迹点" : "等待导入 DXF"
@@ -296,7 +298,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var artwork = await _artworkImporter.ImportAsync(path, cancellationToken);
         _customArtwork = artwork;
         PatternSource = "自定义图案";
-        UpdatePreview(artwork.Points);
+        UpdatePreview(artwork.Contours);
         OnPropertyChanged(nameof(DrawingName));
         OnPropertyChanged(nameof(DrawingSize));
         OnPropertyChanged(nameof(ImportStatus));
@@ -325,11 +327,11 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         try
         {
             var artwork = CurrentArtwork();
-            if (artwork.Count < 2)
+            if (artwork.Count == 0 || artwork.Any(contour => contour.Count < 2))
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
             if (_kinematics is null)
                 throw new InvalidOperationException("未加载经 P0 批准的机构标定；machine.json 配置完成前不允许规划或真实运动。" );
-            _plan = new TrajectoryPlanner(_kinematics).Plan(artwork, BuildSetup(), Recipe());
+            _plan = new TrajectoryPlanner(_kinematics).PlanContours(artwork, BuildSetup(), Recipe());
             var result = await _coordinator.CheckAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
             Failures = result.Failures;
             CanStart = result.Passed;
@@ -490,13 +492,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(EngineerConfigurationText));
     }
 
-    private IReadOnlyList<PaperPoint> CurrentArtwork() => PatternSource == "自定义图案"
-        ? _customArtwork?.IsUsable == true ? _customArtwork.Points : []
-        : SelectedPattern?.Points ?? [];
+    private IReadOnlyList<IReadOnlyList<PaperPoint>> CurrentArtwork() => PatternSource == "自定义图案"
+        ? _customArtwork?.IsUsable == true ? _customArtwork.Contours : []
+        : SelectedPattern is null ? [] : [SelectedPattern.Points];
 
     private void UpdatePreview(IReadOnlyList<PaperPoint> artwork)
     {
-        if (artwork.Count == 0) { PreviewPoints = []; return; }
+        UpdatePreview([artwork]);
+    }
+
+    private void UpdatePreview(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
+    {
+        var artwork = contours.SelectMany(contour => contour).ToArray();
+        if (artwork.Length == 0) { PreviewPoints = []; PreviewGeometry = Geometry.Empty; return; }
         var minX = artwork.Min(point => point.U.Value);
         var maxX = artwork.Max(point => point.U.Value);
         var minY = artwork.Min(point => point.V.Value);
@@ -505,9 +513,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var height = Math.Max(maxY - minY, 1);
         const double padding = 52;
         var scale = Math.Min((620 - 2 * padding) / width, (500 - 2 * padding) / height);
-        PreviewPoints = new PointCollection(artwork.Select(point => new Point(
-            padding + (point.U.Value - minX) * scale,
-            500 - padding - (point.V.Value - minY) * scale)));
+        Point Transform(PaperPoint point) => new(padding + (point.U.Value - minX) * scale, 500 - padding - (point.V.Value - minY) * scale);
+        PreviewPoints = new PointCollection(artwork.Select(Transform));
+        PreviewGeometry = new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
+            new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false)));
     }
 
     private static IReadOnlyList<PaperPoint> Star() => Points((-120, -80), (120, -80), (0, 100), (-120, -80));

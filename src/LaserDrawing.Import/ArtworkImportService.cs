@@ -4,8 +4,9 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.Import;
 
 public sealed record ImportIssue(string Code, string Message);
-public sealed record ArtworkDocument(string SourceName, IReadOnlyList<PaperPoint> Points, IReadOnlyList<ImportIssue> Issues)
+public sealed record ArtworkDocument(string SourceName, IReadOnlyList<IReadOnlyList<PaperPoint>> Contours, IReadOnlyList<ImportIssue> Issues)
 {
+    public IReadOnlyList<PaperPoint> Points => Contours.SelectMany(contour => contour).ToArray();
     public bool IsUsable => Points.Count >= 2 && Issues.All(issue => issue.Code is not "ART-UNSUPPORTED" and not "ART-PARSE");
 }
 
@@ -45,13 +46,13 @@ public sealed class ArtworkImportService
             }
 
             var entities = ExtractEntities(pairs);
-            var points = new List<PaperPoint>();
+            var contours = new List<IReadOnlyList<PaperPoint>>();
             var issues = new List<ImportIssue>();
-            AppendEntities(entities, points, issues);
+            AppendEntities(entities, contours, issues);
 
-            if (points.Count < 2)
-                issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE 或 ARC 实体。"));
-            return new(Path.GetFileName(path), points, issues);
+            if (contours.Sum(contour => contour.Count) < 2)
+                issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE、ARC、ELLIPSE 或 SPLINE 实体。"));
+            return new(Path.GetFileName(path), contours, issues);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
@@ -117,6 +118,9 @@ public sealed class ArtworkImportService
             case "SPLINE":
                 AppendSpline(entity, points, issues);
                 break;
+            case "ELLIPSE":
+                AppendEllipse(entity, points, issues);
+                break;
             default:
                 if (entity.Type is not "EOF")
                     issues.Add(new("ART-ENTITY-SKIPPED", $"已跳过不支持的 DXF 实体：{entity.Type}。"));
@@ -124,7 +128,7 @@ public sealed class ArtworkImportService
         }
     }
 
-    private static void AppendEntities(IReadOnlyList<DxfEntity> entities, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void AppendEntities(IReadOnlyList<DxfEntity> entities, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
     {
         DxfEntity? legacyPolyline = null;
         var legacyVertices = new List<PaperPoint>();
@@ -133,7 +137,7 @@ public sealed class ArtworkImportService
         {
             if (entity.Type == "POLYLINE")
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
                 legacyPolyline = entity;
                 legacyVertices = [];
                 continue;
@@ -146,21 +150,26 @@ public sealed class ArtworkImportService
             }
             if (entity.Type == "SEQEND" && legacyPolyline is not null)
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
                 legacyPolyline = null;
                 legacyVertices = [];
                 continue;
             }
 
-            CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+            CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
             legacyPolyline = null;
             legacyVertices = [];
-            if (entity.Type is not "VERTEX" and not "SEQEND") AppendEntity(entity, points, issues);
+            if (entity.Type is not "VERTEX" and not "SEQEND")
+            {
+                var contour = new List<PaperPoint>();
+                AppendEntity(entity, contour, issues);
+                if (contour.Count >= 2) contours.Add(contour);
+            }
         }
-        CompleteLegacyPolyline(legacyPolyline, legacyVertices, points, issues);
+        CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
     }
 
-    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
     {
         if (polyline is null) return;
         if (vertices.Count < 2)
@@ -168,8 +177,9 @@ public sealed class ArtworkImportService
             issues.Add(new("ART-POLYLINE", "POLYLINE 至少需要两个有效顶点。"));
             return;
         }
-        foreach (var vertex in vertices) points.Add(vertex);
-        if (IsClosed(polyline.Pairs)) points.Add(vertices[0]);
+        var contour = vertices.ToList();
+        if (IsClosed(polyline.Pairs)) contour.Add(vertices[0]);
+        contours.Add(contour);
     }
 
     private static void AppendLine(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
@@ -217,6 +227,33 @@ public sealed class ArtworkImportService
         {
             var radians = (start + (end - start) * index / count) * Math.PI / 180;
             points.Add(Point(cx + radius * Math.Cos(radians), cy + radius * Math.Sin(radians)));
+        }
+    }
+
+    private static void AppendEllipse(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    {
+        if (!TryValue(entity.Pairs, 10, out var centerX) || !TryValue(entity.Pairs, 20, out var centerY) ||
+            !TryValue(entity.Pairs, 11, out var majorX) || !TryValue(entity.Pairs, 21, out var majorY) ||
+            !TryValue(entity.Pairs, 40, out var ratio) || ratio is <= 0 or > 1)
+        {
+            issues.Add(new("ART-ELLIPSE", "ELLIPSE 实体缺少有效的圆心、长轴向量或短长轴比。"));
+            return;
+        }
+        var start = TryValue(entity.Pairs, 41, out var startParameter) ? startParameter : 0;
+        var end = TryValue(entity.Pairs, 42, out var endParameter) ? endParameter : Math.PI * 2;
+        if (!double.IsFinite(start) || !double.IsFinite(end) || Math.Abs(majorX) + Math.Abs(majorY) < double.Epsilon)
+        {
+            issues.Add(new("ART-ELLIPSE", "ELLIPSE 实体的参数范围或长轴向量无效。"));
+            return;
+        }
+        if (end <= start) end += Math.PI * 2;
+        var count = Math.Clamp((int)Math.Ceiling((end - start) / (Math.PI / 36)), 12, 720);
+        for (var index = 0; index <= count; index++)
+        {
+            var parameter = start + (end - start) * index / count;
+            points.Add(Point(
+                centerX + majorX * Math.Cos(parameter) - majorY * ratio * Math.Sin(parameter),
+                centerY + majorY * Math.Cos(parameter) + majorX * ratio * Math.Sin(parameter)));
         }
     }
 

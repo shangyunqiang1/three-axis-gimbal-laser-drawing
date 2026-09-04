@@ -93,6 +93,65 @@ public sealed class ArtworkImportServiceTests
     }
 
     [Fact]
+    public async Task Dxf_ellipse_and_separate_entities_keep_their_contour_boundaries()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            10
+            0
+            20
+            0
+            11
+            10
+            21
+            0
+            0
+            ELLIPSE
+            10
+            20
+            20
+            30
+            11
+            10
+            21
+            0
+            40
+            0.5
+            41
+            0
+            42
+            1.5707963267948966
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(2, result.Contours.Count);
+            Assert.Equal(2, result.Contours[0].Count);
+            Assert.True(result.Contours[1].Count >= 12);
+            Assert.Equal(30, result.Contours[1][0].U.Value, 6);
+            Assert.Equal(30, result.Contours[1][0].V.Value, 6);
+            Assert.Equal(20, result.Contours[1][^1].U.Value, 6);
+            Assert.Equal(35, result.Contours[1][^1].V.Value, 6);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
     public async Task Legacy_closed_polyline_is_converted_from_vertex_entities()
     {
         var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");

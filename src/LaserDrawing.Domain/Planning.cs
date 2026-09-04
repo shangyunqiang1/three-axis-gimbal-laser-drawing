@@ -130,26 +130,35 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
 public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 {
     public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe)
+        => PlanContours([contour], setup, recipe);
+
+    /// <summary>Plans each imported contour independently so laser-on motion never bridges separate CAD entities.</summary>
+    public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe)
     {
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
         if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
-        if (contour.Count < 2) throw new InvalidOperationException("至少需要两个轨迹点。");
+        if (contours.Count == 0 || contours.Any(contour => contour.Count < 2))
+            throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
 
         var commands = new List<MotionCommand>();
-        AxisPoint? previous = null;
-        foreach (var point in contour)
+        foreach (var contour in contours)
         {
-            var result = kinematics.Inverse(point, previous);
-            if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
-            previous = result.Value;
-            commands.Add(new(result.Value!, commands.Count == 0 ? LaserGate.Off : LaserGate.On));
+            AxisPoint? previous = null;
+            for (var index = 0; index < contour.Count; index++)
+            {
+                var point = contour[index];
+                var result = kinematics.Inverse(point, previous);
+                if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
+                previous = result.Value;
+                commands.Add(new(result.Value!, index == 0 ? LaserGate.Off : LaserGate.On));
+            }
+            commands.Add(new(commands[^1].Target, LaserGate.Off, true));
         }
-        commands.Add(new(commands[^1].Target, LaserGate.Off, true));
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);
         var material = string.Join("|", blocks.Select(x => x.Sha256));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
-        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(contour.Count / recipe.DrawingSpeedMmPerSecond));
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(contours.Sum(contour => contour.Count) / recipe.DrawingSpeedMmPerSecond));
     }
 }
 
@@ -160,12 +169,44 @@ public sealed class BufferCompiler
         if (capacity is < 2 or > 512) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (commands.Count < 2 || commands[0].Laser != LaserGate.Off || commands[^1].Laser != LaserGate.Off)
             throw new InvalidOperationException("完整缓冲块必须以 TTL 关闭开始和结束。");
-        var candidate = new BufferBlock(0, commands, "");
-        if (candidate.ControllerInstructionCount > capacity)
-            throw new InvalidOperationException("单个亮光轮廓连同 MOVE_OP TTL 队列指令超过有效缓冲容量，默认拒绝拆分。");
+        var contours = SplitAtContourBoundaries(commands);
+        var blocks = new List<IReadOnlyList<MotionCommand>>();
+        var pending = new List<MotionCommand>();
+        foreach (var contour in contours)
+        {
+            if (!new BufferBlock(0, contour, "").IsValid(capacity))
+                throw new InvalidOperationException("单个亮光轮廓连同 MOVE_OP TTL 队列指令超过有效缓冲容量，默认拒绝拆分。");
+            var combined = pending.Concat(contour).ToArray();
+            if (pending.Count > 0 && new BufferBlock(0, combined, "").ControllerInstructionCount > capacity)
+            {
+                blocks.Add(pending.ToArray());
+                pending.Clear();
+            }
+            pending.AddRange(contour);
+        }
+        if (pending.Count > 0) blocks.Add(pending.ToArray());
+        return blocks.Select((block, index) => CreateBlock(index, block)).ToArray();
+    }
 
-        var canonical = string.Join(";", commands.Select(x => $"{x.Target.X.Value:R},{x.Target.A.Value:R},{x.Target.B.Value:R},{x.Laser}"));
+    private static IReadOnlyList<IReadOnlyList<MotionCommand>> SplitAtContourBoundaries(IReadOnlyList<MotionCommand> commands)
+    {
+        var contours = new List<IReadOnlyList<MotionCommand>>();
+        var current = new List<MotionCommand>();
+        foreach (var command in commands)
+        {
+            current.Add(command);
+            if (!command.IsContourBoundary) continue;
+            contours.Add(current.ToArray());
+            current.Clear();
+        }
+        if (current.Count > 0) contours.Add(current.ToArray());
+        return contours;
+    }
+
+    private static BufferBlock CreateBlock(int index, IReadOnlyList<MotionCommand> commands)
+    {
+        var canonical = string.Join(";", commands.Select(command => $"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser}"));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
-        return [new BufferBlock(0, commands.ToArray(), hash)];
+        return new(index, commands, hash);
     }
 }

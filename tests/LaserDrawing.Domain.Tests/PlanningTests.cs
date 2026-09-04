@@ -48,6 +48,24 @@ public class PlanningTests
     }
 
     [Fact]
+    public void Planner_turns_ttl_off_between_separate_imported_contours()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
+        IReadOnlyList<IReadOnlyList<PaperPoint>> contours =
+        [
+            [new(new(-20), new(0)), new(new(-10), new(0))],
+            [new(new(10), new(0)), new(new(20), new(0))]
+        ];
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2));
+        var commands = Assert.Single(plan.Blocks).Commands;
+
+        Assert.Equal([LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off], commands.Select(command => command.Laser));
+        Assert.True(commands[2].IsContourBoundary);
+        Assert.True(commands[^1].IsContourBoundary);
+    }
+
+    [Fact]
     public void Approved_kinematics_maps_and_reverse_maps_paper_coordinates()
     {
         var calibration = new KinematicCalibration("p0-grid-v1", 1, 0, 10, 0, .5, 2, .2, -.25, -3, true);
