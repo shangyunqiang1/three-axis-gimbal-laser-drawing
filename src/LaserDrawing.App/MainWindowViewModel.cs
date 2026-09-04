@@ -6,13 +6,15 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
 
-public sealed record PatternCard(string Name, string Size, string Recipe);
+public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe);
 
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly JobCoordinator _coordinator;
-    private string _paperDistance = "1000", _width = "800", _height = "600", _centerX = "0", _verticalOffset = "0";
-    private bool _operatorConfirmed, _canStart;
+    private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
+    private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
+    private int _currentStep = 1;
+    private bool _operatorConfirmed = true, _canStart, _hasPrechecked;
     private PatternCard? _selectedPattern;
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
@@ -20,33 +22,111 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public MainWindowViewModel(JobCoordinator coordinator)
     {
         _coordinator = coordinator;
-        _coordinator.StateChanged += (_, _) => OnPropertyChanged(nameof(StateText));
-        Patterns = [new("五角星", "420 × 400 mm", "演示配方"), new("莲花", "500 × 500 mm", "精细配方"), new("旋涡", "460 × 460 mm", "演示配方"), new("爱心", "460 × 420 mm", "演示配方"), new("雪花", "520 × 520 mm", "精细配方")];
+        _coordinator.StateChanged += (_, _) =>
+        {
+            OnPropertyChanged(nameof(StateText));
+            OnPropertyChanged(nameof(IsConnected));
+        };
+
+        Patterns =
+        [
+            new("star", "五角星", "☆", "420 × 400 mm", "2 分 40 秒", "演示"),
+            new("lotus", "莲花", "✿", "500 × 500 mm", "3 分 10 秒", "精细"),
+            new("spiral", "旋涡", "◎", "460 × 460 mm", "2 分 55 秒", "演示"),
+            new("heart", "爱心", "♡", "460 × 420 mm", "2 分 48 秒", "演示"),
+            new("snowflake", "雪花", "❄", "520 × 520 mm", "3 分 25 秒", "精细")
+        ];
+        EngineerTabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "软限位", "机构标定", "工艺配方", "激光控制"];
+        AdministratorTabs = ["运行记录", "控制器信息", "通信统计", "配置备份"];
         SelectedPattern = Patterns[0];
-        ConnectCommand = new AsyncCommand(_ => _coordinator.ConnectAsync(CancellationToken.None));
-        EngineerCommand = new RelayCommand(_ => Failures = ["工程模式：轴设置、伺服回零、JOG、软限位、DH 标定和激光服务均经受控设备端口访问。"]);
+
+        ConnectCommand = new AsyncCommand(_ => ConnectAsync());
+        SelectRoleCommand = new RelayCommand(value => CurrentRole = value as string ?? "演示操作员");
+        SelectPatternCommand = new RelayCommand(value =>
+        {
+            if (value is PatternCard pattern) SelectedPattern = pattern;
+            PatternSource = "内置图案";
+            CurrentStep = 1;
+            InvalidatePrecheck();
+        });
+        SelectPatternSourceCommand = new RelayCommand(value => PatternSource = value as string ?? "内置图案");
+        SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
+        SelectAdministratorTabCommand = new RelayCommand(value => AdministratorTab = value as string ?? "运行记录");
+        EngineerCommand = new RelayCommand(_ => CurrentRole = "设备工程师");
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
-        StopCommand = new AsyncCommand(_ => _coordinator.StopAsync(CancellationToken.None));
+        StopCommand = new AsyncCommand(_ => StopAsync());
+        NotifyCommand = new RelayCommand(value => Message = value as string ?? "操作已完成");
     }
 
     public event PropertyChangedEventHandler? PropertyChanged;
+
     public IReadOnlyList<PatternCard> Patterns { get; }
+    public IReadOnlyList<string> EngineerTabs { get; }
+    public IReadOnlyList<string> AdministratorTabs { get; }
     public ICommand ConnectCommand { get; }
+    public ICommand SelectRoleCommand { get; }
+    public ICommand SelectPatternCommand { get; }
+    public ICommand SelectPatternSourceCommand { get; }
+    public ICommand SelectEngineerTabCommand { get; }
+    public ICommand SelectAdministratorTabCommand { get; }
     public ICommand EngineerCommand { get; }
     public ICommand PrecheckCommand { get; }
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
-    public string StateText => _coordinator.State.ToString();
-    public string PaperDistance { get => _paperDistance; set => Set(ref _paperDistance, value); }
-    public string Width { get => _width; set => Set(ref _width, value); }
-    public string Height { get => _height; set => Set(ref _height, value); }
-    public string CenterX { get => _centerX; set => Set(ref _centerX, value); }
-    public string VerticalOffset { get => _verticalOffset; set => Set(ref _verticalOffset, value); }
+    public ICommand NotifyCommand { get; }
+
+    public string CurrentRole
+    {
+        get => _currentRole;
+        set
+        {
+            if (!Set(ref _currentRole, value)) return;
+            OnPropertyChanged(nameof(IsOperator));
+            OnPropertyChanged(nameof(IsEngineer));
+            OnPropertyChanged(nameof(IsAdministrator));
+        }
+    }
+
+    public bool IsOperator => CurrentRole == "演示操作员";
+    public bool IsEngineer => CurrentRole == "设备工程师";
+    public bool IsAdministrator => CurrentRole == "维护管理员";
+    public bool IsConnected => _coordinator.State is not JobState.Offline;
+    public string StateText => _coordinator.State switch
+    {
+        JobState.Offline => "未连接",
+        JobState.ConnectedUnverified => "正在连接",
+        JobState.Ready => "就绪",
+        JobState.Prechecking => "预检中",
+        JobState.Preloading => "预加载中",
+        JobState.Running => "运行中",
+        JobState.Stopping => "停止中",
+        JobState.Completed => "已完成",
+        _ => _coordinator.State.ToString()
+    };
+
+    public string PatternSource { get => _patternSource; set => Set(ref _patternSource, value); }
+    public string EngineerTab { get => _engineerTab; set => Set(ref _engineerTab, value); }
+    public string AdministratorTab { get => _adminTab; set => Set(ref _adminTab, value); }
+    public string Message { get => _message; private set => Set(ref _message, value); }
+    public int CurrentStep { get => _currentStep; private set => Set(ref _currentStep, value); }
+    public bool HasPrechecked { get => _hasPrechecked; private set => Set(ref _hasPrechecked, value); }
+    public string PaperDistance { get => _paperDistance; set { if (Set(ref _paperDistance, value)) AdvanceToPaperStep(); } }
+    public string Width { get => _width; set { if (Set(ref _width, value)) AdvanceToPaperStep(); } }
+    public string Height { get => _height; set { if (Set(ref _height, value)) AdvanceToPaperStep(); } }
+    public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) AdvanceToPaperStep(); } }
+    public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) AdvanceToPaperStep(); } }
     public bool OperatorConfirmed { get => _operatorConfirmed; set => Set(ref _operatorConfirmed, value); }
     public bool CanStart { get => _canStart; private set => Set(ref _canStart, value); }
     public PatternCard? SelectedPattern { get => _selectedPattern; set => Set(ref _selectedPattern, value); }
     public IReadOnlyList<string> Failures { get => _failures; private set => Set(ref _failures, value); }
+
+    private async Task ConnectAsync()
+    {
+        await _coordinator.ConnectAsync(CancellationToken.None);
+        Message = "控制器已连接：模拟 ECI3428 在线";
+        OnPropertyChanged(nameof(IsConnected));
+    }
 
     private async Task PrecheckAsync()
     {
@@ -57,8 +137,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             var result = await _coordinator.CheckAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
             Failures = result.Failures;
             CanStart = result.Passed;
+            HasPrechecked = true;
+            CurrentStep = 3;
+            Message = result.Passed ? "预检通过：可以开始本次演示" : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
         }
-        catch (Exception ex) { Failures = [ex.Message]; CanStart = false; }
+        catch (Exception ex)
+        {
+            Failures = [ex.Message];
+            CanStart = false;
+            HasPrechecked = true;
+            CurrentStep = 3;
+            Message = $"预检未通过：{ex.Message}";
+        }
     }
 
     private async Task StartAsync()
@@ -67,12 +157,42 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
         Failures = result.Failures;
         CanStart = false;
+        Message = result.Passed ? "演示已开始：控制器正在执行受控轨迹" : $"无法启动：{result.Failures.FirstOrDefault() ?? "状态不满足"}";
+    }
+
+    private async Task StopAsync()
+    {
+        await _coordinator.StopAsync(CancellationToken.None);
+        CanStart = false;
+        Message = "已请求软件停止：TTL 已关闭，运动缓冲已清空。";
+        OnPropertyChanged(nameof(StateText));
+    }
+
+    private void AdvanceToPaperStep()
+    {
+        CurrentStep = Math.Max(CurrentStep, 2);
+        InvalidatePrecheck();
+    }
+
+    private void InvalidatePrecheck()
+    {
+        HasPrechecked = false;
+        CanStart = false;
+        Failures = [];
     }
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), "demo-dh-v1");
     private static Recipe Recipe() => new("demo-approved-v1", 120, .2);
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
-    private void Set<T>(ref T field, T value, [CallerMemberName] string? name = null) { if (EqualityComparer<T>.Default.Equals(field, value)) return; field = value; CanStart = false; OnPropertyChanged(name); }
+
+    private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
+    {
+        if (EqualityComparer<T>.Default.Equals(field, value)) return false;
+        field = value;
+        OnPropertyChanged(name);
+        return true;
+    }
+
     private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
 }
 
