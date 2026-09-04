@@ -2,6 +2,7 @@ using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Windows.Input;
 using LaserDrawing.Application;
+using LaserDrawing.Device;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
@@ -25,7 +26,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _coordinator.StateChanged += (_, _) =>
         {
             OnPropertyChanged(nameof(StateText));
-            OnPropertyChanged(nameof(IsConnected));
+            NotifyDeviceProperties();
         };
 
         Patterns =
@@ -92,6 +93,23 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool IsEngineer => CurrentRole == "设备工程师";
     public bool IsAdministrator => CurrentRole == "维护管理员";
     public bool IsConnected => _coordinator.State is not JobState.Offline;
+    public string ConnectionText => IsConnected ? "真实设备已连接" : "未连接真实设备";
+    public string ControllerText => _coordinator.Identity?.ControllerModel ?? "等待 machine.json 配置";
+    public string CoordinateText => _coordinator.LatestSnapshot is { } snapshot
+        ? $"X {snapshot.X.Position.X.Value:F2} mm · A {snapshot.A.Position.A.Value:F2}° · B {snapshot.B.Position.B.Value:F2}°"
+        : "状态未知";
+    public string HomeText => _coordinator.LatestSnapshot is { } snapshot
+        ? snapshot.X.Homed && snapshot.A.Homed && snapshot.B.Homed ? "X / A / B 已确认" : "未确认"
+        : "状态未知";
+    public string LaserText => _coordinator.LatestSnapshot?.Laser switch
+    {
+        OutputState.Off => "输出已确认关闭",
+        OutputState.On => "输出开启",
+        _ => "状态未知"
+    };
+    public string BufferText => _coordinator.LatestSnapshot is { } snapshot
+        ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" : $"占用 {snapshot.Buffer.AcceptedItems} 项"
+        : "状态未知";
     public string StateText => _coordinator.State switch
     {
         JobState.Offline => "未连接",
@@ -123,9 +141,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private async Task ConnectAsync()
     {
-        await _coordinator.ConnectAsync(CancellationToken.None);
-        Message = "控制器已连接：模拟 ECI3428 在线";
-        OnPropertyChanged(nameof(IsConnected));
+        try
+        {
+            await _coordinator.ConnectAsync(CancellationToken.None);
+            Message = $"真实控制器已连接：{_coordinator.Identity?.ControllerModel}，固件 {_coordinator.Identity?.Firmware}";
+        }
+        catch (Exception ex)
+        {
+            Message = $"真实设备连接失败：{ex.Message}";
+        }
+        finally { NotifyDeviceProperties(); }
     }
 
     private async Task PrecheckAsync()
@@ -162,10 +187,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private async Task StopAsync()
     {
-        await _coordinator.StopAsync(CancellationToken.None);
-        CanStart = false;
-        Message = "已请求软件停止：TTL 已关闭，运动缓冲已清空。";
-        OnPropertyChanged(nameof(StateText));
+        try
+        {
+            await _coordinator.StopAsync(CancellationToken.None);
+            CanStart = false;
+            Message = "已请求软件停止：TTL 已关闭，运动缓冲已清空。";
+        }
+        catch (Exception ex) { Message = $"软件停止未确认：{ex.Message}"; }
+        finally { NotifyDeviceProperties(); }
     }
 
     private void AdvanceToPaperStep()
@@ -194,6 +223,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     }
 
     private void OnPropertyChanged([CallerMemberName] string? name = null) => PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(name));
+    private void NotifyDeviceProperties()
+    {
+        OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(nameof(ConnectionText));
+        OnPropertyChanged(nameof(ControllerText));
+        OnPropertyChanged(nameof(CoordinateText));
+        OnPropertyChanged(nameof(HomeText));
+        OnPropertyChanged(nameof(LaserText));
+        OnPropertyChanged(nameof(BufferText));
+    }
 }
 
 public sealed class RelayCommand(Action<object?> execute) : ICommand

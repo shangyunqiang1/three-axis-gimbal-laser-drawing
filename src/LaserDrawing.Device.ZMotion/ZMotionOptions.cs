@@ -1,0 +1,59 @@
+using System.Text.Json;
+
+namespace LaserDrawing.Device.ZMotion;
+
+/// <summary>
+/// Machine-specific settings. These values must be filled from a signed P0 hardware probe;
+/// no axis, output, or status bit is inferred from a demo project at runtime.
+/// </summary>
+public sealed record ZMotionOptions
+{
+    public string ControllerIp { get; init; } = "";
+    public string NativeLibraryPath { get; init; } = "";
+    public string ControllerModel { get; init; } = "ECI3428";
+    public string Firmware { get; init; } = "unverified";
+    public int XAxis { get; init; } = 0;
+    public int AAxis { get; init; } = 1;
+    public int BAxis { get; init; } = 2;
+    public int BufferAnchorAxis { get; init; } = 0;
+    public int LaserOutput { get; init; } = 0;
+    public bool LaserActiveHigh { get; init; } = true;
+    public int BufferCapacity { get; init; } = 512;
+    public int AlarmStatusMask { get; init; } = 0x400000;
+    public int HomedStatusMask { get; init; }
+    public bool BufferStateVerified { get; init; }
+    public bool ReportedLineBufferIsFreeSlots { get; init; }
+    public bool BufferedMoveAbsRequiresResume { get; init; }
+    public bool MotionCommandsApproved { get; init; }
+    public int CancelMode { get; init; } = 2;
+
+    public static ZMotionOptions LoadDefault()
+    {
+        var configuredPath = Environment.GetEnvironmentVariable("LASERDRAWING_MACHINE_CONFIG");
+        var path = string.IsNullOrWhiteSpace(configuredPath)
+            ? Path.Combine(AppContext.BaseDirectory, "machine.json")
+            : configuredPath;
+
+        if (!File.Exists(path)) return new();
+        var json = File.ReadAllText(path);
+        return JsonSerializer.Deserialize<ZMotionOptions>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            ?? throw new InvalidOperationException($"机器配置文件为空或无效：{path}");
+    }
+
+    public void ValidateForConnection()
+    {
+        if (!System.Net.IPAddress.TryParse(ControllerIp, out _))
+            throw new InvalidOperationException("未配置有效的真实控制器 IP。请从 machine.sample.json 创建 machine.json 并填写 ControllerIp。");
+        if (BufferCapacity is < 2 or > 512)
+            throw new InvalidOperationException("BufferCapacity 必须在 2 到 512 之间。");
+        if (XAxis < 0 || AAxis < 0 || BAxis < 0 || BufferAnchorAxis < 0 || LaserOutput < 0)
+            throw new InvalidOperationException("轴号、缓冲锚定轴和 TTL 输出号必须为非负整数。");
+    }
+
+    public void ValidateForMotion()
+    {
+        ValidateForConnection();
+        if (!MotionCommandsApproved || !BufferStateVerified || !BufferedMoveAbsRequiresResume || HomedStatusMask == 0)
+            throw new InvalidOperationException("真实运动未获 P0 批准。需在 machine.json 明确确认缓冲语义、MoveAbs/Resume 启动语义、回零状态位，并将 MotionCommandsApproved 设为 true。");
+    }
+}

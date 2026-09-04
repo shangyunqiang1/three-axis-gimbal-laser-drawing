@@ -3,15 +3,238 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.Device.ZMotion;
 
-/// <summary>Native-controller boundary. It intentionally refuses live use until a signed P0 hardware probe approves the DLL and firmware pair.</summary>
+/// <summary>
+/// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
+/// Motion is additionally gated by machine.json P0 approvals because buffer and TTL semantics are hardware facts.
+/// </summary>
 public sealed class ZMotionController : IMotionController
 {
-    private static InvalidOperationException NotApproved() => new("ZMotion 实机适配器未通过 P0 DLL/固件/TTL 硬件在环验证，已拒绝连接。请使用模拟器或批准的设备宿主进程。");
-    public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken) => Task.FromException<DeviceIdentity>(NotApproved());
-    public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken) => Task.FromException<DeviceSnapshot>(NotApproved());
-    public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) => Task.FromException<AcceptedBlock>(NotApproved());
-    public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => Task.FromException(NotApproved());
-    public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) => Task.FromException(NotApproved());
-    public Task CancelAndClearAsync(CancellationToken cancellationToken) => Task.FromException(NotApproved());
-    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    private readonly ZMotionOptions _options;
+    private readonly IZMotionNative _native;
+    private readonly SemaphoreSlim _gate = new(1, 1);
+    private IntPtr _handle;
+    private bool _connected;
+    private int _preloadedSemanticCommands;
+
+    public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
+    {
+        _options = options;
+        _native = native ?? new ZMotionNative();
+    }
+
+    public async Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_connected) return Identity();
+            _options.ValidateForConnection();
+            if (_native is ZMotionNative)
+            {
+                if (string.IsNullOrWhiteSpace(_options.NativeLibraryPath) || !File.Exists(_options.NativeLibraryPath))
+                    throw new InvalidOperationException("未配置经批准的 x64 zauxdll.dll 路径。请在 machine.json 填写 NativeLibraryPath。");
+                ZMotionNative.ConfigureLibraryPath(_options.NativeLibraryPath);
+            }
+
+            var code = _native.OpenEth(_options.ControllerIp, out _handle);
+            if (code != 0 || _handle == IntPtr.Zero)
+            {
+                _handle = IntPtr.Zero;
+                ThrowNative("ZAux_OpenEth", code);
+            }
+
+            _connected = true;
+            try
+            {
+                SetLaserImmediately(false);
+                return Identity();
+            }
+            catch
+            {
+                _native.Close(_handle);
+                _handle = IntPtr.Zero;
+                _connected = false;
+                throw;
+            }
+        }
+        catch (DllNotFoundException ex)
+        {
+            throw new InvalidOperationException("无法加载 zauxdll.dll。请在 machine.json 配置经批准的 x64 NativeLibraryPath。", ex);
+        }
+        catch (EntryPointNotFoundException ex)
+        {
+            throw new InvalidOperationException("zauxdll.dll 不包含所需的 ECI3428 SDK 入口。请核对 DLL 版本。", ex);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var xTelemetry = ReadAxisTelemetry(_options.XAxis);
+            var aTelemetry = ReadAxisTelemetry(_options.AAxis);
+            var bTelemetry = ReadAxisTelemetry(_options.BAxis);
+            var position = new AxisPoint(new Millimeters(xTelemetry.Position), new Degrees(aTelemetry.Position), new Degrees(bTelemetry.Position));
+            var x = ToAxisSnapshot(position, xTelemetry);
+            var a = ToAxisSnapshot(position, aTelemetry);
+            var b = ToAxisSnapshot(position, bTelemetry);
+            uint output = 0;
+            Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
+            var lineBuffer = 0;
+            Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref lineBuffer));
+
+            var laserOn = _options.LaserActiveHigh ? output != 0 : output == 0;
+            return new DeviceSnapshot(
+                DateTimeOffset.UtcNow,
+                ConnectionState.Connected,
+                x,
+                a,
+                b,
+                laserOn ? OutputState.On : OutputState.Off,
+                TranslateBuffer(lineBuffer));
+        }
+        catch
+        {
+            _connected = false;
+            throw;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            _options.ValidateForMotion();
+            if (!block.IsValid(_options.BufferCapacity))
+                throw new InvalidOperationException("待加载缓冲块不符合已批准的控制器容量或 TTL 配对要求。");
+
+            SetLaserImmediately(false);
+            var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
+            var currentGate = LaserGate.Off;
+            foreach (var command in block.Commands)
+            {
+                if (command.Laser != currentGate)
+                {
+                    Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(command.Laser == LaserGate.On)));
+                    currentGate = command.Laser;
+                }
+
+                var target = command.Target;
+                Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, [(float)target.X.Value, (float)target.A.Value, (float)target.B.Value]));
+            }
+
+            if (currentGate != LaserGate.Off)
+                Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(false)));
+
+            _preloadedSemanticCommands = block.Commands.Count;
+            return new AcceptedBlock(block.Index, _preloadedSemanticCommands);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            _options.ValidateForMotion();
+            if (_preloadedSemanticCommands == 0)
+                throw new InvalidOperationException("没有已验证的预装载缓冲块，拒绝启动真实运动。");
+            Check("ZAux_Direct_MoveResume", _native.MoveResume(_handle, _options.BufferAnchorAxis));
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            SetLaserImmediately(false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task CancelAndClearAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
+                Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode));
+            _preloadedSemanticCommands = 0;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        await _gate.WaitAsync();
+        try
+        {
+            if (!_connected) return;
+            try { SetLaserImmediately(false); } catch { /* disposal must still release the SDK handle */ }
+            _native.Close(_handle);
+            _handle = IntPtr.Zero;
+            _connected = false;
+            _preloadedSemanticCommands = 0;
+        }
+        finally
+        {
+            _gate.Release();
+            _gate.Dispose();
+        }
+    }
+
+    private DeviceIdentity Identity() => new(_options.ControllerModel, _options.Firmware, _options.BufferCapacity);
+
+    private AxisTelemetry ReadAxisTelemetry(int axis)
+    {
+        float position = 0;
+        var idle = 0;
+        var status = 0;
+        Check("ZAux_Direct_GetMpos", _native.GetMpos(_handle, axis, ref position));
+        Check("ZAux_Direct_GetIfIdle", _native.GetIfIdle(_handle, axis, ref idle));
+        Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, axis, ref status));
+        return new AxisTelemetry(position, idle, status);
+    }
+
+    private AxisSnapshot ToAxisSnapshot(AxisPoint position, AxisTelemetry telemetry)
+    {
+        var homed = _options.HomedStatusMask != 0 && (telemetry.Status & _options.HomedStatusMask) == _options.HomedStatusMask;
+        var alarm = _options.AlarmStatusMask != 0 && (telemetry.Status & _options.AlarmStatusMask) != 0;
+        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1);
+    }
+
+    private BufferSnapshot TranslateBuffer(int reportedValue)
+    {
+        if (!_options.BufferStateVerified)
+            return new BufferSnapshot(_options.BufferCapacity, 1, false);
+        var accepted = _options.ReportedLineBufferIsFreeSlots
+            ? Math.Clamp(_options.BufferCapacity - reportedValue, 0, _options.BufferCapacity)
+            : Math.Clamp(reportedValue, 0, _options.BufferCapacity);
+        return new BufferSnapshot(_options.BufferCapacity, accepted, accepted == 0);
+    }
+
+    private void SetLaserImmediately(bool on) => Check("ZAux_Direct_SetOp", _native.SetOp(_handle, _options.LaserOutput, (uint)ToNativeOutput(on)));
+    private int ToNativeOutput(bool logicalOn) => logicalOn == _options.LaserActiveHigh ? 1 : 0;
+    private void EnsureConnected()
+    {
+        if (!_connected || _handle == IntPtr.Zero) throw new InvalidOperationException("真实 ECI3428 控制器未连接。");
+    }
+    private static void Check(string operation, int code)
+    {
+        if (code != 0) ThrowNative(operation, code);
+    }
+    private static void ThrowNative(string operation, int code) => throw new InvalidOperationException($"{operation} 返回设备错误码 {code}。");
+    private sealed record AxisTelemetry(float Position, int Idle, int Status);
 }

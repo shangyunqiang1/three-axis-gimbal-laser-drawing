@@ -108,7 +108,7 @@
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                     <Ellipse Width="9" Height="9" Fill="#34B84A" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                    <TextBlock Text="设备已连接" Foreground="#25863C" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Text="{Binding ConnectionText}" Foreground="#25863C" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
                     <Button Content="刷新" Padding="10,5" MinHeight="30" Command="{Binding ConnectCommand}"/>
                 </StackPanel>
             </Grid>
@@ -116,11 +116,11 @@
 
         <Border Grid.Row="1" Background="#FBFCFE" BorderBrush="#DCE4EE" BorderThickness="0,0,0,1" Padding="28,8">
             <UniformGrid Columns="6">
-                <StackPanel><TextBlock Text="●  控制器已连接" Foreground="#35AE48"/><TextBlock Text="ECI3428 在线" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  X / A / B 坐标" Foreground="#35AE48"/><TextBlock Text="有效" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  伺服零点" Foreground="#35AE48"/><TextBlock Text="已标定" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  激光控制" Foreground="#35AE48"/><TextBlock Text="输出 0 · 关闭" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  运动缓冲区" Foreground="#35AE48"/><TextBlock Text="可用 512 项" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="●  控制器" Foreground="#35AE48"/><TextBlock Text="{Binding ControllerText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="●  X / A / B 坐标" Foreground="#35AE48"/><TextBlock Text="{Binding CoordinateText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="●  伺服零点" Foreground="#35AE48"/><TextBlock Text="{Binding HomeText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="●  激光控制" Foreground="#35AE48"/><TextBlock Text="{Binding LaserText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
+                <StackPanel><TextBlock Text="●  运动缓冲区" Foreground="#35AE48"/><TextBlock Text="{Binding BufferText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
                 <StackPanel><TextBlock Text="●  作业状态" Foreground="#35AE48"/><TextBlock Text="{Binding StateText}" Foreground="#0B63D9" FontWeight="Bold" FontSize="11" Margin="16,2,0,0"/></StackPanel>
             </UniformGrid>
         </Border>

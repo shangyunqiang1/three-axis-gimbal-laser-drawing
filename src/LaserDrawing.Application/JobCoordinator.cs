@@ -32,13 +32,16 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
     public JobState State { get; private set; } = JobState.Offline;
+    public DeviceIdentity? Identity { get; private set; }
+    public DeviceSnapshot? LatestSnapshot { get; private set; }
     public event EventHandler<JobState>? StateChanged;
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
-        await controller.ConnectAsync(cancellationToken);
+        Identity = await controller.ConnectAsync(cancellationToken);
         Transition(JobState.ConnectedUnverified);
         var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        LatestSnapshot = snapshot;
         Transition(snapshot.Connection == ConnectionState.Connected ? JobState.Ready : JobState.Unknown);
     }
 
@@ -49,6 +52,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         {
             Transition(JobState.Prechecking);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
             var result = preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed);
             if (!result.Passed) { Transition(JobState.FaultLocked); return result; }
             var block = plan.Blocks[0];
@@ -70,6 +74,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
     {
         var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        LatestSnapshot = snapshot;
         return preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed);
     }
 
@@ -84,6 +89,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             await controller.CancelAndClearAsync(cancellationToken);
             await controller.RequestImmediateLaserOffAsync(cancellationToken);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
             Transition(snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty ? JobState.Ready : JobState.Unknown);
         }
         catch { Transition(JobState.Unknown); throw; }

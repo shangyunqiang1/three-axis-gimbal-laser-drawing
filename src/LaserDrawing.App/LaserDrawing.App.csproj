@@ -13,7 +13,11 @@
     <ProjectReference Include="..\LaserDrawing.Domain\LaserDrawing.Domain.csproj" />
     <ProjectReference Include="..\LaserDrawing.Application\LaserDrawing.Application.csproj" />
     <ProjectReference Include="..\LaserDrawing.Device.Abstractions\LaserDrawing.Device.Abstractions.csproj" />
-    <ProjectReference Include="..\LaserDrawing.Device.Simulator\LaserDrawing.Device.Simulator.csproj" />
+    <ProjectReference Include="..\LaserDrawing.Device.ZMotion\LaserDrawing.Device.ZMotion.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <None Update="machine.sample.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

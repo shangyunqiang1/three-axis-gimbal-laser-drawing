@@ -1,0 +1,72 @@
+using System.Reflection;
+using System.Runtime.InteropServices;
+
+namespace LaserDrawing.Device.ZMotion;
+
+/// <summary>Exact x64 StdCall bindings used by the approved ZMotion zauxdll SDK.</summary>
+public sealed class ZMotionNative : IZMotionNative
+{
+    private const string LibraryName = "zauxdll.dll";
+    private static readonly object ResolverGate = new();
+    private static string? _libraryPath;
+    private static bool _resolverInstalled;
+
+    public static void ConfigureLibraryPath(string path)
+    {
+        if (string.IsNullOrWhiteSpace(path)) return;
+        if (!File.Exists(path)) throw new FileNotFoundException("找不到配置的 zauxdll.dll。", path);
+        lock (ResolverGate)
+        {
+            var fullPath = Path.GetFullPath(path);
+            if (_resolverInstalled && !string.Equals(_libraryPath, fullPath, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("同一进程只能加载一个版本的 zauxdll.dll。");
+            _libraryPath = fullPath;
+            if (_resolverInstalled) return;
+            NativeLibrary.SetDllImportResolver(typeof(ZMotionNative).Assembly, Resolve);
+            _resolverInstalled = true;
+        }
+    }
+
+    private static IntPtr Resolve(string libraryName, Assembly _, DllImportSearchPath? __)
+        => string.Equals(libraryName, LibraryName, StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(_libraryPath)
+            ? NativeLibrary.Load(_libraryPath)
+            : IntPtr.Zero;
+
+    public int OpenEth(string ipAddress, out IntPtr handle) => NativeOpenEth(ipAddress, out handle);
+    public int Close(IntPtr handle) => NativeClose(handle);
+    public int GetMpos(IntPtr handle, int axis, ref float value) => NativeGetMpos(handle, axis, ref value);
+    public int GetIfIdle(IntPtr handle, int axis, ref int value) => NativeGetIfIdle(handle, axis, ref value);
+    public int GetAxisStatus(IntPtr handle, int axis, ref int value) => NativeGetAxisStatus(handle, axis, ref value);
+    public int GetOp(IntPtr handle, int output, ref uint value) => NativeGetOp(handle, output, ref value);
+    public int SetOp(IntPtr handle, int output, uint value) => NativeSetOp(handle, output, value);
+    public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) => NativeGetRemainLineBuffer(handle, axis, ref value);
+    public int MoveOp(IntPtr handle, int axis, int output, int value) => NativeMoveOp(handle, axis, output, value);
+    public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
+    public int MoveResume(IntPtr handle, int axis) => NativeMoveResume(handle, axis);
+    public int SingleCancel(IntPtr handle, int axis, int mode) => NativeSingleCancel(handle, axis, mode);
+
+    [DllImport(LibraryName, EntryPoint = "ZAux_OpenEth", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeOpenEth(string ipAddress, out IntPtr handle);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Close", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeClose(IntPtr handle);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetMpos", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetMpos(IntPtr handle, int axis, ref float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetIfIdle", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetIfIdle(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetAxisStatus", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetAxisStatus(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetOp", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetOp(IntPtr handle, int output, ref uint value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetOp", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetOp(IntPtr handle, int output, uint value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetRemain_LineBuffer", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetRemainLineBuffer(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveOp", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMoveOp(IntPtr handle, int axis, int output, int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbs", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveResume", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMoveResume(IntPtr handle, int axis);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Cancel", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSingleCancel(IntPtr handle, int axis, int mode);
+}

@@ -1,0 +1,20 @@
+{
+  "controllerIp": "SET_REAL_ECI3428_IP",
+  "nativeLibraryPath": "C:\\ApprovedVendorSdk\\x64\\zauxdll.dll",
+  "controllerModel": "ECI3428",
+  "firmware": "SET_AFTER_P0_PROBE",
+  "xAxis": 0,
+  "aAxis": 1,
+  "bAxis": 2,
+  "bufferAnchorAxis": 0,
+  "laserOutput": 0,
+  "laserActiveHigh": true,
+  "bufferCapacity": 512,
+  "alarmStatusMask": 4194304,
+  "homedStatusMask": 0,
+  "bufferStateVerified": false,
+  "reportedLineBufferIsFreeSlots": false,
+  "bufferedMoveAbsRequiresResume": false,
+  "motionCommandsApproved": false,
+  "cancelMode": 2
+}
