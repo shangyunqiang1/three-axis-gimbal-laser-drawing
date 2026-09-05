@@ -28,11 +28,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private readonly string? _dataDirectory;
     private readonly IKinematicsModel? _kinematics;
     private readonly ZMotionOptions? _machineOptions;
+    private readonly SynchronizationContext? _uiContext;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20";
     private string _currentRole = "演示操作员", _patternSource = "内置图案", _engineerTab = "轴状态", _adminTab = "运行记录", _message = "";
     private int _currentStep = 1;
-    private bool _operatorConfirmed = true, _canStart, _hasPrechecked;
+    private bool _operatorConfirmed, _canStart, _hasPrechecked;
+    private long _precheckVersion;
     private PatternCard? _selectedPattern;
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
@@ -57,10 +59,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _dataDirectory = dataDirectory;
         _kinematics = kinematics;
         _machineOptions = machineOptions;
+        _uiContext = SynchronizationContext.Current;
         _coordinator.StateChanged += (_, _) =>
         {
-            OnPropertyChanged(nameof(StateText));
-            NotifyDeviceProperties();
+            OnUiThread(() =>
+            {
+                OnPropertyChanged(nameof(StateText));
+                NotifyDeviceProperties();
+            });
         };
 
         Patterns =
@@ -86,24 +92,15 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         SelectRoleCommand = new RelayCommand(value => CurrentRole = value as string ?? "演示操作员");
         SelectPatternCommand = new RelayCommand(value =>
         {
-            if (value is PatternCard pattern) SelectedPattern = pattern;
+            if (value is not PatternCard pattern) return;
+            SelectedPattern = pattern;
             PatternSource = "内置图案";
-            ApplyRecipe(SelectedPattern?.Recipe ?? "演示");
-            _customArtwork = null;
-            UpdatePreview(SelectedPattern?.Points ?? []);
-            OnPropertyChanged(nameof(DrawingName));
-            OnPropertyChanged(nameof(DrawingSize));
-            OnPropertyChanged(nameof(ImportStatus));
-            OnPropertyChanged(nameof(ImportIssues));
+            ApplyRecipe(pattern.Recipe);
             CurrentStep = 1;
-            InvalidatePrecheck();
         });
         SelectPatternSourceCommand = new RelayCommand(value =>
         {
             PatternSource = value as string ?? "内置图案";
-            if (PatternSource == "内置图案") UpdatePreview(SelectedPattern?.Points ?? []);
-            OnPropertyChanged(nameof(DrawingName));
-            OnPropertyChanged(nameof(DrawingSize));
         });
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
         SelectRecipeCommand = new RelayCommand(value => ApplyRecipe(value as string ?? "演示"));
@@ -165,7 +162,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool IsOperator => CurrentRole == "演示操作员";
     public bool IsEngineer => CurrentRole == "设备工程师";
     public bool IsAdministrator => CurrentRole == "维护管理员";
-    public bool IsConnected => _coordinator.State is not JobState.Offline;
+    public bool IsConnected => _coordinator.LatestSnapshot?.Connection == ConnectionState.Connected;
     public string ConnectionText => IsConnected ? "真实设备已连接" : "未连接真实设备";
     public string ControllerText => _coordinator.Identity?.ControllerModel ?? "等待 machine.json 配置";
     public string CoordinateText => _coordinator.LatestSnapshot is { } snapshot
@@ -209,7 +206,17 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     };
     public bool CanPause => _coordinator.State == JobState.Running;
 
-    public string PatternSource { get => _patternSource; set => Set(ref _patternSource, value); }
+    public string PatternSource
+    {
+        get => _patternSource;
+        set
+        {
+            if (!Set(ref _patternSource, value)) return;
+            UpdatePreview(CurrentArtwork());
+            NotifyArtworkProperties();
+            InvalidatePrecheck();
+        }
+    }
     public string EngineerTab
     {
         get => _engineerTab;
@@ -249,6 +256,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             if (!Set(ref _drawingSpeed, value)) return;
             InvalidatePrecheck();
+            NotifyArtworkProperties();
             OnPropertyChanged(nameof(CurrentRecipe));
             OnPropertyChanged(nameof(EngineerConfigurationText));
         }
@@ -264,16 +272,45 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnPropertyChanged(nameof(EngineerConfigurationText));
         }
     }
-    public bool OperatorConfirmed { get => _operatorConfirmed; set => Set(ref _operatorConfirmed, value); }
-    public bool CanStart { get => _canStart; private set => Set(ref _canStart, value); }
-    public PatternCard? SelectedPattern { get => _selectedPattern; set => Set(ref _selectedPattern, value); }
+    public bool OperatorConfirmed
+    {
+        get => _operatorConfirmed;
+        set
+        {
+            if (!Set(ref _operatorConfirmed, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+    public bool CanStart
+    {
+        get => _canStart;
+        private set
+        {
+            if (!Set(ref _canStart, value)) return;
+            NotifyCommandState();
+        }
+    }
+    public PatternCard? SelectedPattern
+    {
+        get => _selectedPattern;
+        set
+        {
+            if (!Set(ref _selectedPattern, value)) return;
+            if (PatternSource == "内置图案") UpdatePreview(value?.Points ?? []);
+            NotifyArtworkProperties();
+            InvalidatePrecheck();
+        }
+    }
     public IReadOnlyList<string> Failures { get => _failures; private set => Set(ref _failures, value); }
     public PointCollection PreviewPoints { get => _previewPoints; private set => Set(ref _previewPoints, value); }
     public Geometry PreviewGeometry { get => _previewGeometry; private set => Set(ref _previewGeometry, value); }
     public string DrawingName => PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择";
-    public string DrawingSize => PatternSource == "自定义图案"
-        ? _customArtwork is { IsUsable: true } ? $"{_customArtwork.Points.Count} 个轨迹点" : "等待导入 DXF"
-        : SelectedPattern?.Size ?? "";
+    public string DrawingSize => TryGetLaidOutArtwork(out var artwork, out _)
+        ? DescribeDimensions(artwork)
+        : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
+    public string TheoreticalDrawingDuration => TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
+        ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
+        : "理论绘制时长待纸面与配方参数有效后计算";
     public string ImportStatus => _customArtwork is null ? "可导入 ASCII DXF；DWG 需已批准的解析适配器。" :
         _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
@@ -359,7 +396,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 : $"{_machineOptions.ControllerModel} · X/A/B 轴 {_machineOptions.XAxis}/{_machineOptions.AAxis}/{_machineOptions.BAxis} · P0 运动放行：{(_machineOptions.MotionCommandsApproved ? "已配置（仍需全部语义校验）" : "未放行")}"
     };
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
-    public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version, Parse(DrawingSpeed), Parse(SegmentTolerance), EffectiveBufferCapacity);
+    public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version, ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity);
     public IReadOnlyList<EngineerDetailRow> EngineerDetailRows => EngineerTab switch
     {
         "轴状态" =>
@@ -433,9 +470,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var artwork = await _artworkImporter.ImportAsync(path, cancellationToken);
         _customArtwork = artwork;
         PatternSource = "自定义图案";
-        UpdatePreview(artwork.Contours);
-        OnPropertyChanged(nameof(DrawingName));
-        OnPropertyChanged(nameof(DrawingSize));
+        UpdatePreview(CurrentArtwork());
+        NotifyArtworkProperties();
         OnPropertyChanged(nameof(ImportStatus));
         OnPropertyChanged(nameof(ImportIssues));
         InvalidatePrecheck();
@@ -459,6 +495,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private async Task PrecheckAsync()
     {
+        var version = _precheckVersion;
+        HasPrechecked = false;
+        CanStart = false;
+        Failures = [];
         try
         {
             var artwork = CurrentArtwork();
@@ -466,8 +506,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
             if (_kinematics is null)
                 throw new InvalidOperationException("未加载经 P0 批准的机构标定；machine.json 配置完成前不允许规划或真实运动。" );
-            _plan = new TrajectoryPlanner(_kinematics).PlanContours(artwork, BuildSetup(), Recipe());
-            var result = await _coordinator.CheckAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
+            var setup = BuildSetup();
+            var recipe = Recipe();
+            var laidOutArtwork = ArtworkLayout.FitContours(artwork, setup);
+            var plan = new TrajectoryPlanner(_kinematics).PlanContours(laidOutArtwork, setup, recipe);
+            var result = await _coordinator.CheckAsync(setup, recipe, plan, OperatorConfirmed, CancellationToken.None);
+            if (version != _precheckVersion) return;
+            _plan = plan;
             Failures = result.Failures;
             CanStart = result.Passed;
             HasPrechecked = true;
@@ -476,6 +521,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         }
         catch (Exception ex)
         {
+            if (version != _precheckVersion) return;
+            _plan = null;
             Failures = [ex.Message];
             CanStart = false;
             HasPrechecked = true;
@@ -497,7 +544,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private async Task StartAsync()
     {
-        if (_plan is null) return;
+        if (!CanStart || _plan is null) return;
+        CanStart = false;
         try
         {
             var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
@@ -519,8 +567,16 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         {
             await _coordinator.StopAsync(CancellationToken.None);
             CanStart = false;
-            Message = "已请求软件停止：TTL 已关闭，运动缓冲已清空。";
-            await RecordAsync("Stopped", Message);
+            if (_coordinator.State == JobState.Ready && _coordinator.LatestSnapshot is { Connection: ConnectionState.Connected, Laser: OutputState.Off, Buffer.IsEmpty: true })
+            {
+                Message = "已确认软件停止：TTL 已关闭，运动缓冲已清空。";
+                await RecordAsync("Stopped", Message);
+            }
+            else
+            {
+                Message = "软件停止状态未知；未能确认 TTL 关闭和运动缓冲清空。";
+                await RecordAsync("StopUnconfirmed", Message);
+            }
         }
         catch (Exception ex)
         {
@@ -675,11 +731,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private void AdvanceToPaperStep()
     {
         CurrentStep = Math.Max(CurrentStep, 2);
+        NotifyArtworkProperties();
         InvalidatePrecheck();
     }
 
     private void InvalidatePrecheck()
     {
+        _precheckVersion++;
+        _plan = null;
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
@@ -718,13 +777,20 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         var height = Math.Max(maxY - minY, 1);
         const double padding = 52;
         var scale = Math.Min((620 - 2 * padding) / width, (500 - 2 * padding) / height);
-        Point Transform(PaperPoint point) => new(padding + (point.U.Value - minX) * scale, 500 - padding - (point.V.Value - minY) * scale);
+        var offsetX = (620 - width * scale) / 2;
+        var offsetY = (500 - height * scale) / 2;
+        Point Transform(PaperPoint point) => new(offsetX + (point.U.Value - minX) * scale, 500 - offsetY - (point.V.Value - minY) * scale);
         PreviewPoints = new PointCollection(artwork.Select(Transform));
         PreviewGeometry = new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
             new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false)));
     }
 
-    private static IReadOnlyList<PaperPoint> Star() => Points((-120, -80), (120, -80), (0, 100), (-120, -80));
+    private static IReadOnlyList<PaperPoint> Star() => Enumerable.Range(0, 11).Select(index =>
+    {
+        var angle = -Math.PI / 2 + index * Math.PI / 5;
+        var radius = index % 2 == 0 ? 120 : 48;
+        return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
+    }).ToArray();
     private static IReadOnlyList<PaperPoint> Lotus() => Points((0, 0), (-110, 80), (0, 160), (110, 80), (0, 0), (-80, -90), (0, -160), (80, -90), (0, 0));
     private static IReadOnlyList<PaperPoint> Spiral() => Enumerable.Range(0, 72).Select(index =>
     {
@@ -740,7 +806,49 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private static IReadOnlyList<PaperPoint> Snowflake() => Points((0, 0), (0, 150), (0, 0), (130, 75), (0, 0), (130, -75), (0, 0), (0, -150), (0, 0), (-130, -75), (0, 0), (-130, 75), (0, 0));
     private static IReadOnlyList<PaperPoint> Points(params (double X, double Y)[] coordinates) => coordinates.Select(point => new PaperPoint(new(point.X), new(point.Y))).ToArray();
 
-    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), _kinematics?.ModelVersion ?? "");
+    private bool TryGetLaidOutArtwork(out IReadOnlyList<IReadOnlyList<PaperPoint>> artwork, out string? error)
+    {
+        try
+        {
+            artwork = ArtworkLayout.FitContours(CurrentArtwork(), BuildSetup());
+            error = null;
+            return true;
+        }
+        catch (Exception ex)
+        {
+            artwork = [];
+            error = ex.Message;
+            return false;
+        }
+    }
+
+    private static string DescribeDimensions(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
+    {
+        var points = contours.SelectMany(contour => contour).ToArray();
+        return $"{points.Max(point => point.U.Value) - points.Min(point => point.U.Value):F2} × {points.Max(point => point.V.Value) - points.Min(point => point.V.Value):F2} mm · {points.Length} 个轨迹点";
+    }
+
+    private static double PathLength(IReadOnlyList<IReadOnlyList<PaperPoint>> contours) => contours.Sum(contour => contour.Skip(1).Zip(contour, (point, previous) =>
+    {
+        var du = point.U.Value - previous.U.Value;
+        var dv = point.V.Value - previous.V.Value;
+        return Math.Sqrt(du * du + dv * dv);
+    }).Sum());
+
+    private static string FormatDuration(double seconds) => !double.IsFinite(seconds) || seconds < 0 || seconds >= TimeSpan.MaxValue.TotalSeconds
+        ? "不可用"
+        : seconds >= 3600 ? $"{TimeSpan.FromSeconds(seconds):h\\:mm\\:ss}"
+        : seconds >= 60 ? $"{TimeSpan.FromSeconds(seconds):m\\:ss}"
+        : $"{seconds:F1} 秒";
+
+    private void NotifyArtworkProperties()
+    {
+        OnPropertyChanged(nameof(DrawingName));
+        OnPropertyChanged(nameof(DrawingSize));
+        OnPropertyChanged(nameof(TheoreticalDrawingDuration));
+    }
+
+    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), _kinematics?.ModelVersion ?? "preview");
     private Recipe Recipe() => CurrentRecipe;
     private static EngineeringAxis ParseEngineeringAxis(object? value) => value?.ToString() switch
     {
@@ -750,11 +858,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _ => throw new InvalidOperationException("工程轴必须是 X、A 或 B。")
     };
     private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+    private static double ParseRecipeValue(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
     private static string AxisInputsText(AxisInputs? inputs) => inputs is null
         ? "输入映射未配置"
         : $"原点 {InputState(inputs.Datum)} · 正限位 {InputState(inputs.ForwardLimit)} · 负限位 {InputState(inputs.ReverseLimit)} · 报警 {InputState(inputs.Alarm)}";
     private static string InputState(bool? value) => value switch { true => "有效", false => "无效", _ => "未映射" };
+
+    private void OnUiThread(Action action)
+    {
+        if (_uiContext is null || SynchronizationContext.Current == _uiContext) action();
+        else _uiContext.Post(_ => action(), null);
+    }
 
     private bool Set<T>(ref T field, T value, [CallerMemberName] string? name = null)
     {
@@ -787,6 +903,13 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         OnPropertyChanged(nameof(EffectiveBufferCapacity));
         OnPropertyChanged(nameof(CurrentRecipe));
         OnPropertyChanged(nameof(EngineerConfigurationText));
+        NotifyCommandState();
+    }
+
+    private void NotifyCommandState()
+    {
+        if (StartCommand is AsyncCommand start) start.NotifyCanExecuteChanged();
+        if (PauseCommand is AsyncCommand pause) pause.NotifyCanExecuteChanged();
     }
 }
 
@@ -799,7 +922,29 @@ public sealed class RelayCommand(Action<object?> execute) : ICommand
 
 public sealed class AsyncCommand(Func<object?, Task> execute, Func<object?, bool>? canExecute = null) : ICommand
 {
-    public event EventHandler? CanExecuteChanged { add => CommandManager.RequerySuggested += value; remove => CommandManager.RequerySuggested -= value; }
-    public bool CanExecute(object? parameter) => canExecute?.Invoke(parameter) ?? true;
-    public async void Execute(object? parameter) => await execute(parameter);
+    private int _isExecuting;
+
+    public event EventHandler? CanExecuteChanged;
+    public bool IsExecuting => Volatile.Read(ref _isExecuting) != 0;
+    public bool CanExecute(object? parameter) => !IsExecuting && (canExecute?.Invoke(parameter) ?? true);
+    public void Execute(object? parameter) => _ = ExecuteAsync(parameter);
+    public void NotifyCanExecuteChanged() => CanExecuteChanged?.Invoke(this, EventArgs.Empty);
+
+    public async Task ExecuteAsync(object? parameter = null)
+    {
+        if (Interlocked.CompareExchange(ref _isExecuting, 1, 0) != 0) return;
+        if (!(canExecute?.Invoke(parameter) ?? true))
+        {
+            Volatile.Write(ref _isExecuting, 0);
+            return;
+        }
+
+        NotifyCanExecuteChanged();
+        try { await execute(parameter); }
+        finally
+        {
+            Volatile.Write(ref _isExecuting, 0);
+            NotifyCanExecuteChanged();
+        }
+    }
 }

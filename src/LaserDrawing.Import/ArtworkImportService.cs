@@ -31,9 +31,7 @@ public sealed class ArtworkImportService
     {
         try
         {
-            var rawLines = (await File.ReadAllLinesAsync(path, cancellationToken))
-                .Where(line => !string.IsNullOrWhiteSpace(line))
-                .ToArray();
+            var rawLines = await File.ReadAllLinesAsync(path, cancellationToken);
             if (rawLines.Length % 2 != 0)
                 return new(Path.GetFileName(path), [], [new("ART-PARSE", "DXF 组码数量不完整。")]);
 
@@ -65,6 +63,7 @@ public sealed class ArtworkImportService
     {
         var entities = new List<DxfEntity>();
         var inEntities = false;
+        var expectingSectionName = false;
         DxfEntity? current = null;
 
         foreach (var pair in pairs)
@@ -72,21 +71,24 @@ public sealed class ArtworkImportService
             if (pair.Code == 0 && pair.Value.Equals("SECTION", StringComparison.OrdinalIgnoreCase))
             {
                 current = null;
+                inEntities = false;
+                expectingSectionName = true;
                 continue;
             }
-            if (pair.Code == 2)
+            if (expectingSectionName)
             {
-                inEntities = pair.Value.Equals("ENTITIES", StringComparison.OrdinalIgnoreCase);
+                expectingSectionName = false;
+                inEntities = pair.Code == 2 && pair.Value.Equals("ENTITIES", StringComparison.OrdinalIgnoreCase);
                 continue;
             }
-            if (!inEntities) continue;
             if (pair.Code == 0 && pair.Value.Equals("ENDSEC", StringComparison.OrdinalIgnoreCase))
             {
-                if (current is not null) entities.Add(current);
+                if (inEntities && current is not null) entities.Add(current);
                 current = null;
                 inEntities = false;
                 continue;
             }
+            if (!inEntities) continue;
             if (pair.Code == 0)
             {
                 if (current is not null) entities.Add(current);
@@ -95,7 +97,7 @@ public sealed class ArtworkImportService
             }
             current?.Pairs.Add(pair);
         }
-        if (current is not null) entities.Add(current);
+        if (inEntities && current is not null) entities.Add(current);
         return entities;
     }
 
@@ -132,33 +134,38 @@ public sealed class ArtworkImportService
     {
         DxfEntity? legacyPolyline = null;
         var legacyVertices = new List<PaperPoint>();
+        var legacyHasUnsupportedBulge = false;
 
         foreach (var entity in entities)
         {
             if (entity.Type == "POLYLINE")
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
                 legacyPolyline = entity;
                 legacyVertices = [];
+                legacyHasUnsupportedBulge = false;
                 continue;
             }
             if (entity.Type == "VERTEX" && legacyPolyline is not null)
             {
                 if (TryVertex(entity.Pairs, out var vertex)) legacyVertices.Add(vertex);
                 else issues.Add(new("ART-POLYLINE", "POLYLINE 顶点缺少有效的 X/Y 坐标。"));
+                legacyHasUnsupportedBulge |= HasUnsupportedBulge(entity.Pairs);
                 continue;
             }
             if (entity.Type == "SEQEND" && legacyPolyline is not null)
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
                 legacyPolyline = null;
                 legacyVertices = [];
+                legacyHasUnsupportedBulge = false;
                 continue;
             }
 
-            CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
+            CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
             legacyPolyline = null;
             legacyVertices = [];
+            legacyHasUnsupportedBulge = false;
             if (entity.Type is not "VERTEX" and not "SEQEND")
             {
                 var contour = new List<PaperPoint>();
@@ -166,12 +173,17 @@ public sealed class ArtworkImportService
                 if (contour.Count >= 2) contours.Add(contour);
             }
         }
-        CompleteLegacyPolyline(legacyPolyline, legacyVertices, contours, issues);
+        CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
     }
 
-    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
+    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, bool hasUnsupportedBulge, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
     {
         if (polyline is null) return;
+        if (hasUnsupportedBulge)
+        {
+            issues.Add(new("ART-POLYLINE-BULGE", "POLYLINE 包含 bulge 弧段，当前导入器无法安全转换；请在 CAD 中离散为线段后再导入。"));
+            return;
+        }
         if (vertices.Count < 2)
         {
             issues.Add(new("ART-POLYLINE", "POLYLINE 至少需要两个有效顶点。"));
@@ -195,9 +207,12 @@ public sealed class ArtworkImportService
 
     private static void AppendPolyline(IReadOnlyList<DxfPair> pairs, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
     {
-        var xs = pairs.Where(pair => pair.Code == 10).Select(pair => Parse(pair.Value)).ToArray();
-        var ys = pairs.Where(pair => pair.Code == 20).Select(pair => Parse(pair.Value)).ToArray();
-        if (xs.Length < 2 || xs.Length != ys.Length)
+        if (HasUnsupportedBulge(pairs))
+        {
+            issues.Add(new("ART-POLYLINE-BULGE", "LWPOLYLINE 包含 bulge 弧段，当前导入器无法安全转换；请在 CAD 中离散为线段后再导入。"));
+            return;
+        }
+        if (!TryValues(pairs, 10, out var xs) || !TryValues(pairs, 20, out var ys) || xs.Length < 2 || xs.Length != ys.Length)
         {
             issues.Add(new("ART-POLYLINE", "LWPOLYLINE 顶点坐标不完整。"));
             return;
@@ -259,13 +274,16 @@ public sealed class ArtworkImportService
 
     private static void AppendSpline(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
     {
-        var xs = entity.Pairs.Where(pair => pair.Code == 10).Select(pair => Parse(pair.Value)).ToArray();
-        var ys = entity.Pairs.Where(pair => pair.Code == 20).Select(pair => Parse(pair.Value)).ToArray();
-        var knots = entity.Pairs.Where(pair => pair.Code == 40).Select(pair => Parse(pair.Value)).ToArray();
+        if (!TryValues(entity.Pairs, 10, out var xs) || !TryValues(entity.Pairs, 20, out var ys) || !TryValues(entity.Pairs, 40, out var knots))
+        {
+            issues.Add(new("ART-SPLINE", "SPLINE 实体包含无效或非有限的控制点或节点值。"));
+            return;
+        }
         var weights = entity.Pairs.Where(pair => pair.Code == 41).ToArray();
         var degreePair = entity.Pairs.FirstOrDefault(pair => pair.Code == 71);
         if (degreePair is null || !int.TryParse(degreePair.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var degree) ||
-            degree is < 1 or > 8 || xs.Length != ys.Length || xs.Length < degree + 1 || knots.Length != xs.Length + degree + 1)
+            degree is < 1 or > 8 || xs.Length != ys.Length || xs.Length < degree + 1 || knots.Length != xs.Length + degree + 1 ||
+            !IsNonDecreasing(knots))
         {
             issues.Add(new("ART-SPLINE", "SPLINE 实体的阶数、控制点或节点矢量无效。"));
             return;
@@ -321,9 +339,40 @@ public sealed class ArtworkImportService
     {
         var pair = pairs.FirstOrDefault(item => item.Code == code);
         if (pair is null) { value = 0; return false; }
-        value = Parse(pair.Value);
-        return !double.IsNaN(value) && !double.IsInfinity(value);
+        return TryParseFinite(pair.Value, out value);
     }
+
+    private static bool TryValues(IEnumerable<DxfPair> pairs, int code, out double[] values)
+    {
+        var parsed = new List<double>();
+        foreach (var pair in pairs.Where(pair => pair.Code == code))
+        {
+            if (!TryParseFinite(pair.Value, out var value))
+            {
+                values = [];
+                return false;
+            }
+            parsed.Add(value);
+        }
+        values = parsed.ToArray();
+        return true;
+    }
+
+    private static bool HasUnsupportedBulge(IEnumerable<DxfPair> pairs)
+    {
+        foreach (var pair in pairs.Where(pair => pair.Code == 42))
+        {
+            if (!TryParseFinite(pair.Value, out var bulge))
+            {
+                return true;
+            }
+            if (bulge != 0) return true;
+        }
+        return false;
+    }
+
+    private static bool IsNonDecreasing(IReadOnlyList<double> values) =>
+        values.Zip(values.Skip(1), (left, right) => right >= left).All(valid => valid);
 
     private static bool TryVertex(IReadOnlyList<DxfPair> pairs, out PaperPoint point)
     {
@@ -342,7 +391,8 @@ public sealed class ArtworkImportService
         return flags is not null && int.TryParse(flags.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && (value & 1) != 0;
     }
 
-    private static double Parse(string value) => double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
+    private static bool TryParseFinite(string value, out double result) =>
+        double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);
     private static PaperPoint Point(double x, double y) => new(new Millimeters(x), new Millimeters(y));
 
     private sealed record DxfPair(int Code, string Value);

@@ -28,7 +28,8 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
     public bool IsValid(int capacity) =>
         Commands.Count > 1 && ControllerInstructionCount <= capacity &&
         Commands[0].Laser == LaserGate.Off && Commands[^1].Laser == LaserGate.Off &&
-        Commands.All(command => double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value));
+        Commands.All(command => command.Laser is LaserGate.Off or LaserGate.On &&
+            double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value));
 }
 
 public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration);
@@ -141,24 +142,78 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
 
         var commands = new List<MotionCommand>();
+        AxisPoint? previous = null;
+        var drawingLength = 0.0;
         foreach (var contour in contours)
         {
-            AxisPoint? previous = null;
+            var contourStart = commands.Count;
             for (var index = 0; index < contour.Count; index++)
             {
                 var point = contour[index];
+                if (!double.IsFinite(point.U.Value) || !double.IsFinite(point.V.Value))
+                    throw new InvalidOperationException("轨迹坐标必须为有限数值。");
+                if (Math.Abs(point.U.Value - setup.CenterX.Value) > setup.Width.Value / 2 + 1e-9 ||
+                    Math.Abs(point.V.Value - setup.VerticalOffsetZ.Value) > setup.Height.Value / 2 + 1e-9)
+                    throw new InvalidOperationException("轨迹点超出本次纸面打印区域。");
+                if (index > 0)
+                {
+                    var du = point.U.Value - contour[index - 1].U.Value;
+                    var dv = point.V.Value - contour[index - 1].V.Value;
+                    drawingLength += Math.Sqrt(du * du + dv * dv);
+                }
                 var result = kinematics.Inverse(point, previous);
                 if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
-                previous = result.Value;
-                commands.Add(new(result.Value!, index == 0 ? LaserGate.Off : LaserGate.On));
+                if (index == 0) commands.Add(new(result.Value!, LaserGate.Off));
+                else AppendSegment(contour[index - 1], point, previous!, result.Value!, 0);
+                previous = commands[^1].Target;
             }
             commands.Add(new(commands[^1].Target, LaserGate.Off, true));
+
+            void AppendSegment(PaperPoint start, PaperPoint end, AxisPoint startAxes, AxisPoint endAxes, int depth)
+            {
+                // Test the controller's axis-space interpolation against the desired paper segment.
+                var acceptable = true;
+                foreach (var t in new[] { .25, .5, .75 })
+                {
+                    var axes = new AxisPoint(new(startAxes.X.Value * (1 - t) + endAxes.X.Value * t),
+                        new(startAxes.A.Value * (1 - t) + endAxes.A.Value * t),
+                        new(startAxes.B.Value * (1 - t) + endAxes.B.Value * t));
+                    var projected = kinematics.Forward(axes);
+                    if (!projected.IsSuccess) throw new InvalidOperationException(projected.Error);
+                    var du = projected.Value!.U.Value - (start.U.Value * (1 - t) + end.U.Value * t);
+                    var dv = projected.Value.V.Value - (start.V.Value * (1 - t) + end.V.Value * t);
+                    if (!double.IsFinite(du) || !double.IsFinite(dv))
+                        throw new InvalidOperationException("机构反投影包含无效数值。");
+                    if (Math.Sqrt(du * du + dv * dv) > recipe.SegmentToleranceMm) acceptable = false;
+                }
+                if (acceptable)
+                {
+                    // Reserve the closing move and both TTL transitions.
+                    if (commands.Count - contourStart + 4 > recipe.EffectiveBufferCapacity)
+                        throw new InvalidOperationException("满足投影容差所需的单轮廓指令超过缓冲容量。");
+                    commands.Add(new(endAxes, LaserGate.On));
+                    return;
+                }
+                if (depth >= 16) throw new InvalidOperationException("轨迹细分达到上限，仍无法满足纸面投影容差。");
+                var middle = new PaperPoint(new(start.U.Value / 2 + end.U.Value / 2), new(start.V.Value / 2 + end.V.Value / 2));
+                var inverse = kinematics.Inverse(middle, startAxes);
+                if (!inverse.IsSuccess) throw new InvalidOperationException(inverse.Error);
+                AppendSegment(start, middle, startAxes, inverse.Value!, depth + 1);
+                // Recompute the endpoint using the chosen midpoint branch for continuous IK models.
+                var final = kinematics.Inverse(end, commands[^1].Target);
+                if (!final.IsSuccess) throw new InvalidOperationException(final.Error);
+                AppendSegment(middle, end, commands[^1].Target, final.Value!, depth + 1);
+            }
         }
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);
-        var material = string.Join("|", blocks.Select(x => x.Sha256));
+        // Include the planning inputs: identical points with a different recipe are a different plan.
+        var material = System.Text.Json.JsonSerializer.Serialize(new { setup, recipe, kinematics.ModelVersion, Blocks = blocks.Select(x => x.Sha256).ToArray() });
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
-        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(contours.Sum(contour => contour.Count) / recipe.DrawingSpeedMmPerSecond));
+        var seconds = drawingLength / recipe.DrawingSpeedMmPerSecond;
+        if (!double.IsFinite(seconds) || seconds <= 0 || seconds >= TimeSpan.MaxValue.TotalSeconds)
+            throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(seconds));
     }
 }
 
@@ -205,7 +260,7 @@ public sealed class BufferCompiler
 
     private static BufferBlock CreateBlock(int index, IReadOnlyList<MotionCommand> commands)
     {
-        var canonical = string.Join(";", commands.Select(command => $"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser}"));
+        var canonical = string.Join(";", commands.Select(command => FormattableString.Invariant($"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser},{command.IsContourBoundary}")));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
         return new(index, commands, hash);
     }

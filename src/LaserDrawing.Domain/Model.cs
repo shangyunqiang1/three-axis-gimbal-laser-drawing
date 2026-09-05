@@ -28,6 +28,9 @@ public sealed record PaperSetup(
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();
+        if (new[] { PaperDistance.Value, ReferenceDistance.Value, Width.Value, Height.Value, CenterX.Value, VerticalOffsetZ.Value, CorrectedDistance.Value }.Any(value => !double.IsFinite(value)))
+            errors.Add("纸面参数必须为有限数值。");
+        if (CorrectedDistance.Value <= 0) errors.Add("修正后的纸面距离必须大于 0。");
         if (PaperDistance.Value is < 500 or > 2000) errors.Add("纸面距离必须在 500–2000 mm 范围内。");
         if (Width.Value <= 0 || Height.Value <= 0) errors.Add("打印区域 W/H 必须大于 0。");
         if (string.IsNullOrWhiteSpace(DhCalibrationVersion)) errors.Add("缺少有效的 DH 机构标定版本。");
@@ -49,7 +52,8 @@ public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin
 public sealed record Recipe(string Version, double DrawingSpeedMmPerSecond, double SegmentToleranceMm, int EffectiveBufferCapacity = 512)
 {
     public IReadOnlyList<string> Validate() =>
-        DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 || EffectiveBufferCapacity is < 1 or > 512
+        string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
+        DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 || EffectiveBufferCapacity is < 2 or > 512
             ? ["配方参数无效。"]
             : [];
 }

@@ -1,11 +1,51 @@
+using System.IO;
 using LaserDrawing.App;
 using LaserDrawing.Application;
+using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
+using LaserDrawing.Domain;
 
 namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowViewModelTests
 {
+    [Theory]
+    [InlineData("")]
+    [InlineData("-")]
+    [InlineData("NaN")]
+    [InlineData("Infinity")]
+    public async Task Partially_edited_recipe_is_displayable_but_cannot_pass_precheck(string value)
+    {
+        await using var controller = new SimulatedMotionController();
+        var viewModel = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService()),
+            kinematics: new DemoKinematicsModel(SoftLimits.Default)) { DrawingSpeed = value, OperatorConfirmed = true };
+        Assert.Contains("参数有效", viewModel.TheoreticalDrawingDuration);
+        Assert.NotEmpty(viewModel.CurrentRecipe.Validate());
+        await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        Assert.False(viewModel.CanStart);
+    }
+
+    [Fact]
+    public async Task Successful_precheck_enables_command_and_source_change_revokes_it()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default)) { OperatorConfirmed = true };
+        var notifications = 0;
+        viewModel.StartCommand.CanExecuteChanged += (_, _) => notifications++;
+        await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        Assert.True(viewModel.CanStart);
+        Assert.True(viewModel.StartCommand.CanExecute(null));
+        Assert.True(notifications > 0);
+        viewModel.PatternSource = "自定义图案";
+        Assert.False(viewModel.CanStart);
+        Assert.False(viewModel.HasPrechecked);
+        Assert.False(viewModel.StartCommand.CanExecute(null));
+        await ((AsyncCommand)viewModel.StartCommand).ExecuteAsync();
+        Assert.Equal(JobState.Ready, coordinator.State);
+    }
+
     [Fact]
     public async Task Desktop_navigation_exposes_demo_roles_patterns_and_engineer_tabs()
     {
@@ -16,6 +56,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(5, viewModel.Patterns.Count);
         Assert.Equal(8, viewModel.EngineerTabs.Count);
         Assert.Equal(3, viewModel.Recipes.Count);
+        Assert.False(viewModel.OperatorConfirmed);
+        Assert.Equal(11, viewModel.Patterns[0].Points.Count);
+        Assert.Contains("理论绘制时长", viewModel.TheoreticalDrawingDuration);
 
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[3]);
         Assert.Equal("爱心", viewModel.SelectedPattern?.Name);
@@ -49,5 +92,124 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(4, viewModel.AdministratorDetailRows.Count);
         }
         Assert.Equal("配置备份", viewModel.AdministratorTab);
+    }
+
+    [Fact]
+    public async Task Switching_back_to_custom_source_restores_its_preview()
+    {
+        await using var controller = new SimulatedMotionController();
+        var viewModel = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService()));
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            10
+            0
+            20
+            0
+            11
+            50
+            21
+            25
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            await viewModel.ImportCadAsync(path);
+            Assert.Equal("自定义图案", viewModel.PatternSource);
+            Assert.Equal(2, viewModel.PreviewPoints.Count);
+
+            viewModel.SelectPatternCommand.Execute(viewModel.Patterns[1]);
+            Assert.Equal("内置图案", viewModel.PatternSource);
+            Assert.NotEqual(2, viewModel.PreviewPoints.Count);
+
+            viewModel.SelectPatternSourceCommand.Execute("自定义图案");
+            Assert.Equal(2, viewModel.PreviewPoints.Count);
+            Assert.False(viewModel.CanStart);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Changed_confirmation_cannot_restore_an_outdated_precheck_result()
+    {
+        await using var controller = new BlockingSnapshotController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        controller.BlockReads = true;
+        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default))
+        {
+            OperatorConfirmed = true
+        };
+
+        var precheck = ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+        viewModel.OperatorConfirmed = false;
+        controller.ReleaseRead();
+        await precheck;
+
+        Assert.False(viewModel.CanStart);
+        Assert.False(viewModel.HasPrechecked);
+    }
+
+    [Fact]
+    public async Task Async_command_rejects_reentry_and_can_be_awaited()
+    {
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var calls = 0;
+        var command = new AsyncCommand(async _ =>
+        {
+            calls++;
+            await release.Task;
+        });
+
+        var first = command.ExecuteAsync();
+        await Task.Yield();
+        var second = command.ExecuteAsync();
+        Assert.True(command.IsExecuting);
+        Assert.False(command.CanExecute(null));
+        release.SetResult();
+        await Task.WhenAll(first, second);
+
+        Assert.Equal(1, calls);
+        Assert.False(command.IsExecuting);
+    }
+
+    private sealed class BlockingSnapshotController : IMotionController
+    {
+        private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource ReadStarted { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool BlockReads { get; set; }
+
+        public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult(new DeviceIdentity("test", "1", 512));
+        public async Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
+        {
+            if (BlockReads)
+            {
+                ReadStarted.TrySetResult();
+                await _release.Task.WaitAsync(cancellationToken);
+            }
+            var point = new AxisPoint(new Millimeters(0), new Degrees(0), new Degrees(0));
+            var axis = new AxisSnapshot(point, Homed: true, Alarm: false, Moving: false);
+            return new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis, OutputState.Off, new BufferSnapshot(512, 0, true));
+        }
+
+        public void ReleaseRead() => _release.TrySetResult();
+        public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task CancelAndClearAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }
