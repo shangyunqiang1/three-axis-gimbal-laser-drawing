@@ -53,6 +53,8 @@ public sealed record ZMotionOptions
             throw new InvalidOperationException("BufferCapacity 必须在 2 到 512 之间。");
         if (XAxis < 0 || AAxis < 0 || BAxis < 0 || BufferAnchorAxis < 0 || LaserOutput < 0)
             throw new InvalidOperationException("轴号、缓冲锚定轴和 TTL 输出号必须为非负整数。");
+        if (XAxis == AAxis || XAxis == BAxis || AAxis == BAxis)
+            throw new InvalidOperationException("X、A、B 必须映射到三个不同的物理轴，不能重复配置轴号。");
     }
 
     public void ValidateForMotion()

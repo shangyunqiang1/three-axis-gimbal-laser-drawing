@@ -116,6 +116,9 @@ public sealed class ZMotionController : IMotionController
             _options.ValidateForMotion();
             if (!block.IsValid(_options.BufferCapacity))
                 throw new InvalidOperationException("待加载缓冲块不符合已批准的控制器容量或 TTL 配对要求。");
+            if (block.Commands.Any(command => !float.IsFinite((float)command.Target.X.Value) ||
+                !float.IsFinite((float)command.Target.A.Value) || !float.IsFinite((float)command.Target.B.Value)))
+                throw new InvalidOperationException("轨迹坐标超出控制器单精度数值范围，拒绝加载整个缓冲块。");
 
             SetLaserImmediately(false);
             var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };

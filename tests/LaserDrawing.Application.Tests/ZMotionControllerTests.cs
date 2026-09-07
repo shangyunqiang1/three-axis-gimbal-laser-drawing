@@ -7,6 +7,38 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class ZMotionControllerTests
 {
+    [Theory]
+    [InlineData(0, 0, 2)]
+    [InlineData(0, 1, 0)]
+    [InlineData(0, 1, 1)]
+    public async Task Duplicate_physical_axes_are_rejected_before_opening_device(int x, int a, int b)
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with { XAxis = x, AAxis = a, BAxis = b }, native);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ConnectAsync(CancellationToken.None));
+        Assert.Null(native.OpenedIp);
+        Assert.Equal(0, native.MoveAbsCalls);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Float_overflow_in_later_command_rejects_entire_block_before_queue_writes(int axis)
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var zero = new AxisPoint(new(0), new(0), new(0));
+        var invalid = new AxisPoint(new(axis == 0 ? double.MaxValue : 0),
+            new(axis == 1 ? double.MaxValue : 0), new(axis == 2 ? -double.MaxValue : 0));
+        var block = new BufferBlock(0, [new(zero, LaserGate.Off), new(invalid, LaserGate.On), new(zero, LaserGate.Off, true)], "test");
+        Assert.True(block.IsValid(512)); // Domain doubles are finite, but the SDK float conversion is not.
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+        Assert.Equal(0, native.MoveAbsCalls);
+        Assert.Empty(native.MoveOpValues);
+    }
+
     [Fact]
     public void Connection_configuration_requires_both_real_ip_and_vendor_library()
     {
