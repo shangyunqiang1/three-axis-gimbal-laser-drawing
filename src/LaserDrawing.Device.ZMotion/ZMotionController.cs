@@ -41,6 +41,7 @@ public sealed class ZMotionController : IMotionController
                 ZMotionNative.ConfigureLibraryPath(_options.NativeLibraryPath);
             }
 
+            CloseHandle();
             var code = _native.OpenEth(_options.ControllerIp, out _handle);
             if (code != 0 || _handle == IntPtr.Zero)
             {
@@ -56,9 +57,7 @@ public sealed class ZMotionController : IMotionController
             }
             catch
             {
-                _native.Close(_handle);
-                _handle = IntPtr.Zero;
-                _connected = false;
+                CloseHandle();
                 throw;
             }
         }
@@ -292,13 +291,9 @@ public sealed class ZMotionController : IMotionController
         try
         {
             InvalidatePreloadedBlock();
-            if (!_connected) return;
+            if (_handle == IntPtr.Zero) return;
             try { SetLaserImmediately(false); } catch { /* disposal must still release the SDK handle */ }
-            _native.Close(_handle);
-            _handle = IntPtr.Zero;
-            _connected = false;
-            _preloadedSemanticCommands = 0;
-            _preloadedControllerInstructions = 0;
+            CloseHandle();
         }
         finally
         {
@@ -308,6 +303,15 @@ public sealed class ZMotionController : IMotionController
     }
 
     private DeviceIdentity Identity() => new(_options.ControllerModel, _options.Firmware, _options.BufferCapacity);
+
+    private void CloseHandle()
+    {
+        var handle = _handle;
+        _handle = IntPtr.Zero;
+        _connected = false;
+        InvalidatePreloadedBlock();
+        if (handle != IntPtr.Zero) _native.Close(handle);
+    }
 
     private AxisTelemetry ReadAxisTelemetry(int axis)
     {

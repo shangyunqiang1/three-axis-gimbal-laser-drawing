@@ -7,6 +7,35 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class ZMotionControllerTests
 {
+    [Fact]
+    public async Task Snapshot_failure_still_releases_native_handle_on_disposal()
+    {
+        var native = new FakeZMotionNative();
+        var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        native.StatusResult = 1;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ReadSnapshotAsync(CancellationToken.None));
+        await controller.DisposeAsync();
+        Assert.Equal(new[] { "open", "close" }, native.ConnectionCalls);
+    }
+
+    [Fact]
+    public async Task Reconnect_closes_failed_session_before_opening_replacement()
+    {
+        var native = new FakeZMotionNative();
+        await using (var controller = new ZMotionController(VerifiedOptions(), native))
+        {
+            await controller.ConnectAsync(CancellationToken.None);
+            native.StatusResult = 1;
+            await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ReadSnapshotAsync(CancellationToken.None));
+            native.StatusResult = 0;
+            await controller.ConnectAsync(CancellationToken.None);
+            Assert.Equal(new[] { "open", "close", "open" }, native.ConnectionCalls);
+            Assert.Equal(ConnectionState.Connected, (await controller.ReadSnapshotAsync(CancellationToken.None)).Connection);
+        }
+        Assert.Equal(new[] { "open", "close", "open", "close" }, native.ConnectionCalls);
+    }
+
     private static BufferBlock SmallBlock(int index) => new(index,
         [new(new(new(0), new(0), new(0)), LaserGate.Off), new(new(new(1), new(1), new(1)), LaserGate.Off, true)], "test");
 
@@ -225,6 +254,8 @@ public sealed class ZMotionControllerTests
     private sealed class FakeZMotionNative : IZMotionNative
     {
         public string? OpenedIp { get; private set; }
+        public List<string> ConnectionCalls { get; } = [];
+        public int StatusResult { get; set; }
         public uint LastSetOutputValue { get; private set; } = uint.MaxValue;
         public List<int> MoveOpValues { get; } = [];
         public int MoveAbsCalls { get; private set; }
@@ -246,11 +277,11 @@ public sealed class ZMotionControllerTests
         public (int Axis, int Mode) SingleDatumRequest { get; private set; } = (-1, -1);
         public (int Axis, int Direction) SingleVmoveRequest { get; private set; } = (-1, 0);
 
-        public int OpenEth(string ipAddress, out IntPtr handle) { OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
-        public int Close(IntPtr handle) => 0;
+        public int OpenEth(string ipAddress, out IntPtr handle) { ConnectionCalls.Add("open"); OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
+        public int Close(IntPtr handle) { ConnectionCalls.Add("close"); return 0; }
         public int GetMpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 124.5f, 1 => 2.25f, _ => -1.5f }; return 0; }
         public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = -1; return 0; }
-        public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return 0; }
+        public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return StatusResult; }
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = 0; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; return 0; }
