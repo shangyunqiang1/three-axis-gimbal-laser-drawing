@@ -5,6 +5,32 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class SplineTessellatorTests
 {
+    [Fact]
+    public void Many_disconnected_spans_preserve_geometry_without_quadratic_knot_scans()
+    {
+        const int spans = 2000;
+        var controls = Enumerable.Range(0, spans * 2).Select(i => Point(i, i % 2)).ToArray();
+        var knots = new CountingKnots(Enumerable.Range(0, spans + 1).SelectMany(i => new[] { (double)i, (double)i }).ToArray());
+        var contours = SplineTessellator.Tessellate(controls, knots, 1, null, .01, spans * 2);
+        Assert.Equal(spans, contours.Count);
+        for (var i = 0; i < spans; i++)
+            Assert.Equal(new[] { controls[2 * i], controls[2 * i + 1] }, contours[i]);
+        // Deterministic work bound; independent of machine speed and CI scheduling.
+        Assert.True(knots.Reads < knots.Count * 100, $"Excessive knot reads: {knots.Reads}");
+    }
+
+    private sealed class CountingKnots(double[] values) : IReadOnlyList<double>
+    {
+        public int Reads { get; private set; }
+        public int Count => values.Length;
+        public double this[int index] { get { Reads++; return values[index]; } }
+        public IEnumerator<double> GetEnumerator()
+        {
+            for (var i = 0; i < Count; i++) yield return this[i];
+        }
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     [Theory]
     [MemberData(nameof(PolynomialSplines))]
     public void Polynomial_splines_stay_within_requested_polyline_error(

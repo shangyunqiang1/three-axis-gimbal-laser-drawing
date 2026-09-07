@@ -81,10 +81,13 @@ public static class SplineTessellator
             CheckCancellation(cancellationToken, index);
             if (!double.IsFinite(controlPoints[index].U.Value) || !double.IsFinite(controlPoints[index].V.Value)) throw new InvalidOperationException("样条控制点必须为有限坐标。");
         }
+        var runLength = 0;
         for (var index = 0; index < knots.Count; index++)
         {
             CheckCancellation(cancellationToken, index);
             if (!double.IsFinite(knots[index]) || index > 0 && knots[index - 1] > knots[index]) throw new InvalidOperationException("样条节点必须是非递减的有限数值。");
+            runLength = index > 0 && knots[index] == knots[index - 1] ? runLength + 1 : 1;
+            if (runLength > degree + 1) throw new InvalidOperationException("样条节点重数不能超过次数加一。");
         }
         if (weights is not null)
         {
@@ -99,8 +102,6 @@ public static class SplineTessellator
         var domainStart = knots[degree];
         var domainEnd = knots[controlPoints.Count];
         if (domainEnd <= domainStart) throw new InvalidOperationException("样条有效参数域必须有正长度。");
-        foreach (var value in knots.Distinct())
-            if (Multiplicity(knots, value, cancellationToken) > degree + 1) throw new InvalidOperationException("样条节点重数不能超过次数加一。");
     }
 
     private static IReadOnlyList<double> DomainBreaks(IReadOnlyList<double> knots, double domainStart, double domainEnd, CancellationToken cancellationToken)
@@ -110,20 +111,29 @@ public static class SplineTessellator
         {
             CheckCancellation(cancellationToken, index);
             var value = knots[index];
-            if (value >= domainStart && value <= domainEnd && !result.Contains(value)) result.Add(value);
+            if (value >= domainStart && value <= domainEnd && (result.Count == 0 || result[^1] != value)) result.Add(value);
         }
         return result;
     }
 
     private static int Multiplicity(IReadOnlyList<double> knots, double value, CancellationToken cancellationToken)
     {
-        var count = 0;
-        for (var index = 0; index < knots.Count; index++)
+        return KnotBound(knots, value, upper: true, cancellationToken) - KnotBound(knots, value, upper: false, cancellationToken);
+    }
+
+    // The vector has been validated as sorted. Equal-knot bounds avoid rescanning it per span.
+    private static int KnotBound(IReadOnlyList<double> knots, double value, bool upper, CancellationToken cancellationToken)
+    {
+        var low = 0;
+        var high = knots.Count;
+        while (low < high)
         {
-            CheckCancellation(cancellationToken, index);
-            if (knots[index] == value) count++;
+            cancellationToken.ThrowIfCancellationRequested();
+            var middle = low + (high - low) / 2;
+            if (knots[middle] < value || upper && knots[middle] == value) low = middle + 1;
+            else high = middle;
         }
-        return count;
+        return low;
     }
 
     private static void InsertKnot(List<HomogeneousPoint> points, List<double> knots, int degree, double parameter, double domainStart, double domainEnd, CancellationToken cancellationToken)
@@ -166,11 +176,8 @@ public static class SplineTessellator
 
     private static int LastIndexOf(IReadOnlyList<double> values, double value, CancellationToken cancellationToken)
     {
-        for (var index = values.Count - 1; index >= 0; index--)
-        {
-            CheckCancellation(cancellationToken, index);
-            if (values[index] == value) return index;
-        }
+        var index = KnotBound(values, value, upper: true, cancellationToken) - 1;
+        if (index >= 0 && values[index] == value) return index;
         throw new InvalidOperationException("样条节点插入参数不在节点矢量中。");
     }
 
