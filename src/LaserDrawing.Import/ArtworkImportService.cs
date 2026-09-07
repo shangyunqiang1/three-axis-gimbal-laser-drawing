@@ -10,24 +10,37 @@ public sealed record ArtworkDocument(string SourceName, IReadOnlyList<IReadOnlyL
     public bool IsUsable => Points.Count >= 2 && Issues.All(issue => issue.Code is not "ART-UNSUPPORTED" and not "ART-PARSE");
 }
 
+/// <summary>
+/// Controls circular, elliptic, and bulge-arc approximation. SPLINE retains its existing
+/// fixed-density approximation and does not claim this chord-height guarantee. DXF coordinate
+/// values are interpreted as millimetres; the file's declared drawing units are not converted automatically.
+/// </summary>
+public sealed record ImportOptions(double CurveChordToleranceMm = 0.05, int MaxPointsPerCurve = 10_000)
+{
+    internal bool IsValid => double.IsFinite(CurveChordToleranceMm) && CurveChordToleranceMm > 0 && MaxPointsPerCurve >= 2;
+}
+
 /// <summary>Imports the open ASCII DXF entity subset required for the first production drawing workflow.</summary>
 public sealed class ArtworkImportService
 {
-    public async Task<ArtworkDocument> ImportAsync(string path, CancellationToken cancellationToken)
+    public async Task<ArtworkDocument> ImportAsync(string path, CancellationToken cancellationToken, ImportOptions? options = null)
     {
+        options ??= new ImportOptions();
+        if (!options.IsValid)
+            return new(Path.GetFileName(path), [], [new("ART-OPTIONS", "曲线弦高容差必须为正的有限毫米值，且每条曲线至少允许两个点。")]);
         if (string.IsNullOrWhiteSpace(path) || !File.Exists(path))
             return new(Path.GetFileName(path), [], [new("ART-NOT-FOUND", "未找到所选 CAD 文件。")]);
 
         var extension = Path.GetExtension(path).ToLowerInvariant();
         return extension switch
         {
-            ".dxf" => await ImportDxfAsync(path, cancellationToken),
+            ".dxf" => await ImportDxfAsync(path, cancellationToken, options),
             ".dwg" => new(Path.GetFileName(path), [], [new("ART-DWG-REQUIRES-ADAPTER", "DWG 为专有二进制格式；请安装经批准、x64 兼容的 DWG 解析适配器后再导入。")]),
             _ => new(Path.GetFileName(path), [], [new("ART-UNSUPPORTED", "仅支持 DXF 或已配置的 DWG 解析适配器。")])
         };
     }
 
-    private static async Task<ArtworkDocument> ImportDxfAsync(string path, CancellationToken cancellationToken)
+    private static async Task<ArtworkDocument> ImportDxfAsync(string path, CancellationToken cancellationToken, ImportOptions options)
     {
         try
         {
@@ -46,7 +59,7 @@ public sealed class ArtworkImportService
             var entities = ExtractEntities(pairs);
             var contours = new List<IReadOnlyList<PaperPoint>>();
             var issues = new List<ImportIssue>();
-            AppendEntities(entities, contours, issues);
+            AppendEntities(entities, contours, issues, options);
 
             if (contours.Sum(contour => contour.Count) < 2)
                 issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE、ARC、ELLIPSE 或 SPLINE 实体。"));
@@ -101,7 +114,7 @@ public sealed class ArtworkImportService
         return entities;
     }
 
-    private static void AppendEntity(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void AppendEntity(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, ImportOptions options)
     {
         switch (entity.Type)
         {
@@ -109,19 +122,19 @@ public sealed class ArtworkImportService
                 AppendLine(entity, points, issues);
                 break;
             case "LWPOLYLINE":
-                AppendPolyline(entity.Pairs, points, issues);
+                AppendPolyline(entity.Pairs, points, issues, options);
                 break;
             case "CIRCLE":
-                AppendArc(entity, points, issues, true);
+                AppendArc(entity, points, issues, true, options);
                 break;
             case "ARC":
-                AppendArc(entity, points, issues, false);
+                AppendArc(entity, points, issues, false, options);
                 break;
             case "SPLINE":
-                AppendSpline(entity, points, issues);
+                AppendSpline(entity, points, issues, options);
                 break;
             case "ELLIPSE":
-                AppendEllipse(entity, points, issues);
+                AppendEllipse(entity, points, issues, options);
                 break;
             default:
                 if (entity.Type is not "EOF")
@@ -130,58 +143,67 @@ public sealed class ArtworkImportService
         }
     }
 
-    private static void AppendEntities(IReadOnlyList<DxfEntity> entities, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
+    private static void AppendEntities(IReadOnlyList<DxfEntity> entities, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues, ImportOptions options)
     {
         DxfEntity? legacyPolyline = null;
-        var legacyVertices = new List<PaperPoint>();
-        var legacyHasUnsupportedBulge = false;
+        var legacyVertices = new List<PolylineVertex>();
+        var legacyIsPlanar = true;
+        var legacyHasInvalidVertex = false;
 
         foreach (var entity in entities)
         {
             if (entity.Type == "POLYLINE")
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyIsPlanar, legacyHasInvalidVertex, contours, issues, options);
                 legacyPolyline = entity;
                 legacyVertices = [];
-                legacyHasUnsupportedBulge = false;
+                legacyIsPlanar = IsTwoDimensionalLegacyPolyline(entity.Pairs);
+                legacyHasInvalidVertex = false;
                 continue;
             }
             if (entity.Type == "VERTEX" && legacyPolyline is not null)
             {
-                if (TryVertex(entity.Pairs, out var vertex)) legacyVertices.Add(vertex);
-                else issues.Add(new("ART-POLYLINE", "POLYLINE 顶点缺少有效的 X/Y 坐标。"));
-                legacyHasUnsupportedBulge |= HasUnsupportedBulge(entity.Pairs);
+                if (TryPolylineVertex(entity.Pairs, out var vertex)) legacyVertices.Add(vertex);
+                else
+                {
+                    legacyHasInvalidVertex = true;
+                    issues.Add(new("ART-POLYLINE", "POLYLINE 顶点缺少有效的 X/Y 坐标或 bulge 值，已拒绝整个实体。"));
+                }
+                legacyIsPlanar &= IsTwoDimensionalLegacyVertex(entity.Pairs);
                 continue;
             }
             if (entity.Type == "SEQEND" && legacyPolyline is not null)
             {
-                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
+                CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyIsPlanar, legacyHasInvalidVertex, contours, issues, options);
                 legacyPolyline = null;
                 legacyVertices = [];
-                legacyHasUnsupportedBulge = false;
+                legacyIsPlanar = true;
+                legacyHasInvalidVertex = false;
                 continue;
             }
 
-            CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
+            CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyIsPlanar, legacyHasInvalidVertex, contours, issues, options);
             legacyPolyline = null;
             legacyVertices = [];
-            legacyHasUnsupportedBulge = false;
+            legacyIsPlanar = true;
+            legacyHasInvalidVertex = false;
             if (entity.Type is not "VERTEX" and not "SEQEND")
             {
                 var contour = new List<PaperPoint>();
-                AppendEntity(entity, contour, issues);
+                AppendEntity(entity, contour, issues, options);
                 if (contour.Count >= 2) contours.Add(contour);
             }
         }
-        CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyHasUnsupportedBulge, contours, issues);
+        CompleteLegacyPolyline(legacyPolyline, legacyVertices, legacyIsPlanar, legacyHasInvalidVertex, contours, issues, options);
     }
 
-    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PaperPoint> vertices, bool hasUnsupportedBulge, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues)
+    private static void CompleteLegacyPolyline(DxfEntity? polyline, IReadOnlyList<PolylineVertex> vertices, bool isPlanar, bool hasInvalidVertex, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues, ImportOptions options)
     {
         if (polyline is null) return;
-        if (hasUnsupportedBulge)
+        if (hasInvalidVertex) return;
+        if (!isPlanar)
         {
-            issues.Add(new("ART-POLYLINE-BULGE", "POLYLINE 包含 bulge 弧段，当前导入器无法安全转换；请在 CAD 中离散为线段后再导入。"));
+            issues.Add(new("ART-POLYLINE-3D", "POLYLINE 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
             return;
         }
         if (vertices.Count < 2)
@@ -189,13 +211,17 @@ public sealed class ArtworkImportService
             issues.Add(new("ART-POLYLINE", "POLYLINE 至少需要两个有效顶点。"));
             return;
         }
-        var contour = vertices.ToList();
-        if (IsClosed(polyline.Pairs)) contour.Add(vertices[0]);
-        contours.Add(contour);
+        if (TryExpandPolyline(vertices, IsClosed(polyline.Pairs), options, out var contour, out var error)) contours.Add(contour);
+        else issues.Add(error!);
     }
 
     private static void AppendLine(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
     {
+        if (!IsInXyPlane(entity.Pairs, 30, 31))
+        {
+            issues.Add(new("ART-LINE-3D", "LINE 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
+            return;
+        }
         if (!TryValue(entity.Pairs, 10, out var x1) || !TryValue(entity.Pairs, 20, out var y1) || !TryValue(entity.Pairs, 11, out var x2) || !TryValue(entity.Pairs, 21, out var y2))
         {
             issues.Add(new("ART-LINE", "LINE 实体缺少端点坐标。"));
@@ -205,24 +231,31 @@ public sealed class ArtworkImportService
         points.Add(Point(x2, y2));
     }
 
-    private static void AppendPolyline(IReadOnlyList<DxfPair> pairs, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void AppendPolyline(IReadOnlyList<DxfPair> pairs, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, ImportOptions options)
     {
-        if (HasUnsupportedBulge(pairs))
+        if (!IsTwoDimensionalLightweightPolyline(pairs))
         {
-            issues.Add(new("ART-POLYLINE-BULGE", "LWPOLYLINE 包含 bulge 弧段，当前导入器无法安全转换；请在 CAD 中离散为线段后再导入。"));
+            issues.Add(new("ART-POLYLINE-3D", "LWPOLYLINE 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
             return;
         }
-        if (!TryValues(pairs, 10, out var xs) || !TryValues(pairs, 20, out var ys) || xs.Length < 2 || xs.Length != ys.Length)
+        if (!TryLightweightVertices(pairs, out var vertices) || vertices.Count < 2)
         {
             issues.Add(new("ART-POLYLINE", "LWPOLYLINE 顶点坐标不完整。"));
             return;
         }
-        for (var index = 0; index < xs.Length; index++) points.Add(Point(xs[index], ys[index]));
-        if (IsClosed(pairs)) points.Add(Point(xs[0], ys[0]));
+        if (TryExpandPolyline(vertices, IsClosed(pairs), options, out var contour, out var error))
+            foreach (var point in contour) points.Add(point);
+        else
+            issues.Add(error!);
     }
 
-    private static void AppendArc(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, bool fullCircle)
+    private static void AppendArc(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, bool fullCircle, ImportOptions options)
     {
+        if (!IsInXyPlane(entity.Pairs, 30))
+        {
+            issues.Add(new(fullCircle ? "ART-CIRCLE-3D" : "ART-ARC-3D", $"{(fullCircle ? "CIRCLE" : "ARC")} 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
+            return;
+        }
         if (!TryValue(entity.Pairs, 10, out var cx) || !TryValue(entity.Pairs, 20, out var cy) || !TryValue(entity.Pairs, 40, out var radius) || radius <= 0)
         {
             issues.Add(new(fullCircle ? "ART-CIRCLE" : "ART-ARC", "圆弧实体缺少有效的圆心或半径。"));
@@ -237,16 +270,17 @@ public sealed class ArtworkImportService
             return;
         }
         if (end <= start) end += 360;
-        var count = Math.Clamp((int)Math.Ceiling((end - start) / 5), 8, 144);
-        for (var index = 0; index <= count; index++)
-        {
-            var radians = (start + (end - start) * index / count) * Math.PI / 180;
-            points.Add(Point(cx + radius * Math.Cos(radians), cy + radius * Math.Sin(radians)));
-        }
+        if (!TryAppendCircularArc(points, cx, cy, radius, start * Math.PI / 180, (end - start) * Math.PI / 180, options, out var error))
+            issues.Add(error!);
     }
 
-    private static void AppendEllipse(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void AppendEllipse(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, ImportOptions options)
     {
+        if (!IsInXyPlane(entity.Pairs, 30, 31))
+        {
+            issues.Add(new("ART-ELLIPSE-3D", "ELLIPSE 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
+            return;
+        }
         if (!TryValue(entity.Pairs, 10, out var centerX) || !TryValue(entity.Pairs, 20, out var centerY) ||
             !TryValue(entity.Pairs, 11, out var majorX) || !TryValue(entity.Pairs, 21, out var majorY) ||
             !TryValue(entity.Pairs, 40, out var ratio) || ratio is <= 0 or > 1)
@@ -262,17 +296,30 @@ public sealed class ArtworkImportService
             return;
         }
         if (end <= start) end += Math.PI * 2;
-        var count = Math.Clamp((int)Math.Ceiling((end - start) / (Math.PI / 36)), 12, 720);
+        var majorRadius = Math.Sqrt(majorX * majorX + majorY * majorY);
+        if (!TryGetCurveSegmentCount(majorRadius, end - start, options, out var count, out var error))
+        {
+            issues.Add(error!);
+            return;
+        }
+
+        var sampled = new List<PaperPoint>(count + 1);
         for (var index = 0; index <= count; index++)
         {
             var parameter = start + (end - start) * index / count;
-            points.Add(Point(
-                centerX + majorX * Math.Cos(parameter) - majorY * ratio * Math.Sin(parameter),
-                centerY + majorY * Math.Cos(parameter) + majorX * ratio * Math.Sin(parameter)));
+            if (!TryCreatePoint(
+                    centerX + majorX * Math.Cos(parameter) - majorY * ratio * Math.Sin(parameter),
+                    centerY + majorY * Math.Cos(parameter) + majorX * ratio * Math.Sin(parameter), out var point))
+            {
+                issues.Add(new("ART-ELLIPSE", "ELLIPSE 离散点超出有限坐标范围。"));
+                return;
+            }
+            sampled.Add(point);
         }
+        foreach (var point in sampled) points.Add(point);
     }
 
-    private static void AppendSpline(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues)
+    private static void AppendSpline(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, ImportOptions options)
     {
         if (!TryValues(entity.Pairs, 10, out var xs) || !TryValues(entity.Pairs, 20, out var ys) || !TryValues(entity.Pairs, 40, out var knots))
         {
@@ -302,10 +349,198 @@ public sealed class ArtworkImportService
             return;
         }
         var spans = Math.Max(1, knots.Skip(degree).Take(knots.Length - 2 * degree - 1).Zip(knots.Skip(degree + 1), (left, right) => right > left ? 1 : 0).Sum());
-        var samples = Math.Clamp(spans * 12, 12, 720);
+        // No reliable geometric error bound is available for the current B-spline evaluator, so retain
+        // its established fixed-density policy while making its point cap explicit rather than truncating.
+        var samples = Math.Max(spans * 12, 12);
+        if (samples + 1 > options.MaxPointsPerCurve)
+        {
+            issues.Add(CurveLimitIssue(options));
+            return;
+        }
         var controls = xs.Zip(ys, (x, y) => Point(x, y)).ToArray();
         for (var index = 0; index <= samples; index++)
             points.Add(EvaluateBSpline(controls, knots, degree, first + (last - first) * index / samples));
+    }
+
+    private static bool TryExpandPolyline(IReadOnlyList<PolylineVertex> vertices, bool closed, ImportOptions options, out List<PaperPoint> contour, out ImportIssue? error)
+    {
+        contour = [];
+        error = null;
+        var segmentCount = closed ? vertices.Count : vertices.Count - 1;
+        long expandedSegments = 0;
+        for (var index = 0; index < segmentCount; index++)
+        {
+            var start = vertices[index];
+            var end = vertices[(index + 1) % vertices.Count];
+            if (!TryGetBulgeSegmentCount(start, end, options, out var count, out error)) return false;
+            expandedSegments += count;
+            if (expandedSegments + 1 > options.MaxPointsPerCurve)
+            {
+                error = CurveLimitIssue(options);
+                return false;
+            }
+        }
+
+        contour.Add(vertices[0].Point);
+        for (var index = 0; index < segmentCount; index++)
+        {
+            var start = vertices[index];
+            var end = vertices[(index + 1) % vertices.Count];
+            if (!AppendBulgeSegment(contour, start, end, options, out error))
+            {
+                contour = [];
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static bool TryGetBulgeSegmentCount(PolylineVertex start, PolylineVertex end, ImportOptions options, out int count, out ImportIssue? error)
+    {
+        count = 0;
+        error = null;
+        if (start.Bulge == 0)
+        {
+            count = 1;
+            return true;
+        }
+
+        var dx = end.Point.U.Value - start.Point.U.Value;
+        var dy = end.Point.V.Value - start.Point.V.Value;
+        var chord = Math.Sqrt(dx * dx + dy * dy);
+        if (!double.IsFinite(chord) || chord <= double.Epsilon)
+        {
+            error = new("ART-POLYLINE-BULGE", "bulge 弧段的两个端点不能重合。");
+            return false;
+        }
+        var radius = chord * (1 + start.Bulge * start.Bulge) / (4 * Math.Abs(start.Bulge));
+        if (!double.IsFinite(radius) || radius <= 0 || !TryGetCurveSegmentCount(radius, Math.Abs(4 * Math.Atan(start.Bulge)), options, out count, out error))
+        {
+            error ??= new("ART-POLYLINE-BULGE", "bulge 弧段半径无效。");
+            return false;
+        }
+        return true;
+    }
+
+    private static bool AppendBulgeSegment(ICollection<PaperPoint> points, PolylineVertex start, PolylineVertex end, ImportOptions options, out ImportIssue? error)
+    {
+        error = null;
+        if (start.Bulge == 0)
+        {
+            points.Add(end.Point);
+            return true;
+        }
+
+        if (!TryGetBulgeSegmentCount(start, end, options, out var count, out error)) return false;
+        var startX = start.Point.U.Value;
+        var startY = start.Point.V.Value;
+        var endX = end.Point.U.Value;
+        var endY = end.Point.V.Value;
+        var dx = endX - startX;
+        var dy = endY - startY;
+        var chord = Math.Sqrt(dx * dx + dy * dy);
+        var radius = chord * (1 + start.Bulge * start.Bulge) / (4 * Math.Abs(start.Bulge));
+        var offset = chord * (1 - start.Bulge * start.Bulge) / (4 * start.Bulge);
+        var centerX = (startX + endX) / 2 - dy * offset / chord;
+        var centerY = (startY + endY) / 2 + dx * offset / chord;
+        var initialAngle = Math.Atan2(startY - centerY, startX - centerX);
+        var sweep = 4 * Math.Atan(start.Bulge);
+
+        var sampled = new List<PaperPoint>(count);
+        for (var index = 1; index <= count; index++)
+        {
+            var angle = initialAngle + sweep * index / count;
+            if (!TryCreatePoint(centerX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle), out var point))
+            {
+                error = new("ART-POLYLINE-BULGE", "bulge 弧段离散点超出有限坐标范围。");
+                return false;
+            }
+            sampled.Add(index == count ? end.Point : point);
+        }
+        foreach (var point in sampled) points.Add(point);
+        return true;
+    }
+
+    private static bool TryAppendCircularArc(ICollection<PaperPoint> points, double centerX, double centerY, double radius, double start, double sweep, ImportOptions options, out ImportIssue? error)
+    {
+        error = null;
+        if (!TryGetCurveSegmentCount(radius, sweep, options, out var count, out error)) return false;
+        var sampled = new List<PaperPoint>(count + 1);
+        for (var index = 0; index <= count; index++)
+        {
+            var angle = start + sweep * index / count;
+            if (!TryCreatePoint(centerX + radius * Math.Cos(angle), centerY + radius * Math.Sin(angle), out var point))
+            {
+                error = new("ART-ARC", "圆弧离散点超出有限坐标范围。");
+                return false;
+            }
+            sampled.Add(point);
+        }
+        foreach (var point in sampled) points.Add(point);
+        return true;
+    }
+
+    // For a circular span θ, sagitta is r(1-cos(θ/2)).  An ellipse is an affine image of
+    // a unit circle, so scaling this bound by the major-axis length is a conservative bound.
+    private static bool TryGetCurveSegmentCount(double radiusBound, double sweep, ImportOptions options, out int count, out ImportIssue? error)
+    {
+        count = 0;
+        error = null;
+        if (!double.IsFinite(radiusBound) || radiusBound <= 0 || !double.IsFinite(sweep) || sweep <= 0)
+        {
+            error = new("ART-CURVE", "曲线半径或参数范围无效。");
+            return false;
+        }
+
+        var maximumAngle = Math.Min(Math.PI, 4 * Math.Asin(Math.Sqrt(Math.Min(options.CurveChordToleranceMm / (2 * radiusBound), 0.5))));
+        if (!double.IsFinite(maximumAngle) || maximumAngle <= 0)
+        {
+            error = new("ART-CURVE", "曲线弦高容差无法产生有限的离散步长。");
+            return false;
+        }
+        var required = Math.Ceiling(sweep / maximumAngle);
+        if (!double.IsFinite(required) || required > options.MaxPointsPerCurve - 1 || required > int.MaxValue)
+        {
+            error = CurveLimitIssue(options);
+            return false;
+        }
+        count = Math.Max(1, (int)required);
+        return true;
+    }
+
+    private static ImportIssue CurveLimitIssue(ImportOptions options) =>
+        new("ART-CURVE-LIMIT", $"曲线在 {options.CurveChordToleranceMm.ToString(CultureInfo.InvariantCulture)} mm 弦高容差下需要超过 {options.MaxPointsPerCurve} 个点，已拒绝导入该实体。");
+
+    private static bool TryLightweightVertices(IReadOnlyList<DxfPair> pairs, out List<PolylineVertex> vertices)
+    {
+        vertices = [];
+        PolylineVertexBuilder? current = null;
+        foreach (var pair in pairs)
+        {
+            if (pair.Code == 10)
+            {
+                if (current is not null)
+                {
+                    if (!current.TryBuild(out var completed)) return false;
+                    vertices.Add(completed);
+                }
+                if (!TryParseFinite(pair.Value, out var x)) return false;
+                current = new PolylineVertexBuilder(x);
+            }
+            else if (current is not null && pair.Code == 20)
+            {
+                if (!TryParseFinite(pair.Value, out var y)) return false;
+                current.Y = y;
+            }
+            else if (current is not null && pair.Code == 42)
+            {
+                if (!TryParseFinite(pair.Value, out var bulge)) return false;
+                current.Bulge = bulge;
+            }
+        }
+        if (current is not null && current.TryBuild(out var last)) vertices.Add(last);
+        else if (current is not null) return false;
+        return true;
     }
 
     private static PaperPoint EvaluateBSpline(IReadOnlyList<PaperPoint> controls, IReadOnlyList<double> knots, int degree, double parameter)
@@ -358,25 +593,66 @@ public sealed class ArtworkImportService
         return true;
     }
 
-    private static bool HasUnsupportedBulge(IEnumerable<DxfPair> pairs)
+    private static bool TryPolylineVertex(IReadOnlyList<DxfPair> pairs, out PolylineVertex vertex)
     {
-        foreach (var pair in pairs.Where(pair => pair.Code == 42))
+        if (!TryValue(pairs, 10, out var x) || !TryValue(pairs, 20, out var y) ||
+            !TryFirstValue(pairs, 42, out var bulge, out var hasBulge))
         {
-            if (!TryParseFinite(pair.Value, out var bulge))
-            {
-                return true;
-            }
-            if (bulge != 0) return true;
+            vertex = default!;
+            return false;
         }
-        return false;
+        vertex = new(Point(x, y), hasBulge ? bulge : 0);
+        return true;
     }
 
     private static bool IsNonDecreasing(IReadOnlyList<double> values) =>
         values.Zip(values.Skip(1), (left, right) => right >= left).All(valid => valid);
 
-    private static bool TryVertex(IReadOnlyList<DxfPair> pairs, out PaperPoint point)
+    private static bool IsTwoDimensionalLightweightPolyline(IReadOnlyList<DxfPair> pairs) =>
+        IsInXyPlane(pairs, 38, 30);
+
+    private static bool IsTwoDimensionalLegacyPolyline(IReadOnlyList<DxfPair> pairs)
     {
-        if (TryValue(pairs, 10, out var x) && TryValue(pairs, 20, out var y))
+        var flags = pairs.FirstOrDefault(pair => pair.Code == 70);
+        return (flags is null || int.TryParse(flags.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && (value & (8 | 16 | 64)) == 0) &&
+            IsInXyPlane(pairs, 30);
+    }
+
+    private static bool IsTwoDimensionalLegacyVertex(IReadOnlyList<DxfPair> pairs)
+    {
+        var flags = pairs.FirstOrDefault(pair => pair.Code == 70);
+        return (flags is null || int.TryParse(flags.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) && (value & (32 | 64 | 128)) == 0) &&
+            IsInXyPlane(pairs, 30);
+    }
+
+    private static bool IsInXyPlane(IEnumerable<DxfPair> pairs, params int[] zCodes) =>
+        zCodes.All(code => IsZeroOrAbsent(pairs, code)) && HasDefaultExtrusion(pairs);
+
+    private static bool IsZeroOrAbsent(IEnumerable<DxfPair> pairs, int code) =>
+        TryFirstValue(pairs, code, out var value, out var present) && (!present || value == 0);
+
+    private static bool HasDefaultExtrusion(IEnumerable<DxfPair> pairs)
+    {
+        if (!TryFirstValue(pairs, 210, out var x, out var hasX) || !TryFirstValue(pairs, 220, out var y, out var hasY) || !TryFirstValue(pairs, 230, out var z, out var hasZ))
+            return false;
+        return !hasX && !hasY && !hasZ || hasX && hasY && hasZ && x == 0 && y == 0 && z == 1;
+    }
+
+    private static bool TryFirstValue(IEnumerable<DxfPair> pairs, int code, out double value, out bool present)
+    {
+        var pair = pairs.FirstOrDefault(item => item.Code == code);
+        present = pair is not null;
+        if (!present)
+        {
+            value = 0;
+            return true;
+        }
+        return TryParseFinite(pair!.Value, out value);
+    }
+
+    private static bool TryCreatePoint(double x, double y, out PaperPoint point)
+    {
+        if (double.IsFinite(x) && double.IsFinite(y))
         {
             point = Point(x, y);
             return true;
@@ -394,6 +670,25 @@ public sealed class ArtworkImportService
     private static bool TryParseFinite(string value, out double result) =>
         double.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out result) && double.IsFinite(result);
     private static PaperPoint Point(double x, double y) => new(new Millimeters(x), new Millimeters(y));
+
+    private sealed record PolylineVertex(PaperPoint Point, double Bulge);
+    private sealed class PolylineVertexBuilder(double x)
+    {
+        public double X { get; } = x;
+        public double? Y { get; set; }
+        public double Bulge { get; set; }
+
+        public bool TryBuild(out PolylineVertex vertex)
+        {
+            if (Y is { } y)
+            {
+                vertex = new(Point(X, y), Bulge);
+                return true;
+            }
+            vertex = default!;
+            return false;
+        }
+    }
 
     private sealed record DxfPair(int Code, string Value);
     private sealed class DxfEntity(string type)

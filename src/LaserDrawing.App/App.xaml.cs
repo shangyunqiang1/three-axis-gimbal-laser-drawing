@@ -2,6 +2,7 @@ using System;
 using System.IO;
 using System.Windows;
 using LaserDrawing.Application;
+using LaserDrawing.Device;
 using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Diagnostics;
 using LaserDrawing.Domain;
@@ -12,12 +13,16 @@ namespace LaserDrawing.App;
 public partial class App : System.Windows.Application
 {
     private DeviceMonitor? _deviceMonitor;
+    private JobExecutionRunner? _jobRunner;
+    private JobCoordinator? _coordinator;
+    private IMotionController? _controller;
 
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
         var machineOptions = ZMotionOptions.LoadDefault();
-        var coordinator = new JobCoordinator(new ZMotionController(machineOptions), new PreflightService());
+        _controller = new ZMotionController(machineOptions);
+        var coordinator = _coordinator = new JobCoordinator(_controller, new PreflightService());
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
         var viewModel = new MainWindowViewModel(
             coordinator,
@@ -30,11 +35,28 @@ public partial class App : System.Windows.Application
         _ = viewModel.InitializeAsync();
         _deviceMonitor = new DeviceMonitor(coordinator);
         _deviceMonitor.Start();
+        _jobRunner = new JobExecutionRunner(coordinator);
+        _jobRunner.Start();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
-        _deviceMonitor?.DisposeAsync().AsTask().GetAwaiter().GetResult();
+        // Shutdown runs without the dispatcher synchronization context: no new block may be
+        // submitted after the runner stops, and connected devices receive a software stop.
+        Task.Run(async () =>
+        {
+            if (_jobRunner is not null) await _jobRunner.DisposeAsync();
+            if (_deviceMonitor is not null) await _deviceMonitor.DisposeAsync();
+            try
+            {
+                if (_coordinator is not null) await _coordinator.StopAsync(CancellationToken.None);
+            }
+            catch (Exception error) { System.Diagnostics.Trace.TraceError("Shutdown stop was not confirmed: {0}", error.Message); }
+            finally
+            {
+                if (_controller is not null) await _controller.DisposeAsync();
+            }
+        }).GetAwaiter().GetResult();
         base.OnExit(e);
     }
 }

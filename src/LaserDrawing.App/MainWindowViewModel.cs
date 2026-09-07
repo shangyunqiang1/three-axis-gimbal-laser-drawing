@@ -65,6 +65,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             OnUiThread(() =>
             {
                 OnPropertyChanged(nameof(StateText));
+                OnPropertyChanged(nameof(ExecutionProgressText));
+                if (_coordinator.State is JobState.Unknown or JobState.FaultLocked) InvalidatePrecheck();
                 NotifyDeviceProperties();
             });
         };
@@ -162,7 +164,9 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public bool IsOperator => CurrentRole == "演示操作员";
     public bool IsEngineer => CurrentRole == "设备工程师";
     public bool IsAdministrator => CurrentRole == "维护管理员";
-    public bool IsConnected => _coordinator.LatestSnapshot?.Connection == ConnectionState.Connected;
+    public bool IsConnected => _coordinator.State is not (JobState.Unknown or JobState.Offline or JobState.ConnectedUnverified) &&
+        _coordinator.LatestSnapshot?.Connection == ConnectionState.Connected;
+    public Brush ConnectionBrush => IsConnected ? Brushes.SeaGreen : Brushes.SlateGray;
     public string ConnectionText => IsConnected ? "真实设备已连接" : "未连接真实设备";
     public string ControllerText => _coordinator.Identity?.ControllerModel ?? "等待 machine.json 配置";
     public string CoordinateText => _coordinator.LatestSnapshot is { } snapshot
@@ -205,6 +209,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         _ => _coordinator.State.ToString()
     };
     public bool CanPause => _coordinator.State == JobState.Running;
+    public string ExecutionProgressText => _coordinator.TotalBlockCount == 0 ? "尚无执行记录" :
+        $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成";
 
     public string PatternSource
     {
@@ -787,7 +793,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     private static IReadOnlyList<PaperPoint> Star() => Enumerable.Range(0, 11).Select(index =>
     {
-        var angle = -Math.PI / 2 + index * Math.PI / 5;
+        var angle = Math.PI / 2 + index * Math.PI / 5;
         var radius = index % 2 == 0 ? 120 : 48;
         return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
     }).ToArray();
@@ -884,6 +890,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private void NotifyDeviceProperties()
     {
         OnPropertyChanged(nameof(IsConnected));
+        OnPropertyChanged(nameof(ConnectionBrush));
         OnPropertyChanged(nameof(ConnectionText));
         OnPropertyChanged(nameof(ControllerText));
         OnPropertyChanged(nameof(CoordinateText));

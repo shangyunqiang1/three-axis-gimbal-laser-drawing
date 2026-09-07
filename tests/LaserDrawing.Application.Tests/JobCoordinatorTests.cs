@@ -24,18 +24,222 @@ public class JobCoordinatorTests
     }
 
     [Fact]
-    public async Task Start_rejects_a_multi_block_plan_before_preloading_any_motion()
+    public async Task Multi_block_plan_runs_each_block_in_order_and_completes_only_after_the_last_readback()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
-        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0), Block(1)), true, CancellationToken.None);
+        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1), Block(2)), true, CancellationToken.None);
 
-        Assert.False(result.Passed);
-        Assert.Contains(result.Failures, failure => failure.Contains("多个缓冲块"));
+        Assert.True(result.Passed);
+        Assert.Equal([0], controller.StartedBlocks);
+
+        controller.CompleteCurrentBlock();
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Equal(JobState.Running, coordinator.State);
+        Assert.Equal([0], controller.StartedBlocks);
+
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal([0, 1], controller.StartedBlocks);
+
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal([0, 1], controller.StartedBlocks);
+
+        controller.CompleteCurrentBlock();
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal([0, 1, 2], controller.StartedBlocks);
+
+        controller.CompleteCurrentBlock();
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.Completed, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Advance_refuses_a_ttl_on_readback_and_never_starts_the_next_block()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+
+        controller.CompleteCurrentBlock(laser: OutputState.On);
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+
         Assert.Equal(JobState.FaultLocked, coordinator.State);
-        Assert.True((await controller.ReadSnapshotAsync(CancellationToken.None)).Buffer.IsEmpty);
+        Assert.Equal([0], controller.StartedBlocks);
+        Assert.True(controller.LaserOffRequested);
+        Assert.True(controller.QueueCleared);
+    }
+
+    [Fact]
+    public async Task Running_laser_on_is_expected_until_the_controller_reports_an_idle_block_boundary()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+
+        controller.SetLaser(OutputState.On);
+        await coordinator.RefreshAsync(CancellationToken.None);
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.Running, coordinator.State);
+        Assert.False(controller.QueueCleared);
+        Assert.Equal([0], controller.StartedBlocks);
+
+        controller.CompleteCurrentBlock();
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal([0, 1], controller.StartedBlocks);
+    }
+
+    [Fact]
+    public async Task Refresh_defers_alarm_abort_without_commands_until_the_executor_runs()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+
+        controller.Alarm = true;
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.FaultLocked, coordinator.State);
+        Assert.False(controller.LaserOffRequested);
+        Assert.False(controller.QueueCleared);
+        Assert.Equal([0], controller.StartedBlocks);
+
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.FaultLocked, coordinator.State);
+        Assert.True(controller.LaserOffRequested);
+        Assert.True(controller.QueueCleared);
+        Assert.Equal([0], controller.StartedBlocks);
+    }
+
+    [Fact]
+    public async Task Advance_fault_locks_on_a_partial_next_block_acknowledgement()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+
+        controller.CompleteCurrentBlock();
+        controller.AcceptedItemsOverride = 1;
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.FaultLocked, coordinator.State);
+        Assert.Equal([0], controller.StartedBlocks);
+        Assert.True(controller.QueueCleared);
+    }
+
+    [Fact]
+    public async Task Advance_read_failure_cancels_the_plan_and_cannot_resume_it()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+
+        controller.ThrowOnRead = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.AdvanceExecutionAsync(CancellationToken.None));
+        controller.ThrowOnRead = false;
+        controller.CompleteCurrentBlock();
+
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal(JobState.Unknown, coordinator.State);
+        Assert.Equal([0], controller.StartedBlocks);
+    }
+
+    [Fact]
+    public async Task Read_only_monitor_failure_schedules_abort_without_resuming_the_plan()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        controller.SetLaser(OutputState.On);
+        controller.ThrowOnRead = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.RefreshAsync(CancellationToken.None));
+        Assert.False(controller.QueueCleared);
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.True(controller.QueueCleared);
+        Assert.True(controller.LaserOffRequested);
+        Assert.Equal(JobState.Unknown, coordinator.State);
+        Assert.Equal([0], controller.StartedBlocks);
+        controller.ThrowOnRead = false;
+        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None)).Passed);
+    }
+
+    [Fact]
+    public async Task Refresh_read_failure_clears_stale_snapshot_and_requires_explicit_reconnect()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        controller.ThrowOnRead = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.RefreshAsync(CancellationToken.None));
+        Assert.Null(coordinator.LatestSnapshot);
+        Assert.Equal(JobState.Unknown, coordinator.State);
+
+        controller.ThrowOnRead = false;
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Equal(JobState.Unknown, coordinator.State);
+        var rejectedStart = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None);
+        Assert.False(rejectedStart.Passed);
+        Assert.Contains(rejectedStart.Failures, failure => failure.Contains("重新连接"));
+        var rejectedCheck = await coordinator.CheckAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None);
+        Assert.False(rejectedCheck.Passed);
+        Assert.Contains(rejectedCheck.Failures, failure => failure.Contains("重新连接"));
+
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.Equal(JobState.Ready, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Stop_or_pause_discards_remaining_blocks_so_advance_cannot_resume_them()
+    {
+        await using var stopController = new SequencedController();
+        var stopped = new JobCoordinator(stopController, new PreflightService());
+        await stopped.ConnectAsync(CancellationToken.None);
+        Assert.True((await stopped.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        await stopped.StopAsync(CancellationToken.None);
+        await stopped.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal(JobState.Ready, stopped.State);
+        Assert.Equal([0], stopController.StartedBlocks);
+
+        await using var pauseController = new SequencedController();
+        var paused = new JobCoordinator(pauseController, new PreflightService());
+        await paused.ConnectAsync(CancellationToken.None);
+        Assert.True((await paused.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        await paused.PauseAsync(CancellationToken.None);
+        await paused.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal(JobState.Paused, paused.State);
+        Assert.Equal([0], pauseController.StartedBlocks);
+    }
+
+    [Fact]
+    public async Task Start_copies_block_list_and_rejects_nonsequential_indices()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var sourceBlocks = new List<BufferBlock> { Block(0), Block(1) };
+        var mutablePlan = new PlanSnapshot("test", "hash", sourceBlocks, TimeSpan.Zero);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), mutablePlan, true, CancellationToken.None)).Passed);
+        sourceBlocks.Clear();
+
+        controller.CompleteCurrentBlock();
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+        Assert.Equal([0, 1], controller.StartedBlocks);
+
+        await coordinator.StopAsync(CancellationToken.None);
+        var invalid = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(2)), true, CancellationToken.None);
+        Assert.False(invalid.Passed);
+        Assert.Contains(invalid.Failures, failure => failure.Contains("索引"));
     }
 
     [Fact]
@@ -66,6 +270,21 @@ public class JobCoordinatorTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ConnectAsync(CancellationToken.None));
 
         Assert.Equal(JobState.Running, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Failed_reconnect_clears_the_last_safe_snapshot_and_marks_the_connection_unknown()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.NotNull(coordinator.LatestSnapshot);
+
+        controller.ThrowOnConnect = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ConnectAsync(CancellationToken.None));
+
+        Assert.Null(coordinator.LatestSnapshot);
+        Assert.Equal(JobState.Unknown, coordinator.State);
     }
 
     [Fact]
@@ -244,6 +463,59 @@ public class JobCoordinatorTests
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class SequencedController : IMotionController
+    {
+        private BufferBlock? _block;
+        private bool _moving;
+        private OutputState _laser = OutputState.Off;
+
+        public bool ThrowOnRead { get; set; }
+        public bool ThrowOnConnect { get; set; }
+        public int? AcceptedItemsOverride { get; set; }
+        public bool Alarm { get; set; }
+        public bool LaserOffRequested { get; private set; }
+        public bool QueueCleared { get; private set; }
+        public List<int> StartedBlocks { get; } = [];
+
+        public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken)
+        {
+            if (ThrowOnConnect) throw new InvalidOperationException("connect failed");
+            return Task.FromResult(new DeviceIdentity("test", "test", 512));
+        }
+
+        public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
+        {
+            if (ThrowOnRead) throw new InvalidOperationException("read failed");
+            var axis = new AxisSnapshot(new AxisPoint(new(0), new(0), new(0)), Homed: true, Alarm: Alarm, Moving: _moving);
+            return Task.FromResult(new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis, _laser, new BufferSnapshot(512, _block?.Commands.Count ?? 0, _block is null)));
+        }
+
+        public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken)
+        {
+            if (_block is not null || _moving) throw new InvalidOperationException("controller is busy");
+            _block = block;
+            return Task.FromResult(new AcceptedBlock(block.Index, AcceptedItemsOverride ?? block.Commands.Count));
+        }
+
+        public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken)
+        {
+            if (_block?.Index != blockIndex) throw new InvalidOperationException("wrong block");
+            _moving = true;
+            StartedBlocks.Add(blockIndex);
+            return Task.CompletedTask;
+        }
+
+        public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) { LaserOffRequested = true; _laser = OutputState.Off; return Task.CompletedTask; }
+        public Task CancelAndClearAsync(CancellationToken cancellationToken) { QueueCleared = true; _block = null; _moving = false; _laser = OutputState.Off; return Task.CompletedTask; }
+        public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public void SetLaser(OutputState laser) => _laser = laser;
+        public void CompleteCurrentBlock(OutputState laser = OutputState.Off) { _block = null; _moving = false; _laser = laser; }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 }

@@ -58,6 +58,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(3, viewModel.Recipes.Count);
         Assert.False(viewModel.OperatorConfirmed);
         Assert.Equal(11, viewModel.Patterns[0].Points.Count);
+        Assert.Equal(viewModel.Patterns[0].Points.Max(point => point.V.Value), viewModel.Patterns[0].Points[0].V.Value);
         Assert.Contains("理论绘制时长", viewModel.TheoreticalDrawingDuration);
 
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[3]);

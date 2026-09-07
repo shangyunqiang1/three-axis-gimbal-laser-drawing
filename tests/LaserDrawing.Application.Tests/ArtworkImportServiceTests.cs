@@ -288,7 +288,7 @@ public sealed class ArtworkImportServiceTests
     }
 
     [Fact]
-    public async Task Bulged_lwpolyline_is_reported_instead_of_being_converted_to_straight_segments()
+    public async Task Lwpolyline_bulges_are_expanded_in_both_directions()
     {
         var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
         await File.WriteAllTextAsync(path, """
@@ -307,7 +307,233 @@ public sealed class ArtworkImportServiceTests
             10
             10
             20
+            0
+            0
+            LWPOLYLINE
             10
+            0
+            20
+            0
+            42
+            -1
+            10
+            10
+            20
+            0
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(2, result.Contours.Count);
+            Assert.True(result.Contours[0].Count > 2);
+            Assert.True(result.Contours[0].Min(point => point.V.Value) < -4.9);
+            Assert.True(result.Contours[1].Max(point => point.V.Value) > 4.9);
+            Assert.Equal(10, result.Contours[0][^1].U.Value, 10);
+            Assert.DoesNotContain(result.Issues, issue => issue.Code == "ART-POLYLINE-BULGE");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Legacy_closed_polyline_expands_its_last_bulge_segment()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            POLYLINE
+            70
+            1
+            0
+            VERTEX
+            10
+            0
+            20
+            0
+            0
+            VERTEX
+            10
+            10
+            20
+            0
+            42
+            1
+            0
+            SEQEND
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            var contour = Assert.Single(result.Contours);
+            Assert.True(contour.Count > 3);
+            Assert.Equal(contour[0], contour[^1]);
+            Assert.True(contour.Max(point => point.V.Value) > 4.9);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Large_and_zero_bulges_keep_their_intended_geometry()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LWPOLYLINE
+            10
+            0
+            20
+            0
+            42
+            2.414213562373095
+            10
+            10
+            20
+            0
+            0
+            LWPOLYLINE
+            10
+            1
+            20
+            2
+            42
+            0
+            10
+            3
+            20
+            4
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.True(result.Contours[0].Count > 4);
+            Assert.Equal(10, result.Contours[0][^1].U.Value, 10);
+            Assert.Equal(2, result.Contours[1].Count);
+            Assert.Equal(1, result.Contours[1][0].U.Value);
+            Assert.Equal(4, result.Contours[1][^1].V.Value);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Curve_chord_error_and_point_limit_are_enforced_without_discarding_other_entities()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            ARC
+            10
+            0
+            20
+            0
+            40
+            10
+            50
+            0
+            51
+            90
+            0
+            CIRCLE
+            10
+            100
+            20
+            100
+            40
+            10
+            0
+            LINE
+            10
+            1
+            20
+            2
+            11
+            3
+            21
+            4
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var tolerance = 0.1;
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None, new ImportOptions(tolerance, 16));
+
+            Assert.Equal(2, result.Contours.Count);
+            var arc = result.Contours[0];
+            foreach (var (left, right) in arc.Zip(arc.Skip(1)))
+            {
+                var midpointRadius = Math.Sqrt(Math.Pow((left.U.Value + right.U.Value) / 2, 2) + Math.Pow((left.V.Value + right.V.Value) / 2, 2));
+                Assert.InRange(10 - midpointRadius, 0, tolerance + 1e-10);
+            }
+            Assert.Equal(1, result.Contours[1][0].U.Value);
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-CURVE-LIMIT");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Three_dimensional_polyline_is_rejected_without_losing_a_valid_entity()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LWPOLYLINE
+            38
+            2
+            10
+            0
+            20
+            0
+            10
+            10
+            20
+            0
             0
             LINE
             10
@@ -327,10 +553,9 @@ public sealed class ArtworkImportServiceTests
         {
             var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
 
-            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.True(result.IsUsable);
             Assert.Single(result.Contours);
-            Assert.Equal(2, result.Contours[0].Count);
-            Assert.Contains(result.Issues, issue => issue.Code == "ART-POLYLINE-BULGE");
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-POLYLINE-3D");
         }
         finally
         {
@@ -338,11 +563,13 @@ public sealed class ArtworkImportServiceTests
         }
     }
 
-    [Fact]
-    public async Task Bulged_legacy_polyline_is_reported_instead_of_being_converted_to_straight_segments()
+    [Theory]
+    [InlineData("20\nNaN")]
+    [InlineData("20\n5\n42\nNaN")]
+    public async Task Legacy_polyline_with_an_invalid_vertex_is_rejected_as_a_whole_without_losing_a_valid_entity(string invalidVertexField)
     {
         var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
-        await File.WriteAllTextAsync(path, """
+        await File.WriteAllTextAsync(path, $$"""
             0
             SECTION
             2
@@ -355,26 +582,29 @@ public sealed class ArtworkImportServiceTests
             0
             20
             0
-            42
-            1
+            0
+            VERTEX
+            10
+            5
+            {{invalidVertexField}}
             0
             VERTEX
             10
             10
             20
-            10
+            0
             0
             SEQEND
             0
             LINE
             10
-            1
+            100
             20
-            2
+            200
             11
-            3
+            300
             21
-            4
+            400
             0
             ENDSEC
             0
@@ -384,10 +614,109 @@ public sealed class ArtworkImportServiceTests
         {
             var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
 
-            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
-            Assert.Single(result.Contours);
-            Assert.Equal(2, result.Contours[0].Count);
-            Assert.Contains(result.Issues, issue => issue.Code == "ART-POLYLINE-BULGE");
+            var contour = Assert.Single(result.Contours);
+            Assert.Equal(2, contour.Count);
+            Assert.Equal(100, contour[0].U.Value);
+            Assert.Equal(400, contour[1].V.Value);
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-POLYLINE");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Non_xy_line_circle_arc_and_ellipse_are_rejected_without_losing_a_valid_entity()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            LINE
+            10
+            0
+            20
+            0
+            30
+            1
+            11
+            10
+            21
+            0
+            31
+            1
+            0
+            CIRCLE
+            10
+            0
+            20
+            0
+            40
+            10
+            210
+            1
+            220
+            0
+            230
+            0
+            0
+            ARC
+            10
+            0
+            20
+            0
+            30
+            1
+            40
+            10
+            50
+            0
+            51
+            90
+            0
+            ELLIPSE
+            10
+            0
+            20
+            0
+            11
+            10
+            21
+            0
+            31
+            1
+            40
+            0.5
+            0
+            LINE
+            10
+            100
+            20
+            200
+            11
+            300
+            21
+            400
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            var contour = Assert.Single(result.Contours);
+            Assert.Equal(100, contour[0].U.Value);
+            Assert.Equal(400, contour[1].V.Value);
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-LINE-3D");
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-CIRCLE-3D");
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-ARC-3D");
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-ELLIPSE-3D");
         }
         finally
         {
@@ -460,7 +789,7 @@ public sealed class ArtworkImportServiceTests
             Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
             Assert.Equal(2, result.Contours.Count);
             Assert.Equal(2, result.Contours[0].Count);
-            Assert.True(result.Contours[1].Count >= 12);
+            Assert.True(result.Contours[1].Count >= 3);
             Assert.Equal(30, result.Contours[1][0].U.Value, 6);
             Assert.Equal(30, result.Contours[1][0].V.Value, 6);
             Assert.Equal(20, result.Contours[1][^1].U.Value, 6);
