@@ -7,6 +7,35 @@ public class PlanningTests
     private static PaperSetup Setup => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     [Fact]
+    public void Cancellation_during_projection_stops_without_returning_partial_plan()
+    {
+        using var cancellation = new CancellationTokenSource();
+        var model = new CancelingModel(cancellation);
+        var planner = new TrajectoryPlanner(model);
+        Assert.Throws<OperationCanceledException>(() => planner.Plan(
+            [new(new(0), new(0)), new(new(10), new(10)), new(new(20), new(20))],
+            Setup, new("test", 10, .2), cancellation.Token));
+        Assert.Equal(2, model.InverseCalls);
+    }
+
+    private sealed class CancelingModel(CancellationTokenSource cancellation) : IKinematicsModel
+    {
+        private readonly DemoKinematicsModel _inner = new(SoftLimits.Default);
+        public int InverseCalls { get; private set; }
+        public string ModelVersion => "cancel-test";
+        public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
+        {
+            InverseCalls++;
+            return _inner.Inverse(point, previous);
+        }
+        public KinematicsResult<PaperPoint> Forward(AxisPoint axes)
+        {
+            cancellation.Cancel();
+            return _inner.Forward(axes);
+        }
+    }
+
+    [Fact]
     public void Layout_reports_scale_and_reserves_error_margin()
     {
         var layout = ArtworkLayout.Fit([[new(new(0), new(0)), new(new(10), new(10))]], Setup, 2);

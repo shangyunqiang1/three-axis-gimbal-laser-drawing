@@ -12,6 +12,7 @@ public sealed class ArtworkPlanningService
     public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
         IKinematicsModel kinematics, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
         if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
         if (!artwork.IsUsable) throw new InvalidOperationException("CAD 源不包含可规划的有效轮廓。");
@@ -27,8 +28,10 @@ public sealed class ArtworkPlanningService
             if (double.IsFinite(cadError) && cadError <= cadBudget)
             {
                 var projectionTolerance = recipe.SegmentToleranceMm - cadError;
+                cancellationToken.ThrowIfCancellationRequested();
                 var plan = new TrajectoryPlanner(kinematics).PlanContours(layout.Contours, setup,
-                    recipe with { SegmentToleranceMm = projectionTolerance });
+                    recipe with { SegmentToleranceMm = projectionTolerance }, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
                 var provenance = new ArtworkPlanProvenance(current.Source?.Sha256, layout.Scale,
                     cadError, projectionTolerance, recipe.SegmentToleranceMm);
                 var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new

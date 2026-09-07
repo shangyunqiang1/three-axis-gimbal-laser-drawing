@@ -15,22 +15,31 @@ public static class SplineTessellator
         int degree,
         IReadOnlyList<double>? weights,
         double toleranceMm,
-        int maxPoints)
+        int maxPoints,
+        CancellationToken cancellationToken = default)
     {
-        Validate(controlPoints, knots, degree, weights, toleranceMm, maxPoints);
+        cancellationToken.ThrowIfCancellationRequested();
+        Validate(controlPoints, knots, degree, weights, toleranceMm, maxPoints, cancellationToken);
 
-        var points = controlPoints.Select((point, index) => new HomogeneousPoint(
-            point.U.Value * (weights?[index] ?? 1), point.V.Value * (weights?[index] ?? 1), weights?[index] ?? 1)).ToList();
+        var points = new List<HomogeneousPoint>(controlPoints.Count);
+        for (var index = 0; index < controlPoints.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            var weight = weights?[index] ?? 1;
+            points.Add(new(controlPoints[index].U.Value * weight, controlPoints[index].V.Value * weight, weight));
+        }
         var refinedKnots = knots.ToList();
         var domainStart = refinedKnots[degree];
         var domainEnd = refinedKnots[points.Count];
-        var discontinuities = knots.Where(knot => knot > domainStart && knot < domainEnd && Multiplicity(knots, knot) >= degree + 1).ToHashSet();
+        var discontinuities = DomainBreaks(knots, domainStart, domainEnd, cancellationToken)
+            .Where(knot => knot > domainStart && knot < domainEnd && Multiplicity(knots, knot, cancellationToken) >= degree + 1)
+            .ToHashSet();
 
         // Raising every domain break to p + 1 turns every non-zero knot span into a rational Bezier segment.
         // This includes non-clamped domain ends: their original control polygon is not a Bezier polygon.
-        foreach (var knot in DomainBreaks(refinedKnots, domainStart, domainEnd).ToArray())
-            while (Multiplicity(refinedKnots, knot) < degree + 1)
-                InsertKnot(points, refinedKnots, degree, knot, domainStart, domainEnd);
+        foreach (var knot in DomainBreaks(refinedKnots, domainStart, domainEnd, cancellationToken))
+            while (Multiplicity(refinedKnots, knot, cancellationToken) < degree + 1)
+                InsertKnot(points, refinedKnots, degree, knot, domainStart, domainEnd, cancellationToken);
 
         var contours = new List<IReadOnlyList<PaperPoint>>();
         List<PaperPoint>? contour = null;
@@ -38,6 +47,7 @@ public static class SplineTessellator
 
         for (var span = degree; span < points.Count; span++)
         {
+            CheckCancellation(cancellationToken, span);
             if (refinedKnots[span] >= refinedKnots[span + 1]) continue;
             if (refinedKnots[span] < domainStart || refinedKnots[span + 1] > domainEnd) continue;
 
@@ -50,7 +60,7 @@ public static class SplineTessellator
 
             var bezier = points.GetRange(span - degree, degree + 1);
             var currentContour = contour!;
-            AppendBezier(bezier, currentContour, toleranceMm, ref emitted, maxPoints, 0, appendStart: currentContour.Count == 0);
+            AppendBezier(bezier, currentContour, toleranceMm, ref emitted, maxPoints, 0, appendStart: currentContour.Count == 0, cancellationToken);
         }
 
         if (contours.Count == 0)
@@ -58,7 +68,7 @@ public static class SplineTessellator
         return contours;
     }
 
-    private static void Validate(IReadOnlyList<PaperPoint>? controlPoints, IReadOnlyList<double>? knots, int degree, IReadOnlyList<double>? weights, double toleranceMm, int maxPoints)
+    private static void Validate(IReadOnlyList<PaperPoint>? controlPoints, IReadOnlyList<double>? knots, int degree, IReadOnlyList<double>? weights, double toleranceMm, int maxPoints, CancellationToken cancellationToken)
     {
         if (controlPoints is null || knots is null) throw new InvalidOperationException("样条控制点和节点矢量不能为空。");
         if (degree is < 1 or > 8) throw new InvalidOperationException("样条次数必须在 1 到 8 之间。");
@@ -66,34 +76,69 @@ public static class SplineTessellator
         if (knots.Count != controlPoints.Count + degree + 1) throw new InvalidOperationException("样条节点数量必须等于控制点数量加次数加一。");
         if (!double.IsFinite(toleranceMm) || toleranceMm <= 0) throw new InvalidOperationException("样条离散容差必须为正的有限数值。");
         if (maxPoints < 2) throw new InvalidOperationException("样条离散点上限至少必须为 2。");
-        if (controlPoints.Any(point => !double.IsFinite(point.U.Value) || !double.IsFinite(point.V.Value))) throw new InvalidOperationException("样条控制点必须为有限坐标。");
-        if (knots.Any(value => !double.IsFinite(value)) || knots.Zip(knots.Skip(1), (left, right) => left > right).Any(value => value)) throw new InvalidOperationException("样条节点必须是非递减的有限数值。");
-        if (weights is not null && (weights.Count != controlPoints.Count || weights.Any(value => !double.IsFinite(value) || value <= 0))) throw new InvalidOperationException("有理样条权重必须与控制点数量一致且为正的有限数值。");
+        for (var index = 0; index < controlPoints.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            if (!double.IsFinite(controlPoints[index].U.Value) || !double.IsFinite(controlPoints[index].V.Value)) throw new InvalidOperationException("样条控制点必须为有限坐标。");
+        }
+        for (var index = 0; index < knots.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            if (!double.IsFinite(knots[index]) || index > 0 && knots[index - 1] > knots[index]) throw new InvalidOperationException("样条节点必须是非递减的有限数值。");
+        }
+        if (weights is not null)
+        {
+            if (weights.Count != controlPoints.Count) throw new InvalidOperationException("有理样条权重必须与控制点数量一致且为正的有限数值。");
+            for (var index = 0; index < weights.Count; index++)
+            {
+                CheckCancellation(cancellationToken, index);
+                if (!double.IsFinite(weights[index]) || weights[index] <= 0) throw new InvalidOperationException("有理样条权重必须与控制点数量一致且为正的有限数值。");
+            }
+        }
 
         var domainStart = knots[degree];
         var domainEnd = knots[controlPoints.Count];
         if (domainEnd <= domainStart) throw new InvalidOperationException("样条有效参数域必须有正长度。");
         foreach (var value in knots.Distinct())
-            if (Multiplicity(knots, value) > degree + 1) throw new InvalidOperationException("样条节点重数不能超过次数加一。");
+            if (Multiplicity(knots, value, cancellationToken) > degree + 1) throw new InvalidOperationException("样条节点重数不能超过次数加一。");
     }
 
-    private static IEnumerable<double> DomainBreaks(IReadOnlyList<double> knots, double domainStart, double domainEnd) =>
-        knots.Where(value => value >= domainStart && value <= domainEnd).Distinct();
+    private static IReadOnlyList<double> DomainBreaks(IReadOnlyList<double> knots, double domainStart, double domainEnd, CancellationToken cancellationToken)
+    {
+        var result = new List<double>();
+        for (var index = 0; index < knots.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            var value = knots[index];
+            if (value >= domainStart && value <= domainEnd && !result.Contains(value)) result.Add(value);
+        }
+        return result;
+    }
 
-    private static int Multiplicity(IReadOnlyList<double> knots, double value) => knots.Count(knot => knot == value);
+    private static int Multiplicity(IReadOnlyList<double> knots, double value, CancellationToken cancellationToken)
+    {
+        var count = 0;
+        for (var index = 0; index < knots.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            if (knots[index] == value) count++;
+        }
+        return count;
+    }
 
-    private static void InsertKnot(List<HomogeneousPoint> points, List<double> knots, int degree, double parameter, double domainStart, double domainEnd)
+    private static void InsertKnot(List<HomogeneousPoint> points, List<double> knots, int degree, double parameter, double domainStart, double domainEnd, CancellationToken cancellationToken)
     {
         var n = points.Count - 1;
-        var multiplicity = Multiplicity(knots, parameter);
-        var span = FindInsertionSpan(knots, parameter, degree, n, domainStart, domainEnd);
+        var multiplicity = Multiplicity(knots, parameter, cancellationToken);
+        var span = FindInsertionSpan(knots, parameter, degree, n, domainStart, domainEnd, cancellationToken);
         if (multiplicity >= degree + 1) throw new InvalidOperationException("样条节点插入超过了允许的节点重数。");
 
         var result = new HomogeneousPoint[points.Count + 1];
-        for (var index = 0; index <= span - degree; index++) result[index] = points[index];
-        for (var index = span - multiplicity; index <= n; index++) result[index + 1] = points[index];
+        for (var index = 0; index <= span - degree; index++) { CheckCancellation(cancellationToken, index); result[index] = points[index]; }
+        for (var index = span - multiplicity; index <= n; index++) { CheckCancellation(cancellationToken, index); result[index + 1] = points[index]; }
         for (var index = span - degree + 1; index <= span - multiplicity; index++)
         {
+            CheckCancellation(cancellationToken, index);
             var denominator = knots[index + degree] - knots[index];
             if (denominator <= 0 || !double.IsFinite(denominator)) throw new InvalidOperationException("样条节点无法形成有效的插值区间。");
             var alpha = (parameter - knots[index]) / denominator;
@@ -105,9 +150,9 @@ public static class SplineTessellator
         knots.Insert(span + 1, parameter);
     }
 
-    private static int FindInsertionSpan(IReadOnlyList<double> knots, double parameter, int degree, int n, double domainStart, double domainEnd)
+    private static int FindInsertionSpan(IReadOnlyList<double> knots, double parameter, int degree, int n, double domainStart, double domainEnd, CancellationToken cancellationToken)
     {
-        var last = LastIndexOf(knots, parameter);
+        var last = LastIndexOf(knots, parameter, cancellationToken);
         if (parameter == domainEnd && parameter != domainStart)
         {
             // At a non-clamped right endpoint the last occurrence is n + 1, not n.  That is
@@ -119,16 +164,20 @@ public static class SplineTessellator
         return Math.Min(last, n);
     }
 
-    private static int LastIndexOf(IReadOnlyList<double> values, double value)
+    private static int LastIndexOf(IReadOnlyList<double> values, double value, CancellationToken cancellationToken)
     {
         for (var index = values.Count - 1; index >= 0; index--)
+        {
+            CheckCancellation(cancellationToken, index);
             if (values[index] == value) return index;
+        }
         throw new InvalidOperationException("样条节点插入参数不在节点矢量中。");
     }
 
-    private static void AppendBezier(IReadOnlyList<HomogeneousPoint> controlPoints, List<PaperPoint> destination, double toleranceMm, ref int emitted, int maxPoints, int depth, bool appendStart)
+    private static void AppendBezier(IReadOnlyList<HomogeneousPoint> controlPoints, List<PaperPoint> destination, double toleranceMm, ref int emitted, int maxPoints, int depth, bool appendStart, CancellationToken cancellationToken)
     {
-        if (IsFlatEnough(controlPoints, toleranceMm))
+        cancellationToken.ThrowIfCancellationRequested();
+        if (IsFlatEnough(controlPoints, toleranceMm, cancellationToken))
         {
             if (appendStart) AppendPoint(controlPoints[0], destination, ref emitted, maxPoints);
             AppendPoint(controlPoints[^1], destination, ref emitted, maxPoints);
@@ -137,9 +186,9 @@ public static class SplineTessellator
         if (depth >= MaximumSubdivisionDepth)
             throw new SplineTessellationLimitException($"样条在 {MaximumSubdivisionDepth} 层细分后仍不能满足 {toleranceMm} mm 误差界。");
 
-        var (left, right) = Split(controlPoints);
-        AppendBezier(left, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart);
-        AppendBezier(right, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart: false);
+        var (left, right) = Split(controlPoints, cancellationToken);
+        AppendBezier(left, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart, cancellationToken);
+        AppendBezier(right, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart: false, cancellationToken);
     }
 
     private static void AppendPoint(HomogeneousPoint point, List<PaperPoint> destination, ref int emitted, int maxPoints)
@@ -148,11 +197,16 @@ public static class SplineTessellator
         destination.Add(point.ToPaperPoint());
     }
 
-    private static bool IsFlatEnough(IReadOnlyList<HomogeneousPoint> controlPoints, double toleranceMm)
+    private static bool IsFlatEnough(IReadOnlyList<HomogeneousPoint> controlPoints, double toleranceMm, CancellationToken cancellationToken)
     {
         var start = controlPoints[0].ToCartesian();
         var end = controlPoints[^1].ToCartesian();
-        return controlPoints.All(point => DistanceToSegment(point.ToCartesian(), start, end) <= toleranceMm);
+        for (var index = 0; index < controlPoints.Count; index++)
+        {
+            CheckCancellation(cancellationToken, index);
+            if (DistanceToSegment(controlPoints[index].ToCartesian(), start, end) > toleranceMm) return false;
+        }
+        return true;
     }
 
     private static double DistanceToSegment((double X, double Y) point, (double X, double Y) start, (double X, double Y) end)
@@ -167,7 +221,7 @@ public static class SplineTessellator
         return Math.Sqrt((point.X - x) * (point.X - x) + (point.Y - y) * (point.Y - y));
     }
 
-    private static (IReadOnlyList<HomogeneousPoint> Left, IReadOnlyList<HomogeneousPoint> Right) Split(IReadOnlyList<HomogeneousPoint> controlPoints)
+    private static (IReadOnlyList<HomogeneousPoint> Left, IReadOnlyList<HomogeneousPoint> Right) Split(IReadOnlyList<HomogeneousPoint> controlPoints, CancellationToken cancellationToken)
     {
         var count = controlPoints.Count;
         var triangle = controlPoints.ToArray();
@@ -178,11 +232,19 @@ public static class SplineTessellator
         for (var level = 1; level < count; level++)
         {
             for (var index = 0; index < count - level; index++)
+            {
+                CheckCancellation(cancellationToken, index);
                 triangle[index] = HomogeneousPoint.Lerp(triangle[index], triangle[index + 1], .5);
+            }
             left[level] = triangle[0];
             right[count - level - 1] = triangle[count - level - 1];
         }
         return (left, right);
+    }
+
+    private static void CheckCancellation(CancellationToken cancellationToken, int index)
+    {
+        if ((index & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
     }
 
     private readonly record struct HomogeneousPoint(double X, double Y, double W)

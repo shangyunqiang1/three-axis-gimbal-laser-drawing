@@ -136,12 +136,13 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
 
 public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 {
-    public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe)
-        => PlanContours([contour], setup, recipe);
+    public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken = default)
+        => PlanContours([contour], setup, recipe, cancellationToken);
 
     /// <summary>Plans each imported contour independently so laser-on motion never bridges separate CAD entities.</summary>
-    public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe)
+    public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
         if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
         if (contours.Count == 0 || contours.Any(contour => contour.Count < 2))
@@ -155,6 +156,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             var contourStart = commands.Count;
             for (var index = 0; index < contour.Count; index++)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var point = contour[index];
                 if (!double.IsFinite(point.U.Value) || !double.IsFinite(point.V.Value))
                     throw new InvalidOperationException("轨迹坐标必须为有限数值。");
@@ -177,6 +179,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 
             void AppendSegment(PaperPoint start, PaperPoint end, AxisPoint startAxes, AxisPoint endAxes, int depth)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 // Test the controller's axis-space interpolation against the desired paper segment.
                 var acceptable = true;
                 foreach (var t in new[] { .25, .5, .75 })
@@ -211,6 +214,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 AppendSegment(middle, end, commands[^1].Target, final.Value!, depth + 1);
             }
         }
+        cancellationToken.ThrowIfCancellationRequested();
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);
         // Include the planning inputs: identical points with a different recipe are a different plan.
@@ -219,6 +223,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         var seconds = drawingLength / recipe.DrawingSpeedMmPerSecond;
         if (!double.IsFinite(seconds) || seconds <= 0 || seconds >= TimeSpan.MaxValue.TotalSeconds)
             throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
+        cancellationToken.ThrowIfCancellationRequested();
         return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(seconds));
     }
 }

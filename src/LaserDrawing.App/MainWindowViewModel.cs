@@ -22,7 +22,7 @@ public sealed record AdministratorDetailRow(string Label, string Value, string H
 public sealed class MainWindowViewModel : INotifyPropertyChanged
 {
     private readonly JobCoordinator _coordinator;
-    private readonly ArtworkImportService _artworkImporter;
+    private readonly IArtworkImporter _artworkImporter;
     private readonly IRunHistoryStore? _runHistory;
     private readonly DiagnosticBundleWriter? _diagnosticBundleWriter;
     private readonly string? _dataDirectory;
@@ -35,6 +35,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private int _currentStep = 1;
     private bool _operatorConfirmed, _canStart, _hasPrechecked;
     private long _precheckVersion;
+    private CancellationTokenSource? _precheckCancellation;
+    private CancellationTokenSource? _importCancellation;
     private PatternCard? _selectedPattern;
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
@@ -46,7 +48,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public MainWindowViewModel(
         JobCoordinator coordinator,
-        ArtworkImportService? artworkImporter = null,
+        IArtworkImporter? artworkImporter = null,
         IRunHistoryStore? runHistory = null,
         DiagnosticBundleWriter? diagnosticBundleWriter = null,
         string? dataDirectory = null,
@@ -96,6 +98,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         SelectPatternCommand = new RelayCommand(value =>
         {
             if (value is not PatternCard pattern) return;
+            CancelPendingImport();
             SelectedPattern = pattern;
             PatternSource = "内置图案";
             ApplyRecipe(pattern.Recipe);
@@ -103,6 +106,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         });
         SelectPatternSourceCommand = new RelayCommand(value =>
         {
+            CancelPendingImport();
             PatternSource = value as string ?? "内置图案";
         });
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
@@ -219,6 +223,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         set
         {
             if (!Set(ref _patternSource, value)) return;
+            CancelPendingImport();
             UpdatePreview(CurrentArtwork());
             NotifyArtworkProperties();
             InvalidatePrecheck();
@@ -303,6 +308,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
         set
         {
             if (!Set(ref _selectedPattern, value)) return;
+            CancelPendingImport();
             if (PatternSource == "内置图案") UpdatePreview(value?.Points ?? []);
             NotifyArtworkProperties();
             InvalidatePrecheck();
@@ -318,7 +324,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     public string TheoreticalDrawingDuration => TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
-    public string ImportStatus => _customArtwork is null ? "可导入 ASCII DXF；DWG 需已批准的解析适配器。" :
+    public bool IsImporting => _importCancellation is not null;
+    public string ImportStatus => IsImporting ? "正在读取并解析 CAD 图案…" : _customArtwork is null ? "可导入 ASCII DXF；DWG 需已批准的解析适配器。" :
         _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
@@ -474,15 +481,54 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
 
     public async Task ImportCadAsync(string path, CancellationToken cancellationToken = default)
     {
-        var artwork = await _artworkImporter.ImportAsync(path, cancellationToken);
-        _customArtwork = artwork;
-        PatternSource = "自定义图案";
-        UpdatePreview(CurrentArtwork());
-        NotifyArtworkProperties();
-        OnPropertyChanged(nameof(ImportStatus));
-        OnPropertyChanged(nameof(ImportIssues));
+        CancelPendingImport();
+        using var operation = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _importCancellation = operation;
         InvalidatePrecheck();
-        Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；请进入预检。" : $"导入失败：{ImportStatus}";
+        OnPropertyChanged(nameof(IsImporting));
+        OnPropertyChanged(nameof(ImportStatus));
+        Message = "正在读取并解析 CAD 图案…";
+        try
+        {
+            var artwork = await Task.Run(() => _artworkImporter.ImportAsync(path, operation.Token), operation.Token);
+            operation.Token.ThrowIfCancellationRequested();
+            if (!ReferenceEquals(_importCancellation, operation)) return;
+            _importCancellation = null;
+            _customArtwork = artwork;
+            PatternSource = "自定义图案";
+            UpdatePreview(CurrentArtwork());
+            NotifyArtworkProperties();
+            OnPropertyChanged(nameof(ImportIssues));
+            InvalidatePrecheck();
+            Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；请进入预检。" : $"导入失败：{ImportStatus}";
+        }
+        catch (OperationCanceledException) when (operation.IsCancellationRequested)
+        {
+            if (ReferenceEquals(_importCancellation, operation)) Message = "CAD 导入已取消。";
+        }
+        catch (Exception ex)
+        {
+            if (ReferenceEquals(_importCancellation, operation)) Message = $"导入失败：{ex.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(_importCancellation, operation)) _importCancellation = null;
+            OnPropertyChanged(nameof(IsImporting));
+            OnPropertyChanged(nameof(ImportStatus));
+        }
+    }
+
+    private void CancelPendingImport()
+    {
+        var pending = _importCancellation;
+        _importCancellation = null;
+        pending?.Cancel();
+        if (pending is not null)
+        {
+            Message = "CAD 导入已取消。";
+            OnPropertyChanged(nameof(IsImporting));
+            OnPropertyChanged(nameof(ImportStatus));
+        }
     }
 
     private async Task ConnectAsync()
@@ -503,11 +549,14 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private async Task PrecheckAsync()
     {
         var version = _precheckVersion;
+        using var operation = new CancellationTokenSource();
+        _precheckCancellation = operation;
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
         try
         {
+            if (IsImporting) throw new InvalidOperationException("CAD 正在导入，请等待导入完成后再预检。");
             var artwork = CurrentArtwork();
             if (artwork.Count == 0 || artwork.Any(contour => contour.Count < 2))
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
@@ -517,14 +566,19 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             var recipe = Recipe();
             var source = PatternSource == "自定义图案" ? _customArtwork! : new ArtworkDocument("内置图案", artwork, []);
             var confirmed = OperatorConfirmed;
-            var prepared = await Task.Run(() => new ArtworkPlanningService().Prepare(source, setup, recipe, _kinematics));
+            var prepared = await Task.Run(() => new ArtworkPlanningService().Prepare(source, setup, recipe, _kinematics, operation.Token), operation.Token);
             if (version != _precheckVersion) return;
             var plan = prepared.Plan;
             var result = await _coordinator.CheckAsync(setup, recipe, plan, confirmed, CancellationToken.None);
             if (version != _precheckVersion) return;
             _plan = plan;
             _preparedLayout = prepared.Layout;
-            if (PatternSource == "自定义图案") _customArtwork = prepared.Artwork;
+            if (PatternSource == "自定义图案")
+            {
+                _customArtwork = prepared.Artwork;
+                OnPropertyChanged(nameof(ImportStatus));
+                OnPropertyChanged(nameof(ImportIssues));
+            }
             UpdatePreview(prepared.Layout.Contours);
             NotifyArtworkProperties();
             Failures = result.Failures;
@@ -542,6 +596,10 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
             HasPrechecked = true;
             CurrentStep = 3;
             Message = $"预检未通过：{ex.Message}";
+        }
+        finally
+        {
+            if (ReferenceEquals(_precheckCancellation, operation)) _precheckCancellation = null;
         }
     }
 
@@ -752,6 +810,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private void InvalidatePrecheck()
     {
         _precheckVersion++;
+        _precheckCancellation?.Cancel();
         _plan = null;
         _preparedLayout = null;
         NotifyArtworkProperties();
