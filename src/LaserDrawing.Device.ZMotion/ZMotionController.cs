@@ -17,6 +17,7 @@ public sealed class ZMotionController : IMotionController
     private IntPtr _handle;
     private bool _connected;
     private int _preloadedSemanticCommands;
+    private int? _preloadedBlockIndex;
     private int _preloadedControllerInstructions;
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
@@ -31,6 +32,7 @@ public sealed class ZMotionController : IMotionController
         try
         {
             if (_connected) return Identity();
+            InvalidatePreloadedBlock();
             _options.ValidateForConnection();
             if (_native is ZMotionNative)
             {
@@ -102,6 +104,7 @@ public sealed class ZMotionController : IMotionController
         catch
         {
             _connected = false;
+            InvalidatePreloadedBlock();
             throw;
         }
         finally { _gate.Release(); }
@@ -112,6 +115,7 @@ public sealed class ZMotionController : IMotionController
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            InvalidatePreloadedBlock();
             EnsureConnected();
             _options.ValidateForMotion();
             if (!block.IsValid(_options.BufferCapacity))
@@ -150,6 +154,7 @@ public sealed class ZMotionController : IMotionController
                 throw new InvalidOperationException($"控制器缓冲读回为 {acceptedInstructions} 项，期望 {expectedInstructions} 项；拒绝启动。");
             }
             _preloadedSemanticCommands = block.Commands.Count;
+            _preloadedBlockIndex = block.Index;
             return new AcceptedBlock(block.Index, _preloadedSemanticCommands);
         }
         finally { _gate.Release(); }
@@ -160,10 +165,13 @@ public sealed class ZMotionController : IMotionController
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            var expectedIndex = _preloadedBlockIndex;
+            var acceptedCommands = _preloadedSemanticCommands;
+            InvalidatePreloadedBlock();
             EnsureConnected();
             _options.ValidateForMotion();
-            if (_preloadedSemanticCommands == 0)
-                throw new InvalidOperationException("没有已验证的预装载缓冲块，拒绝启动真实运动。");
+            if (acceptedCommands == 0 || expectedIndex != blockIndex)
+                throw new InvalidOperationException("请求块号与已验证的预装载缓冲块不一致，或该块已启动，拒绝启动真实运动。");
             Check("ZAux_Direct_MoveResume", _native.MoveResume(_handle, _options.BufferAnchorAxis));
         }
         finally { _gate.Release(); }
@@ -185,6 +193,7 @@ public sealed class ZMotionController : IMotionController
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            InvalidatePreloadedBlock();
             EnsureConnected();
             foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
                 Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode));
@@ -192,6 +201,13 @@ public sealed class ZMotionController : IMotionController
             _preloadedControllerInstructions = 0;
         }
         finally { _gate.Release(); }
+    }
+
+    private void InvalidatePreloadedBlock()
+    {
+        _preloadedBlockIndex = null;
+        _preloadedSemanticCommands = 0;
+        _preloadedControllerInstructions = 0;
     }
 
     public async Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken)
@@ -275,6 +291,7 @@ public sealed class ZMotionController : IMotionController
         await _gate.WaitAsync();
         try
         {
+            InvalidatePreloadedBlock();
             if (!_connected) return;
             try { SetLaserImmediately(false); } catch { /* disposal must still release the SDK handle */ }
             _native.Close(_handle);

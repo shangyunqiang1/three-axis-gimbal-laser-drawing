@@ -7,6 +7,57 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class ZMotionControllerTests
 {
+    private static BufferBlock SmallBlock(int index) => new(index,
+        [new(new(new(0), new(0), new(0)), LaserGate.Off), new(new(new(1), new(1), new(1)), LaserGate.Off, true)], "test");
+
+    [Fact]
+    public async Task Preloaded_block_can_be_resumed_only_once()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(7), CancellationToken.None);
+        await controller.StartPreloadedAsync(7, CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(7, CancellationToken.None));
+        Assert.Equal(1, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Mismatched_block_index_cannot_resume_preloaded_motion()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(7), CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(8, CancellationToken.None));
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Failed_replacement_load_revokes_old_start_permission()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(7), CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(new(8, [], "invalid"), CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(7, CancellationToken.None));
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Uncertain_resume_is_not_retried_without_new_preload()
+    {
+        var native = new FakeZMotionNative { ResumeResult = 1 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(7), CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(7, CancellationToken.None));
+        native.ResumeResult = 0;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(7, CancellationToken.None));
+        Assert.Equal(1, native.MoveResumeCalls);
+    }
+
     [Theory]
     [InlineData(0, 0, 2)]
     [InlineData(0, 1, 0)]
@@ -178,6 +229,8 @@ public sealed class ZMotionControllerTests
         public List<int> MoveOpValues { get; } = [];
         public int MoveAbsCalls { get; private set; }
         public int MoveResumeAxis { get; private set; } = -1;
+        public int MoveResumeCalls { get; private set; }
+        public int ResumeResult { get; set; }
         public List<int> CancelledAxes { get; } = [];
         public List<(int Axis, float Speed)> SetSpeeds { get; } = [];
         public List<(int Axis, float Units)> UnitsWrites { get; } = [];
@@ -204,7 +257,7 @@ public sealed class ZMotionControllerTests
         public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveOpValues.Count; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
         public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return 0; }
-        public int MoveResume(IntPtr handle, int axis) { MoveResumeAxis = axis; return 0; }
+        public int MoveResume(IntPtr handle, int axis) { MoveResumeCalls++; MoveResumeAxis = axis; return ResumeResult; }
         public int SingleCancel(IntPtr handle, int axis, int mode) { CancelledAxes.Add(axis); return 0; }
         public int SetSpeed(IntPtr handle, int axis, float speed) { SetSpeeds.Add((axis, speed)); return 0; }
         public int SetUnits(IntPtr handle, int axis, float units) { UnitsWrites.Add((axis, units)); return 0; }
