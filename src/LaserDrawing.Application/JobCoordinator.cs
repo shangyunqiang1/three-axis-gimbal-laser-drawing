@@ -464,7 +464,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             failure = "缓冲块索引必须从 0 开始连续且按顺序唯一。";
             return false;
         }
-        copied = new PlanSnapshot(plan.Id, plan.Hash, blocks, plan.EstimatedDuration);
+        copied = plan with { Blocks = blocks };
         failure = string.Empty;
         return true;
     }

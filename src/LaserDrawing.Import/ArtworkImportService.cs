@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.Import;
@@ -6,14 +8,23 @@ namespace LaserDrawing.Import;
 public sealed record ImportIssue(string Code, string Message);
 public sealed record ArtworkDocument(string SourceName, IReadOnlyList<IReadOnlyList<PaperPoint>> Contours, IReadOnlyList<ImportIssue> Issues)
 {
+    public DxfSourceSnapshot? Source { get; init; }
+    public ImportOptions? TessellationOptions { get; init; }
     public IReadOnlyList<PaperPoint> Points => Contours.SelectMany(contour => contour).ToArray();
     public bool IsUsable => Points.Count >= 2 && Issues.All(issue => issue.Code is not "ART-UNSUPPORTED" and not "ART-PARSE");
 }
 
+/// <summary>Immutable imported text: re-tessellation never silently reloads a changed file.</summary>
+public sealed class DxfSourceSnapshot(string name, string text)
+{
+    public string Name { get; } = name;
+    public string Text { get; } = text;
+    public string Sha256 { get; } = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+}
+
 /// <summary>
-/// Controls circular, elliptic, and bulge-arc approximation. SPLINE retains its existing
-/// fixed-density approximation and does not claim this chord-height guarantee. DXF coordinate
-/// values are interpreted as millimetres; the file's declared drawing units are not converted automatically.
+/// Controls the proven chord-height bound used for all supported curved entities, including SPLINE.
+/// DXF coordinate values are interpreted as millimetres; the file's declared drawing units are not converted automatically.
 /// </summary>
 public sealed record ImportOptions(double CurveChordToleranceMm = 0.05, int MaxPointsPerCurve = 10_000)
 {
@@ -44,16 +55,40 @@ public sealed class ArtworkImportService
     {
         try
         {
-            var rawLines = await File.ReadAllLinesAsync(path, cancellationToken);
-            if (rawLines.Length % 2 != 0)
-                return new(Path.GetFileName(path), [], [new("ART-PARSE", "DXF 组码数量不完整。")]);
+            var text = await File.ReadAllTextAsync(path, cancellationToken);
+            return ParseSnapshot(new DxfSourceSnapshot(Path.GetFileName(path), text), options, cancellationToken);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
+        {
+            return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 解析失败：{ex.Message}")]);
+        }
+    }
 
-            var pairs = new List<DxfPair>(rawLines.Length / 2);
-            for (var index = 0; index < rawLines.Length; index += 2)
+    public ArtworkDocument Retessellate(ArtworkDocument artwork, ImportOptions options, CancellationToken cancellationToken = default)
+    {
+        if (artwork.Source is null) throw new InvalidOperationException("没有可重新离散的 CAD 源快照。");
+        if (!options.IsValid) throw new InvalidOperationException("曲线离散参数无效。");
+        return ParseSnapshot(artwork.Source, options, cancellationToken);
+    }
+
+    private static ArtworkDocument ParseSnapshot(DxfSourceSnapshot source, ImportOptions options, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var pairs = new List<DxfPair>();
+            using var reader = new StringReader(source.Text);
+            var line = 0;
+            while (reader.ReadLine() is { } rawCode)
             {
-                if (!int.TryParse(rawLines[index].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
-                    return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 组码无效：第 {index + 1} 行。")]);
-                pairs.Add(new(code, rawLines[index + 1].Trim()));
+                cancellationToken.ThrowIfCancellationRequested();
+                line++;
+                if (reader.ReadLine() is not { } value)
+                    return new(source.Name, [], [new("ART-PARSE", "DXF 组码数量不完整。")]);
+                if (!int.TryParse(rawCode.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var code))
+                    return new(source.Name, [], [new("ART-PARSE", $"DXF 组码无效：第 {line} 行。")]);
+                pairs.Add(new(code, value.Trim()));
+                line++;
             }
 
             var entities = ExtractEntities(pairs);
@@ -63,12 +98,12 @@ public sealed class ArtworkImportService
 
             if (contours.Sum(contour => contour.Count) < 2)
                 issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE、ARC、ELLIPSE 或 SPLINE 实体。"));
-            return new(Path.GetFileName(path), contours, issues);
+            return new(source.Name, contours, issues) { Source = source, TessellationOptions = options };
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {
-            return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 解析失败：{ex.Message}")]);
+            return new(source.Name, [], [new("ART-PARSE", $"DXF 解析失败：{ex.Message}")]);
         }
     }
 
@@ -130,9 +165,6 @@ public sealed class ArtworkImportService
             case "ARC":
                 AppendArc(entity, points, issues, false, options);
                 break;
-            case "SPLINE":
-                AppendSpline(entity, points, issues, options);
-                break;
             case "ELLIPSE":
                 AppendEllipse(entity, points, issues, options);
                 break;
@@ -189,6 +221,11 @@ public sealed class ArtworkImportService
             legacyHasInvalidVertex = false;
             if (entity.Type is not "VERTEX" and not "SEQEND")
             {
+                if (entity.Type == "SPLINE")
+                {
+                    AppendSpline(entity, contours, issues, options);
+                    continue;
+                }
                 var contour = new List<PaperPoint>();
                 AppendEntity(entity, contour, issues, options);
                 if (contour.Count >= 2) contours.Add(contour);
@@ -319,14 +356,19 @@ public sealed class ArtworkImportService
         foreach (var point in sampled) points.Add(point);
     }
 
-    private static void AppendSpline(DxfEntity entity, ICollection<PaperPoint> points, ICollection<ImportIssue> issues, ImportOptions options)
+    private static void AppendSpline(DxfEntity entity, ICollection<IReadOnlyList<PaperPoint>> contours, ICollection<ImportIssue> issues, ImportOptions options)
     {
-        if (!TryValues(entity.Pairs, 10, out var xs) || !TryValues(entity.Pairs, 20, out var ys) || !TryValues(entity.Pairs, 40, out var knots))
+        if (!IsInXyPlane(entity.Pairs, 30))
         {
-            issues.Add(new("ART-SPLINE", "SPLINE 实体包含无效或非有限的控制点或节点值。"));
+            issues.Add(new("ART-SPLINE-3D", "SPLINE 包含三维或非 XY 平面几何，无法在不丢失几何信息的情况下导入。"));
             return;
         }
-        var weights = entity.Pairs.Where(pair => pair.Code == 41).ToArray();
+        if (!TryValues(entity.Pairs, 10, out var xs) || !TryValues(entity.Pairs, 20, out var ys) ||
+            !TryValues(entity.Pairs, 40, out var knots) || !TryValues(entity.Pairs, 41, out var weights))
+        {
+            issues.Add(new("ART-SPLINE", "SPLINE 实体包含无效或非有限的控制点、节点或权重值。"));
+            return;
+        }
         var degreePair = entity.Pairs.FirstOrDefault(pair => pair.Code == 71);
         if (degreePair is null || !int.TryParse(degreePair.Value, NumberStyles.Integer, CultureInfo.InvariantCulture, out var degree) ||
             degree is < 1 or > 8 || xs.Length != ys.Length || xs.Length < degree + 1 || knots.Length != xs.Length + degree + 1 ||
@@ -335,31 +377,18 @@ public sealed class ArtworkImportService
             issues.Add(new("ART-SPLINE", "SPLINE 实体的阶数、控制点或节点矢量无效。"));
             return;
         }
-        if (weights.Length > 0)
-        {
-            issues.Add(new("ART-SPLINE-RATIONAL", "暂不接受带权重的有理 SPLINE；请在 CAD 中转换为无权重样条或 LWPOLYLINE。"));
-            return;
-        }
-
-        var first = knots[degree];
-        var last = knots[knots.Length - degree - 1];
-        if (!double.IsFinite(first) || !double.IsFinite(last) || last <= first)
-        {
-            issues.Add(new("ART-SPLINE", "SPLINE 节点范围无效。"));
-            return;
-        }
-        var spans = Math.Max(1, knots.Skip(degree).Take(knots.Length - 2 * degree - 1).Zip(knots.Skip(degree + 1), (left, right) => right > left ? 1 : 0).Sum());
-        // No reliable geometric error bound is available for the current B-spline evaluator, so retain
-        // its established fixed-density policy while making its point cap explicit rather than truncating.
-        var samples = Math.Max(spans * 12, 12);
-        if (samples + 1 > options.MaxPointsPerCurve)
-        {
-            issues.Add(CurveLimitIssue(options));
-            return;
-        }
         var controls = xs.Zip(ys, (x, y) => Point(x, y)).ToArray();
-        for (var index = 0; index <= samples; index++)
-            points.Add(EvaluateBSpline(controls, knots, degree, first + (last - first) * index / samples));
+        try
+        {
+            var splineContours = SplineTessellator.Tessellate(controls, knots, degree, weights.Length == 0 ? null : weights, options.CurveChordToleranceMm, options.MaxPointsPerCurve);
+            foreach (var contour in splineContours)
+                if (contour.Count >= 2) contours.Add(contour);
+        }
+        catch (InvalidOperationException ex)
+        {
+            var code = ex is SplineTessellationLimitException ? "ART-SPLINE-LIMIT" : "ART-SPLINE";
+            issues.Add(new(code, $"SPLINE 实体无法按 {options.CurveChordToleranceMm.ToString(CultureInfo.InvariantCulture)} mm 容差离散：{ex.Message}"));
+        }
     }
 
     private static bool TryExpandPolyline(IReadOnlyList<PolylineVertex> vertices, bool closed, ImportOptions options, out List<PaperPoint> contour, out ImportIssue? error)
@@ -541,33 +570,6 @@ public sealed class ArtworkImportService
         if (current is not null && current.TryBuild(out var last)) vertices.Add(last);
         else if (current is not null) return false;
         return true;
-    }
-
-    private static PaperPoint EvaluateBSpline(IReadOnlyList<PaperPoint> controls, IReadOnlyList<double> knots, int degree, double parameter)
-    {
-        var n = controls.Count - 1;
-        var span = parameter >= knots[n + 1] ? n : degree;
-        if (parameter < knots[n + 1])
-            while (span < n && parameter >= knots[span + 1]) span++;
-
-        var working = new (double X, double Y)[degree + 1];
-        for (var index = 0; index <= degree; index++)
-        {
-            var control = controls[span - degree + index];
-            working[index] = (control.U.Value, control.V.Value);
-        }
-        for (var level = 1; level <= degree; level++)
-        {
-            for (var index = degree; index >= level; index--)
-            {
-                var denominator = knots[span + 1 + index - level] - knots[span - degree + index];
-                var alpha = Math.Abs(denominator) < double.Epsilon ? 0 : (parameter - knots[span - degree + index]) / denominator;
-                working[index] = (
-                    (1 - alpha) * working[index - 1].X + alpha * working[index].X,
-                    (1 - alpha) * working[index - 1].Y + alpha * working[index].Y);
-            }
-        }
-        return Point(working[degree].X, working[degree].Y);
     }
 
     private static bool TryValue(IEnumerable<DxfPair> pairs, int code, out double value)

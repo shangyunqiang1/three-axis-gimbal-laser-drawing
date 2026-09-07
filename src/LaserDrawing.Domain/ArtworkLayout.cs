@@ -1,13 +1,21 @@
 namespace LaserDrawing.Domain;
 
+public sealed record ArtworkLayoutResult(IReadOnlyList<IReadOnlyList<PaperPoint>> Contours, double Scale);
+
 /// <summary>Uniformly fits CAD bounds into the paper region without changing contour order.</summary>
 public static class ArtworkLayout
 {
     public static IReadOnlyList<IReadOnlyList<PaperPoint>> FitContours(
         IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup)
+        => Fit(contours, setup).Contours;
+
+    public static ArtworkLayoutResult Fit(
+        IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, double insetMm = 0)
     {
         var errors = setup.Validate();
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        if (!double.IsFinite(insetMm) || insetMm < 0 || setup.Width.Value <= 2 * insetMm || setup.Height.Value <= 2 * insetMm)
+            throw new InvalidOperationException("打印区域过小，无法为曲线误差保留边界余量。");
         if (contours.Count == 0 || contours.Any(contour => contour.Count < 2))
             throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
         var points = contours.SelectMany(contour => contour).ToArray();
@@ -21,13 +29,14 @@ public static class ArtworkLayout
         var height = maxV - minV;
         if (!double.IsFinite(width) || !double.IsFinite(height) || (width == 0 && height == 0))
             throw new InvalidOperationException("图案包围盒无效或没有可绘制长度。");
-        var scale = Math.Min(width == 0 ? double.PositiveInfinity : setup.Width.Value / width,
-                             height == 0 ? double.PositiveInfinity : setup.Height.Value / height);
+        var scale = Math.Min(width == 0 ? double.PositiveInfinity : (setup.Width.Value - 2 * insetMm) / width,
+                             height == 0 ? double.PositiveInfinity : (setup.Height.Value - 2 * insetMm) / height);
         if (!double.IsFinite(scale) || scale <= 0) throw new InvalidOperationException("图案缩放比例无效。");
         var centerU = minU + width / 2;
         var centerV = minV + height / 2;
-        return contours.Select(contour => (IReadOnlyList<PaperPoint>)contour.Select(point => new PaperPoint(
+        var laidOut = contours.Select(contour => (IReadOnlyList<PaperPoint>)contour.Select(point => new PaperPoint(
             new((point.U.Value - centerU) * scale + setup.CenterX.Value),
             new((point.V.Value - centerV) * scale + setup.VerticalOffsetZ.Value))).ToArray()).ToArray();
+        return new(laidOut, scale);
     }
 }

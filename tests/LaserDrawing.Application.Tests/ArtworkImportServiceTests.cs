@@ -912,4 +912,199 @@ public sealed class ArtworkImportServiceTests
             File.Delete(path);
         }
     }
+
+    [Fact]
+    public async Task Rational_spline_is_imported_with_the_requested_error_bound()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            SPLINE
+            71
+            2
+            40
+            0
+            40
+            0
+            40
+            0
+            40
+            1
+            40
+            1
+            40
+            1
+            10
+            1
+            20
+            0
+            41
+            1
+            10
+            1
+            20
+            1
+            41
+            0.7071067811865476
+            10
+            0
+            20
+            1
+            41
+            1
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None, new ImportOptions(.002, 10_000));
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
+            Assert.Single(result.Contours);
+            Assert.DoesNotContain(result.Issues, issue => issue.Code == "ART-SPLINE-RATIONAL");
+            Assert.All(result.Points, point => Assert.InRange(Math.Sqrt(point.U.Value * point.U.Value + point.V.Value * point.V.Value), .999999, 1.000001));
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Full_multiplicity_spline_knot_creates_separate_import_contours()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            SPLINE
+            71
+            2
+            40
+            0
+            40
+            0
+            40
+            0
+            40
+            1
+            40
+            1
+            40
+            1
+            40
+            2
+            40
+            2
+            40
+            2
+            10
+            0
+            20
+            0
+            10
+            1
+            20
+            0
+            10
+            1
+            20
+            1
+            10
+            5
+            20
+            5
+            10
+            6
+            20
+            5
+            10
+            6
+            20
+            6
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None, new ImportOptions(.01, 10_000));
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => $"{issue.Code}: {issue.Message}")));
+            Assert.Equal(2, result.Contours.Count);
+            Assert.Equal(1, result.Contours[0][^1].U.Value);
+            Assert.Equal(1, result.Contours[0][^1].V.Value);
+            Assert.Equal(5, result.Contours[1][0].U.Value);
+            Assert.Equal(5, result.Contours[1][0].V.Value);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task Spline_point_limit_is_reported_without_partial_contour()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            SPLINE
+            71
+            2
+            40
+            0
+            40
+            0
+            40
+            0
+            40
+            1
+            40
+            1
+            40
+            1
+            10
+            0
+            20
+            0
+            10
+            10
+            20
+            20
+            10
+            20
+            20
+            20
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None, new ImportOptions(.001, 2));
+
+            Assert.Empty(result.Contours);
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-SPLINE-LIMIT");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
 }

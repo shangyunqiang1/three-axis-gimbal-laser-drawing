@@ -1,0 +1,111 @@
+using System.IO;
+using LaserDrawing.Domain;
+using LaserDrawing.Import;
+
+namespace LaserDrawing.Application.Tests;
+
+public sealed class ArtworkPlanningServiceTests
+{
+    private static readonly PaperSetup Setup = new(new(1000), new(1000), new(400), new(400), new(0), new(0), "test");
+    private static readonly IKinematicsModel Model = new DemoKinematicsModel(SoftLimits.Default);
+    private const string Circle = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n";
+
+    [Fact]
+    public async Task Enlarged_curve_and_axis_path_share_the_requested_paper_error_budget()
+    {
+        var artwork = await Import(Circle);
+        var prepared = new ArtworkPlanningService().Prepare(artwork, Setup, new("test", 20, .2), Model);
+        var provenance = Assert.IsType<ArtworkPlanProvenance>(prepared.Plan.ArtworkProvenance);
+        Assert.True(prepared.Artwork.Points.Count > artwork.Points.Count);
+        Assert.True(provenance.LayoutScale > 1000);
+        Assert.InRange(provenance.CadErrorBoundMm, 0, .1);
+        Assert.Equal(.2, provenance.CadErrorBoundMm + provenance.ProjectionToleranceMm, 12);
+        Assert.Equal(artwork.Source!.Sha256, provenance.SourceSha256);
+
+        var points = prepared.Artwork.Points;
+        var centerU = (points.Min(p => p.U.Value) + points.Max(p => p.U.Value)) / 2;
+        var centerV = (points.Min(p => p.V.Value) + points.Max(p => p.V.Value)) / 2;
+        var commands = prepared.Plan.Blocks.SelectMany(b => b.Commands).ToArray();
+        var segments = commands.Zip(commands.Skip(1)).Where(pair => pair.Second.Laser == LaserGate.On)
+            .Select(pair => (Model.Forward(pair.First.Target).Value!, Model.Forward(pair.Second.Target).Value!)).ToArray();
+        for (var i = 0; i < 4000; i++)
+        {
+            var angle = 2 * Math.PI * i / 4000;
+            var exact = new PaperPoint(new((.1 * Math.Cos(angle) - centerU) * prepared.Layout.Scale),
+                new((.1 * Math.Sin(angle) - centerV) * prepared.Layout.Scale));
+            Assert.InRange(segments.Min(segment => Distance(exact, segment.Item1, segment.Item2)), 0, .2 + 1e-8);
+        }
+    }
+
+    [Fact]
+    public async Task Refinement_uses_captured_source_after_file_is_replaced_and_deleted()
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, Circle);
+            var importer = new ArtworkImportService();
+            var original = await importer.ImportAsync(path, CancellationToken.None);
+            await File.WriteAllTextAsync(path, "invalid replacement");
+            var first = importer.Retessellate(original, new(.001));
+            File.Delete(path);
+            var second = importer.Retessellate(original, new(.001));
+            Assert.True(first.IsUsable);
+            Assert.Equal(first.Points, second.Points);
+            Assert.Same(original.Source, first.Source);
+            Assert.True(first.Points.Count > original.Points.Count);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Tightening_tolerance_refines_geometry_and_changes_plan_identity()
+    {
+        var artwork = await Import(Circle);
+        var service = new ArtworkPlanningService();
+        var coarse = service.Prepare(artwork, Setup, new("test", 20, 1), Model);
+        var fine = service.Prepare(artwork, Setup, new("test", 20, .2), Model);
+        Assert.True(fine.Artwork.Points.Count > coarse.Artwork.Points.Count);
+        Assert.NotEqual(coarse.Plan.Hash, fine.Plan.Hash);
+        var sameGeometryDifferentSource = await Import(Circle.Replace("0\nCIRCLE", "999\nsource annotation\n0\nCIRCLE"));
+        var differentSource = service.Prepare(sameGeometryDifferentSource, Setup, new("test", 20, .2), Model);
+        Assert.NotEqual(fine.Plan.Hash, differentSource.Plan.Hash);
+    }
+
+    [Fact]
+    public async Task Refinement_cannot_silently_drop_a_curve_that_exceeds_point_limit()
+    {
+        var artwork = await Import(Circle.Replace("0\nENDSEC", "0\nLINE\n10\n0\n20\n0\n11\n0.1\n21\n0\n0\nENDSEC"), new(.05, 10));
+        Assert.Equal(2, artwork.Contours.Count);
+        Assert.Throws<InvalidOperationException>(() => new ArtworkPlanningService().Prepare(artwork, Setup, new("test", 20, .01), Model));
+    }
+
+    [Fact]
+    public void Exact_polyline_preserves_full_projection_budget()
+    {
+        var artwork = new ArtworkDocument("line", [[new(new(0), new(0)), new(new(1), new(1))]], []);
+        var prepared = new ArtworkPlanningService().Prepare(artwork, Setup, new("test", 20, .2), Model);
+        Assert.Equal(0, prepared.Plan.ArtworkProvenance!.CadErrorBoundMm);
+        Assert.Equal(.2, prepared.Plan.ArtworkProvenance.ProjectionToleranceMm);
+        Assert.Equal(400, prepared.Layout.Scale);
+    }
+
+    private static async Task<ArtworkDocument> Import(string text, ImportOptions? options = null)
+    {
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, text);
+            return await new ArtworkImportService().ImportAsync(path, CancellationToken.None, options);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private static double Distance(PaperPoint p, PaperPoint a, PaperPoint b)
+    {
+        var dx = b.U.Value - a.U.Value;
+        var dy = b.V.Value - a.V.Value;
+        var t = Math.Clamp(((p.U.Value - a.U.Value) * dx + (p.V.Value - a.V.Value) * dy) / (dx * dx + dy * dy), 0, 1);
+        return Math.Sqrt(Math.Pow(p.U.Value - a.U.Value - t * dx, 2) + Math.Pow(p.V.Value - a.V.Value - t * dy, 2));
+    }
+}

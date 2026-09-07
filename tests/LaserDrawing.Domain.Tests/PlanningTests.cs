@@ -7,6 +7,17 @@ public class PlanningTests
     private static PaperSetup Setup => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     [Fact]
+    public void Layout_reports_scale_and_reserves_error_margin()
+    {
+        var layout = ArtworkLayout.Fit([[new(new(0), new(0)), new(new(10), new(10))]], Setup, 2);
+        Assert.Equal(59.6, layout.Scale);
+        Assert.Equal(-298, layout.Contours[0][0].V.Value);
+        Assert.Equal(298, layout.Contours[0][1].V.Value);
+        Assert.Throws<InvalidOperationException>(() => ArtworkLayout.Fit(layout.Contours, Setup, 300));
+        Assert.Throws<InvalidOperationException>(() => ArtworkLayout.Fit(layout.Contours, Setup, double.NaN));
+    }
+
+    [Fact]
     public void Planner_rejects_zero_length_and_out_of_paper_paths()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));

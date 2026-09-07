@@ -38,6 +38,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     private PatternCard? _selectedPattern;
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
+    private ArtworkLayoutResult? _preparedLayout;
     private ArtworkDocument? _customArtwork;
     private PointCollection _previewPoints = [];
     private Geometry _previewGeometry = Geometry.Empty;
@@ -514,11 +515,18 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
                 throw new InvalidOperationException("未加载经 P0 批准的机构标定；machine.json 配置完成前不允许规划或真实运动。" );
             var setup = BuildSetup();
             var recipe = Recipe();
-            var laidOutArtwork = ArtworkLayout.FitContours(artwork, setup);
-            var plan = new TrajectoryPlanner(_kinematics).PlanContours(laidOutArtwork, setup, recipe);
-            var result = await _coordinator.CheckAsync(setup, recipe, plan, OperatorConfirmed, CancellationToken.None);
+            var source = PatternSource == "自定义图案" ? _customArtwork! : new ArtworkDocument("内置图案", artwork, []);
+            var confirmed = OperatorConfirmed;
+            var prepared = await Task.Run(() => new ArtworkPlanningService().Prepare(source, setup, recipe, _kinematics));
+            if (version != _precheckVersion) return;
+            var plan = prepared.Plan;
+            var result = await _coordinator.CheckAsync(setup, recipe, plan, confirmed, CancellationToken.None);
             if (version != _precheckVersion) return;
             _plan = plan;
+            _preparedLayout = prepared.Layout;
+            if (PatternSource == "自定义图案") _customArtwork = prepared.Artwork;
+            UpdatePreview(prepared.Layout.Contours);
+            NotifyArtworkProperties();
             Failures = result.Failures;
             CanStart = result.Passed;
             HasPrechecked = true;
@@ -745,6 +753,8 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         _precheckVersion++;
         _plan = null;
+        _preparedLayout = null;
+        NotifyArtworkProperties();
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
@@ -816,7 +826,7 @@ public sealed class MainWindowViewModel : INotifyPropertyChanged
     {
         try
         {
-            artwork = ArtworkLayout.FitContours(CurrentArtwork(), BuildSetup());
+            artwork = _preparedLayout?.Contours ?? ArtworkLayout.FitContours(CurrentArtwork(), BuildSetup());
             error = null;
             return true;
         }

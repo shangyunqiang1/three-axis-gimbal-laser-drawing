@@ -9,6 +9,68 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowViewModelTests
 {
+    [Fact]
+    public async Task Custom_precheck_refines_captured_curve_and_displays_prepared_dimensions()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default))
+        { OperatorConfirmed = true, Width = "400", Height = "400", SegmentTolerance = "0.2" };
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n");
+            await viewModel.ImportCadAsync(path);
+            var initialCount = viewModel.PreviewPoints.Count;
+            File.Delete(path);
+            await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+            Assert.True(viewModel.CanStart, string.Join(" ", viewModel.Failures));
+            Assert.True(viewModel.PreviewPoints.Count > initialCount);
+            Assert.Contains("399.80", viewModel.DrawingSize);
+            viewModel.Width = "300";
+            Assert.False(viewModel.CanStart);
+            Assert.DoesNotContain("399.80", viewModel.DrawingSize);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Editing_parameters_during_background_planning_discards_the_result()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        using var model = new BlockingModel();
+        var viewModel = new MainWindowViewModel(coordinator, kinematics: model) { OperatorConfirmed = true };
+        var precheck = ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        try
+        {
+            await model.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            viewModel.Width = "300";
+        }
+        finally { model.Release.Set(); }
+        await precheck;
+        Assert.False(viewModel.HasPrechecked);
+        Assert.False(viewModel.CanStart);
+    }
+
+    private sealed class BlockingModel : IKinematicsModel, IDisposable
+    {
+        private readonly DemoKinematicsModel _inner = new(SoftLimits.Default);
+        public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public ManualResetEventSlim Release { get; } = new();
+        public string ModelVersion => _inner.ModelVersion;
+        public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
+        {
+            Entered.TrySetResult();
+            if (!Release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException();
+            return _inner.Inverse(point, previous);
+        }
+        public KinematicsResult<PaperPoint> Forward(AxisPoint axes) => _inner.Forward(axes);
+        public void Dispose() => Release.Dispose();
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("-")]

@@ -32,7 +32,13 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
             double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value));
 }
 
-public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration);
+public sealed record ArtworkPlanProvenance(string? SourceSha256, double LayoutScale,
+    double CadErrorBoundMm, double ProjectionToleranceMm, double RequestedToleranceMm);
+
+public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration)
+{
+    public ArtworkPlanProvenance? ArtworkProvenance { get; init; }
+}
 
 public interface IKinematicsModel
 {

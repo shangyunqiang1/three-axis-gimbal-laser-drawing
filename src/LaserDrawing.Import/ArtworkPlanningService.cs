@@ -1,0 +1,47 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using LaserDrawing.Domain;
+
+namespace LaserDrawing.Import;
+
+public sealed record PreparedArtworkPlan(ArtworkDocument Artwork, ArtworkLayoutResult Layout, PlanSnapshot Plan);
+
+/// <summary>Budgets source approximation in paper units before planning axis interpolation.</summary>
+public sealed class ArtworkPlanningService
+{
+    public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
+        IKinematicsModel kinematics, CancellationToken cancellationToken = default)
+    {
+        var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
+        if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        if (!artwork.IsUsable) throw new InvalidOperationException("CAD 源不包含可规划的有效轮廓。");
+        if (artwork.Source is not null && artwork.TessellationOptions is null)
+            throw new InvalidOperationException("CAD 源缺少曲线离散参数。");
+        var cadBudget = artwork.Source is null ? 0 : recipe.SegmentToleranceMm / 2;
+        var current = artwork;
+        for (var attempt = 0; attempt < 8; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var layout = ArtworkLayout.Fit(current.Contours, setup, cadBudget);
+            var cadError = current.Source is null ? 0 : layout.Scale * current.TessellationOptions!.CurveChordToleranceMm;
+            if (double.IsFinite(cadError) && cadError <= cadBudget)
+            {
+                var projectionTolerance = recipe.SegmentToleranceMm - cadError;
+                var plan = new TrajectoryPlanner(kinematics).PlanContours(layout.Contours, setup,
+                    recipe with { SegmentToleranceMm = projectionTolerance });
+                var provenance = new ArtworkPlanProvenance(current.Source?.Sha256, layout.Scale,
+                    cadError, projectionTolerance, recipe.SegmentToleranceMm);
+                var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
+                    { PlanHash = plan.Hash, Recipe = recipe, Provenance = provenance })));
+                return new(current, layout, plan with { Hash = hash, ArtworkProvenance = provenance });
+            }
+            var options = current.TessellationOptions! with { CurveChordToleranceMm = cadBudget / layout.Scale / 2 };
+            var refined = new ArtworkImportService().Retessellate(current, options, cancellationToken);
+            if (!refined.IsUsable || refined.Issues.Except(artwork.Issues).Any() || refined.Contours.Count != artwork.Contours.Count)
+                throw new InvalidOperationException("缩放后无法在曲线点数限制内满足容差：" +
+                    string.Join(" ", refined.Issues.Select(issue => issue.Message)));
+            current = refined;
+        }
+        throw new InvalidOperationException("CAD 缩放与离散未能收敛到纸面容差，请检查图案尺寸或调整容差。");
+    }
+}

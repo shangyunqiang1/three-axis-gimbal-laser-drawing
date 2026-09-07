@@ -1,0 +1,208 @@
+using LaserDrawing.Domain;
+
+namespace LaserDrawing.Import;
+
+public sealed class SplineTessellationLimitException(string message) : InvalidOperationException(message);
+
+/// <summary>Converts planar polynomial and rational B-splines into polylines with a geometric error bound.</summary>
+public static class SplineTessellator
+{
+    private const int MaximumSubdivisionDepth = 64;
+
+    public static IReadOnlyList<IReadOnlyList<PaperPoint>> Tessellate(
+        IReadOnlyList<PaperPoint> controlPoints,
+        IReadOnlyList<double> knots,
+        int degree,
+        IReadOnlyList<double>? weights,
+        double toleranceMm,
+        int maxPoints)
+    {
+        Validate(controlPoints, knots, degree, weights, toleranceMm, maxPoints);
+
+        var points = controlPoints.Select((point, index) => new HomogeneousPoint(
+            point.U.Value * (weights?[index] ?? 1), point.V.Value * (weights?[index] ?? 1), weights?[index] ?? 1)).ToList();
+        var refinedKnots = knots.ToList();
+        var domainStart = refinedKnots[degree];
+        var domainEnd = refinedKnots[points.Count];
+        var discontinuities = knots.Where(knot => knot > domainStart && knot < domainEnd && Multiplicity(knots, knot) >= degree + 1).ToHashSet();
+
+        // Raising every domain break to p + 1 turns every non-zero knot span into a rational Bezier segment.
+        // This includes non-clamped domain ends: their original control polygon is not a Bezier polygon.
+        foreach (var knot in DomainBreaks(refinedKnots, domainStart, domainEnd).ToArray())
+            while (Multiplicity(refinedKnots, knot) < degree + 1)
+                InsertKnot(points, refinedKnots, degree, knot, domainStart, domainEnd);
+
+        var contours = new List<IReadOnlyList<PaperPoint>>();
+        List<PaperPoint>? contour = null;
+        var emitted = 0;
+
+        for (var span = degree; span < points.Count; span++)
+        {
+            if (refinedKnots[span] >= refinedKnots[span + 1]) continue;
+            if (refinedKnots[span] < domainStart || refinedKnots[span + 1] > domainEnd) continue;
+
+            var startsDiscontinuity = contour is null || discontinuities.Contains(refinedKnots[span]);
+            if (startsDiscontinuity)
+            {
+                contour = [];
+                contours.Add(contour);
+            }
+
+            var bezier = points.GetRange(span - degree, degree + 1);
+            var currentContour = contour!;
+            AppendBezier(bezier, currentContour, toleranceMm, ref emitted, maxPoints, 0, appendStart: currentContour.Count == 0);
+        }
+
+        if (contours.Count == 0)
+            throw new InvalidOperationException("样条在有效参数域内没有非零节点区间。");
+        return contours;
+    }
+
+    private static void Validate(IReadOnlyList<PaperPoint>? controlPoints, IReadOnlyList<double>? knots, int degree, IReadOnlyList<double>? weights, double toleranceMm, int maxPoints)
+    {
+        if (controlPoints is null || knots is null) throw new InvalidOperationException("样条控制点和节点矢量不能为空。");
+        if (degree is < 1 or > 8) throw new InvalidOperationException("样条次数必须在 1 到 8 之间。");
+        if (controlPoints.Count < degree + 1) throw new InvalidOperationException("样条控制点数量不足以支持该次数。");
+        if (knots.Count != controlPoints.Count + degree + 1) throw new InvalidOperationException("样条节点数量必须等于控制点数量加次数加一。");
+        if (!double.IsFinite(toleranceMm) || toleranceMm <= 0) throw new InvalidOperationException("样条离散容差必须为正的有限数值。");
+        if (maxPoints < 2) throw new InvalidOperationException("样条离散点上限至少必须为 2。");
+        if (controlPoints.Any(point => !double.IsFinite(point.U.Value) || !double.IsFinite(point.V.Value))) throw new InvalidOperationException("样条控制点必须为有限坐标。");
+        if (knots.Any(value => !double.IsFinite(value)) || knots.Zip(knots.Skip(1), (left, right) => left > right).Any(value => value)) throw new InvalidOperationException("样条节点必须是非递减的有限数值。");
+        if (weights is not null && (weights.Count != controlPoints.Count || weights.Any(value => !double.IsFinite(value) || value <= 0))) throw new InvalidOperationException("有理样条权重必须与控制点数量一致且为正的有限数值。");
+
+        var domainStart = knots[degree];
+        var domainEnd = knots[controlPoints.Count];
+        if (domainEnd <= domainStart) throw new InvalidOperationException("样条有效参数域必须有正长度。");
+        foreach (var value in knots.Distinct())
+            if (Multiplicity(knots, value) > degree + 1) throw new InvalidOperationException("样条节点重数不能超过次数加一。");
+    }
+
+    private static IEnumerable<double> DomainBreaks(IReadOnlyList<double> knots, double domainStart, double domainEnd) =>
+        knots.Where(value => value >= domainStart && value <= domainEnd).Distinct();
+
+    private static int Multiplicity(IReadOnlyList<double> knots, double value) => knots.Count(knot => knot == value);
+
+    private static void InsertKnot(List<HomogeneousPoint> points, List<double> knots, int degree, double parameter, double domainStart, double domainEnd)
+    {
+        var n = points.Count - 1;
+        var multiplicity = Multiplicity(knots, parameter);
+        var span = FindInsertionSpan(knots, parameter, degree, n, domainStart, domainEnd);
+        if (multiplicity >= degree + 1) throw new InvalidOperationException("样条节点插入超过了允许的节点重数。");
+
+        var result = new HomogeneousPoint[points.Count + 1];
+        for (var index = 0; index <= span - degree; index++) result[index] = points[index];
+        for (var index = span - multiplicity; index <= n; index++) result[index + 1] = points[index];
+        for (var index = span - degree + 1; index <= span - multiplicity; index++)
+        {
+            var denominator = knots[index + degree] - knots[index];
+            if (denominator <= 0 || !double.IsFinite(denominator)) throw new InvalidOperationException("样条节点无法形成有效的插值区间。");
+            var alpha = (parameter - knots[index]) / denominator;
+            result[index] = HomogeneousPoint.Lerp(points[index - 1], points[index], alpha);
+        }
+
+        points.Clear();
+        points.AddRange(result);
+        knots.Insert(span + 1, parameter);
+    }
+
+    private static int FindInsertionSpan(IReadOnlyList<double> knots, double parameter, int degree, int n, double domainStart, double domainEnd)
+    {
+        var last = LastIndexOf(knots, parameter);
+        if (parameter == domainEnd && parameter != domainStart)
+        {
+            // At a non-clamped right endpoint the last occurrence is n + 1, not n.  That is
+            // the insertion span required by the standard knot-insertion recurrence.
+            if (last == n + 1) return last;
+            if (last > n + 1) return n;
+        }
+        if (parameter == domainStart && last >= degree) return last;
+        return Math.Min(last, n);
+    }
+
+    private static int LastIndexOf(IReadOnlyList<double> values, double value)
+    {
+        for (var index = values.Count - 1; index >= 0; index--)
+            if (values[index] == value) return index;
+        throw new InvalidOperationException("样条节点插入参数不在节点矢量中。");
+    }
+
+    private static void AppendBezier(IReadOnlyList<HomogeneousPoint> controlPoints, List<PaperPoint> destination, double toleranceMm, ref int emitted, int maxPoints, int depth, bool appendStart)
+    {
+        if (IsFlatEnough(controlPoints, toleranceMm))
+        {
+            if (appendStart) AppendPoint(controlPoints[0], destination, ref emitted, maxPoints);
+            AppendPoint(controlPoints[^1], destination, ref emitted, maxPoints);
+            return;
+        }
+        if (depth >= MaximumSubdivisionDepth)
+            throw new SplineTessellationLimitException($"样条在 {MaximumSubdivisionDepth} 层细分后仍不能满足 {toleranceMm} mm 误差界。");
+
+        var (left, right) = Split(controlPoints);
+        AppendBezier(left, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart);
+        AppendBezier(right, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart: false);
+    }
+
+    private static void AppendPoint(HomogeneousPoint point, List<PaperPoint> destination, ref int emitted, int maxPoints)
+    {
+        if (++emitted > maxPoints) throw new SplineTessellationLimitException($"样条在指定误差界下需要超过 {maxPoints} 个离散点。");
+        destination.Add(point.ToPaperPoint());
+    }
+
+    private static bool IsFlatEnough(IReadOnlyList<HomogeneousPoint> controlPoints, double toleranceMm)
+    {
+        var start = controlPoints[0].ToCartesian();
+        var end = controlPoints[^1].ToCartesian();
+        return controlPoints.All(point => DistanceToSegment(point.ToCartesian(), start, end) <= toleranceMm);
+    }
+
+    private static double DistanceToSegment((double X, double Y) point, (double X, double Y) start, (double X, double Y) end)
+    {
+        var dx = end.X - start.X;
+        var dy = end.Y - start.Y;
+        var lengthSquared = dx * dx + dy * dy;
+        if (lengthSquared == 0) return Math.Sqrt((point.X - start.X) * (point.X - start.X) + (point.Y - start.Y) * (point.Y - start.Y));
+        var t = Math.Clamp(((point.X - start.X) * dx + (point.Y - start.Y) * dy) / lengthSquared, 0, 1);
+        var x = start.X + t * dx;
+        var y = start.Y + t * dy;
+        return Math.Sqrt((point.X - x) * (point.X - x) + (point.Y - y) * (point.Y - y));
+    }
+
+    private static (IReadOnlyList<HomogeneousPoint> Left, IReadOnlyList<HomogeneousPoint> Right) Split(IReadOnlyList<HomogeneousPoint> controlPoints)
+    {
+        var count = controlPoints.Count;
+        var triangle = controlPoints.ToArray();
+        var left = new HomogeneousPoint[count];
+        var right = new HomogeneousPoint[count];
+        left[0] = triangle[0];
+        right[^1] = triangle[^1];
+        for (var level = 1; level < count; level++)
+        {
+            for (var index = 0; index < count - level; index++)
+                triangle[index] = HomogeneousPoint.Lerp(triangle[index], triangle[index + 1], .5);
+            left[level] = triangle[0];
+            right[count - level - 1] = triangle[count - level - 1];
+        }
+        return (left, right);
+    }
+
+    private readonly record struct HomogeneousPoint(double X, double Y, double W)
+    {
+        public static HomogeneousPoint Lerp(HomogeneousPoint left, HomogeneousPoint right, double amount) =>
+            new(left.X + (right.X - left.X) * amount, left.Y + (right.Y - left.Y) * amount, left.W + (right.W - left.W) * amount);
+
+        public (double X, double Y) ToCartesian()
+        {
+            if (!double.IsFinite(W) || W <= 0 || !double.IsFinite(X) || !double.IsFinite(Y)) throw new InvalidOperationException("有理样条细分产生了无效的齐次坐标。");
+            var x = X / W;
+            var y = Y / W;
+            if (!double.IsFinite(x) || !double.IsFinite(y)) throw new InvalidOperationException("有理样条细分产生了无效的笛卡尔坐标。");
+            return (x, y);
+        }
+
+        public PaperPoint ToPaperPoint()
+        {
+            var (x, y) = ToCartesian();
+            return new PaperPoint(new Millimeters(x), new Millimeters(y));
+        }
+    }
+}
