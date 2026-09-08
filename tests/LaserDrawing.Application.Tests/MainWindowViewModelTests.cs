@@ -10,6 +10,29 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowViewModelTests
 {
+    [Theory]
+    [InlineData("PaperDistance")]
+    [InlineData("Width")]
+    [InlineData("Height")]
+    [InlineData("CenterX")]
+    [InlineData("VerticalOffset")]
+    public async Task Paper_parameters_reject_ambiguous_comma_numbers(string property)
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
+        { Operator = { OperatorConfirmed = true } };
+
+        typeof(OperatorViewModel).GetProperty(property)!.SetValue(viewModel.Operator, "1,2");
+
+        Assert.Equal("纸面参数无效", viewModel.Operator.DrawingSize);
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+        Assert.False(viewModel.Operator.CanStart);
+        Assert.NotEmpty(viewModel.Operator.Failures);
+    }
+
     [Fact]
     public async Task Custom_precheck_refines_captured_curve_and_displays_prepared_dimensions()
     {

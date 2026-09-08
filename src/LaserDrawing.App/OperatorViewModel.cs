@@ -573,7 +573,10 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), KinematicsModelVersion ?? "preview");
     private Recipe Recipe() => CurrentRecipe;
-    private static double Parse(string value) => double.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
+    private static double Parse(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
+        System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
+            ? number
+            : throw new FormatException("纸面参数必须是有限数值，请使用小数点（例如 12.5），不要使用逗号。");
     private static double ParseRecipeValue(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
         System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
