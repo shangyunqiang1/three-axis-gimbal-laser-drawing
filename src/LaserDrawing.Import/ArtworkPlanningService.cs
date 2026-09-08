@@ -1,14 +1,15 @@
 using System.Security.Cryptography;
 using System.Text.Json;
+using LaserDrawing.Application;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.Import;
 
-public sealed record PreparedArtworkPlan(ArtworkDocument Artwork, ArtworkLayoutResult Layout, PlanSnapshot Plan);
-
 /// <summary>Budgets source approximation in paper units before planning axis interpolation.</summary>
-public sealed class ArtworkPlanningService
+public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator = null) : IArtworkPlanner
 {
+    private readonly IArtworkRetessellator _retessellator = retessellator ?? new ArtworkImportService();
+
     public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
         IKinematicsModel kinematics, CancellationToken cancellationToken = default)
     {
@@ -39,7 +40,7 @@ public sealed class ArtworkPlanningService
                 return new(current, layout, plan with { Hash = hash, ArtworkProvenance = provenance });
             }
             var options = current.TessellationOptions! with { CurveChordToleranceMm = cadBudget / layout.Scale / 2 };
-            var refined = new ArtworkImportService().Retessellate(current, options, cancellationToken);
+            var refined = _retessellator.Retessellate(current, options, cancellationToken);
             if (!refined.IsUsable || refined.Issues.Except(artwork.Issues).Any() || refined.Contours.Count != artwork.Contours.Count)
                 throw new InvalidOperationException("缩放后无法在曲线点数限制内满足容差：" +
                     string.Join(" ", refined.Issues.Select(issue => issue.Message)));

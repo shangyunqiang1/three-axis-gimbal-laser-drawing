@@ -1,3 +1,4 @@
+using LaserDrawing.Import;
 using System.IO;
 using LaserDrawing.App;
 using LaserDrawing.Application;
@@ -15,22 +16,23 @@ public sealed class MainWindowViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default))
-        { OperatorConfirmed = true, Width = "400", Height = "400", SegmentTolerance = "0.2" };
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
+        { Operator = { OperatorConfirmed = true, Width = "400", Height = "400", SegmentTolerance = "0.2" } };
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
         try
         {
             await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n");
-            await viewModel.ImportCadAsync(path);
-            var initialCount = viewModel.PreviewPoints.Count;
+            await viewModel.Operator.ImportCadAsync(path);
+            var initialCount = viewModel.Operator.PreviewPoints.Count;
             File.Delete(path);
-            await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
-            Assert.True(viewModel.CanStart, string.Join(" ", viewModel.Failures));
-            Assert.True(viewModel.PreviewPoints.Count > initialCount);
-            Assert.Contains("399.80", viewModel.DrawingSize);
-            viewModel.Width = "300";
-            Assert.False(viewModel.CanStart);
-            Assert.DoesNotContain("399.80", viewModel.DrawingSize);
+            await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+            Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+            Assert.True(viewModel.Operator.PreviewPoints.Count > initialCount);
+            Assert.Contains("399.80", viewModel.Operator.DrawingSize);
+            viewModel.Operator.Width = "300";
+            Assert.False(viewModel.Operator.CanStart);
+            Assert.DoesNotContain("399.80", viewModel.Operator.DrawingSize);
         }
         finally { File.Delete(path); }
     }
@@ -42,17 +44,18 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         using var model = new BlockingModel();
-        var viewModel = new MainWindowViewModel(coordinator, kinematics: model) { OperatorConfirmed = true };
-        var precheck = ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, model)) { Operator = { OperatorConfirmed = true } };
+        var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         try
         {
             await model.Entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            viewModel.Width = "300";
+            viewModel.Operator.Width = "300";
         }
         finally { model.Release.Set(); }
         await precheck;
-        Assert.False(viewModel.HasPrechecked);
-        Assert.False(viewModel.CanStart);
+        Assert.False(viewModel.Operator.HasPrechecked);
+        Assert.False(viewModel.Operator.CanStart);
     }
 
     private sealed class BlockingModel : IKinematicsModel, IDisposable
@@ -79,12 +82,13 @@ public sealed class MainWindowViewModelTests
     public async Task Partially_edited_recipe_is_displayable_but_cannot_pass_precheck(string value)
     {
         await using var controller = new SimulatedMotionController();
-        var viewModel = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService()),
-            kinematics: new DemoKinematicsModel(SoftLimits.Default)) { DrawingSpeed = value, OperatorConfirmed = true };
-        Assert.Contains("参数有效", viewModel.TheoreticalDrawingDuration);
-        Assert.NotEmpty(viewModel.CurrentRecipe.Validate());
-        await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
-        Assert.False(viewModel.CanStart);
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { DrawingSpeed = value, OperatorConfirmed = true } };
+        Assert.Contains("参数有效", viewModel.Operator.TheoreticalDrawingDuration);
+        Assert.NotEmpty(viewModel.Operator.CurrentRecipe.Validate());
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+        Assert.False(viewModel.Operator.CanStart);
     }
 
     [Fact]
@@ -93,18 +97,19 @@ public sealed class MainWindowViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default)) { OperatorConfirmed = true };
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { OperatorConfirmed = true } };
         var notifications = 0;
-        viewModel.StartCommand.CanExecuteChanged += (_, _) => notifications++;
-        await ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
-        Assert.True(viewModel.CanStart);
-        Assert.True(viewModel.StartCommand.CanExecute(null));
+        viewModel.Operator.StartCommand.CanExecuteChanged += (_, _) => notifications++;
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+        Assert.True(viewModel.Operator.CanStart);
+        Assert.True(viewModel.Operator.StartCommand.CanExecute(null));
         Assert.True(notifications > 0);
-        viewModel.PatternSource = "自定义图案";
-        Assert.False(viewModel.CanStart);
-        Assert.False(viewModel.HasPrechecked);
-        Assert.False(viewModel.StartCommand.CanExecute(null));
-        await ((AsyncCommand)viewModel.StartCommand).ExecuteAsync();
+        viewModel.Operator.PatternSource = "自定义图案";
+        Assert.False(viewModel.Operator.CanStart);
+        Assert.False(viewModel.Operator.HasPrechecked);
+        Assert.False(viewModel.Operator.StartCommand.CanExecute(null));
+        await ((AsyncCommand)viewModel.Operator.StartCommand).ExecuteAsync();
         Assert.Equal(JobState.Ready, coordinator.State);
     }
 
@@ -112,56 +117,60 @@ public sealed class MainWindowViewModelTests
     public async Task Desktop_navigation_exposes_demo_roles_patterns_and_engineer_tabs()
     {
         await using var controller = new SimulatedMotionController();
-        var viewModel = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService()));
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
 
         Assert.True(viewModel.IsOperator);
-        Assert.Equal(5, viewModel.Patterns.Count);
-        Assert.Equal(8, viewModel.EngineerTabs.Count);
-        Assert.Equal(3, viewModel.Recipes.Count);
-        Assert.False(viewModel.OperatorConfirmed);
-        Assert.Equal(11, viewModel.Patterns[0].Points.Count);
-        Assert.Equal(viewModel.Patterns[0].Points.Max(point => point.V.Value), viewModel.Patterns[0].Points[0].V.Value);
-        Assert.Contains("理论绘制时长", viewModel.TheoreticalDrawingDuration);
+        Assert.Equal(5, viewModel.Operator.Patterns.Count);
+        Assert.Equal(8, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Equal(3, viewModel.Operator.Recipes.Count);
+        Assert.False(viewModel.Operator.OperatorConfirmed);
+        Assert.Equal(11, viewModel.Operator.Patterns[0].Points.Count);
+        Assert.Equal(viewModel.Operator.Patterns[0].Points.Max(point => point.V.Value), viewModel.Operator.Patterns[0].Points[0].V.Value);
+        Assert.Contains("理论绘制时长", viewModel.Operator.TheoreticalDrawingDuration);
 
-        viewModel.SelectPatternCommand.Execute(viewModel.Patterns[3]);
-        Assert.Equal("爱心", viewModel.SelectedPattern?.Name);
-        Assert.Equal("内置图案", viewModel.PatternSource);
-        Assert.NotEmpty(viewModel.PreviewPoints);
+        viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[3]);
+        Assert.Equal("爱心", viewModel.Operator.SelectedPattern?.Name);
+        Assert.Equal("内置图案", viewModel.Operator.PatternSource);
+        Assert.NotEmpty(viewModel.Operator.PreviewPoints);
 
         viewModel.SelectRoleCommand.Execute("设备工程师");
-        viewModel.SelectEngineerTabCommand.Execute("机构标定");
+        viewModel.Engineer.SelectEngineerTabCommand.Execute("机构标定");
         Assert.True(viewModel.IsEngineer);
-        Assert.Equal("机构标定", viewModel.EngineerTab);
-        Assert.Contains("P0", viewModel.EngineerTabDescription);
-        Assert.Equal(4, viewModel.EngineerDetailRows.Count);
-        foreach (var tab in viewModel.EngineerTabs)
+        Assert.Equal("机构标定", viewModel.Engineer.EngineerTab);
+        Assert.Contains("P0", viewModel.Engineer.EngineerTabDescription);
+        Assert.Equal(4, viewModel.Engineer.EngineerDetailRows.Count);
+        foreach (var tab in viewModel.Engineer.EngineerTabs)
         {
-            viewModel.SelectEngineerTabCommand.Execute(tab);
-            Assert.Equal(4, viewModel.EngineerDetailRows.Count);
+            viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
+            Assert.Equal(4, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
-        viewModel.SelectRecipeCommand.Execute("精细");
-        Assert.Equal("精细", viewModel.SelectedRecipeName);
-        Assert.Equal(80, viewModel.CurrentRecipe.DrawingSpeedMmPerSecond);
-        Assert.Equal(.10, viewModel.CurrentRecipe.SegmentToleranceMm);
-        viewModel.DrawingSpeed = "95.50";
-        Assert.Equal(95.5, viewModel.CurrentRecipe.DrawingSpeedMmPerSecond);
+        viewModel.Operator.SelectRecipeCommand.Execute("精细");
+        Assert.Equal("精细", viewModel.Operator.SelectedRecipeName);
+        Assert.Equal(80, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
+        Assert.Equal(.10, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
+        viewModel.Operator.DrawingSpeed = "95.50";
+        Assert.Equal(95.5, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
 
         viewModel.SelectRoleCommand.Execute("维护管理员");
         Assert.True(viewModel.IsAdministrator);
-        foreach (var tab in viewModel.AdministratorTabs)
+        foreach (var tab in viewModel.Maintenance.AdministratorTabs)
         {
-            viewModel.SelectAdministratorTabCommand.Execute(tab);
-            Assert.Equal(4, viewModel.AdministratorDetailRows.Count);
+            viewModel.Maintenance.SelectAdministratorTabCommand.Execute(tab);
+            Assert.Equal(4, viewModel.Maintenance.AdministratorDetailRows.Count);
         }
-        Assert.Equal("配置备份", viewModel.AdministratorTab);
+        Assert.Equal("配置备份", viewModel.Maintenance.AdministratorTab);
     }
 
     [Fact]
     public async Task Switching_back_to_custom_source_restores_its_preview()
     {
         await using var controller = new SimulatedMotionController();
-        var viewModel = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService()));
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
         var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
         await File.WriteAllTextAsync(path, """
             0
@@ -185,17 +194,17 @@ public sealed class MainWindowViewModelTests
             """);
         try
         {
-            await viewModel.ImportCadAsync(path);
-            Assert.Equal("自定义图案", viewModel.PatternSource);
-            Assert.Equal(2, viewModel.PreviewPoints.Count);
+            await viewModel.Operator.ImportCadAsync(path);
+            Assert.Equal("自定义图案", viewModel.Operator.PatternSource);
+            Assert.Equal(2, viewModel.Operator.PreviewPoints.Count);
 
-            viewModel.SelectPatternCommand.Execute(viewModel.Patterns[1]);
-            Assert.Equal("内置图案", viewModel.PatternSource);
-            Assert.NotEqual(2, viewModel.PreviewPoints.Count);
+            viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[1]);
+            Assert.Equal("内置图案", viewModel.Operator.PatternSource);
+            Assert.NotEqual(2, viewModel.Operator.PreviewPoints.Count);
 
-            viewModel.SelectPatternSourceCommand.Execute("自定义图案");
-            Assert.Equal(2, viewModel.PreviewPoints.Count);
-            Assert.False(viewModel.CanStart);
+            viewModel.Operator.SelectPatternSourceCommand.Execute("自定义图案");
+            Assert.Equal(2, viewModel.Operator.PreviewPoints.Count);
+            Assert.False(viewModel.Operator.CanStart);
         }
         finally { File.Delete(path); }
     }
@@ -207,19 +216,20 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.BlockReads = true;
-        var viewModel = new MainWindowViewModel(coordinator, kinematics: new DemoKinematicsModel(SoftLimits.Default))
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
         {
-            OperatorConfirmed = true
+            Operator = { OperatorConfirmed = true }
         };
 
-        var precheck = ((AsyncCommand)viewModel.PrecheckCommand).ExecuteAsync();
+        var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        viewModel.OperatorConfirmed = false;
+        viewModel.Operator.OperatorConfirmed = false;
         controller.ReleaseRead();
         await precheck;
 
-        Assert.False(viewModel.CanStart);
-        Assert.False(viewModel.HasPrechecked);
+        Assert.False(viewModel.Operator.CanStart);
+        Assert.False(viewModel.Operator.HasPrechecked);
     }
 
     [Fact]

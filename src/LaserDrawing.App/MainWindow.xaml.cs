@@ -21,6 +21,6 @@ public partial class MainWindow : Window
             Multiselect = false
         };
         if (dialog.ShowDialog(this) == true && DataContext is MainWindowViewModel viewModel)
-            await viewModel.ImportCadAsync(dialog.FileName);
+            await viewModel.Operator.ImportCadAsync(dialog.FileName);
     }
 }

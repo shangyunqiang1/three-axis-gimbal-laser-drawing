@@ -17,19 +17,19 @@ public sealed class ImportLifecycleTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var importer = new ControlledImporter();
         var vm = Create(coordinator, importer);
-        await ((AsyncCommand)vm.PrecheckCommand).ExecuteAsync();
-        Assert.True(vm.CanStart);
-        var import = vm.ImportCadAsync("new.dxf");
-        Assert.False(vm.CanStart);
-        Assert.True(vm.IsImporting);
-        await ((AsyncCommand)vm.PrecheckCommand).ExecuteAsync();
-        Assert.False(vm.CanStart);
-        Assert.Contains("正在导入", Assert.Single(vm.Failures));
+        await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
+        Assert.True(vm.Operator.CanStart);
+        var import = vm.Operator.ImportCadAsync("new.dxf");
+        Assert.False(vm.Operator.CanStart);
+        Assert.True(vm.Operator.IsImporting);
+        await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
+        Assert.False(vm.Operator.CanStart);
+        Assert.Contains("正在导入", Assert.Single(vm.Operator.Failures));
         (await importer.WaitFor("new.dxf")).Result.SetResult(Document("new.dxf"));
         await import;
-        Assert.False(vm.IsImporting);
-        Assert.False(vm.HasPrechecked);
-        Assert.Equal("new.dxf", vm.DrawingName);
+        Assert.False(vm.Operator.IsImporting);
+        Assert.False(vm.Operator.HasPrechecked);
+        Assert.Equal("new.dxf", vm.Operator.DrawingName);
     }
 
     [Fact]
@@ -38,19 +38,19 @@ public sealed class ImportLifecycleTests
         await using var controller = new SimulatedMotionController();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
-        var old = vm.ImportCadAsync("old.dxf");
+        var old = vm.Operator.ImportCadAsync("old.dxf");
         var first = await importer.WaitFor("old.dxf");
-        var latest = vm.ImportCadAsync("latest.dxf");
+        var latest = vm.Operator.ImportCadAsync("latest.dxf");
         var second = await importer.WaitFor("latest.dxf");
         Assert.True(first.Token.IsCancellationRequested);
         second.Result.SetResult(Document("latest.dxf"));
         await latest;
-        var message = vm.Message;
+        var message = vm.Operator.Message;
         first.Result.SetResult(Document("old.dxf")); // Deliberately ignores cancellation to exercise stale-result guard.
         await old;
-        Assert.Equal("latest.dxf", vm.DrawingName);
-        Assert.Equal(message, vm.Message);
-        Assert.False(vm.IsImporting);
+        Assert.Equal("latest.dxf", vm.Operator.DrawingName);
+        Assert.Equal(message, vm.Operator.Message);
+        Assert.False(vm.Operator.IsImporting);
     }
 
     [Fact]
@@ -59,15 +59,15 @@ public sealed class ImportLifecycleTests
         await using var controller = new SimulatedMotionController();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
-        var import = vm.ImportCadAsync("old.dxf");
+        var import = vm.Operator.ImportCadAsync("old.dxf");
         var pending = await importer.WaitFor("old.dxf");
-        vm.SelectPatternCommand.Execute(vm.Patterns[3]);
+        vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns[3]);
         Assert.True(pending.Token.IsCancellationRequested);
         pending.Result.SetResult(Document("old.dxf"));
         await import;
-        Assert.Equal("爱心", vm.DrawingName);
-        Assert.Equal("内置图案", vm.PatternSource);
-        Assert.False(vm.IsImporting);
+        Assert.Equal("爱心", vm.Operator.DrawingName);
+        Assert.Equal("内置图案", vm.Operator.PatternSource);
+        Assert.False(vm.Operator.IsImporting);
     }
 
     [Fact]
@@ -76,16 +76,16 @@ public sealed class ImportLifecycleTests
         await using var controller = new SimulatedMotionController();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
-        var import = vm.ImportCadAsync("failure.dxf");
+        var import = vm.Operator.ImportCadAsync("failure.dxf");
         (await importer.WaitFor("failure.dxf")).Result.SetException(new InvalidOperationException("解析器失败"));
         await import;
-        Assert.Contains("解析器失败", vm.Message);
-        Assert.False(vm.IsImporting);
-        Assert.False(vm.CanStart);
+        Assert.Contains("解析器失败", vm.Operator.Message);
+        Assert.False(vm.Operator.IsImporting);
+        Assert.False(vm.Operator.CanStart);
     }
 
     private static MainWindowViewModel Create(JobCoordinator coordinator, IArtworkImporter importer) =>
-        new(coordinator, importer, kinematics: new DemoKinematicsModel(SoftLimits.Default)) { OperatorConfirmed = true };
+        new(coordinator, importer, new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { OperatorConfirmed = true } };
     private static ArtworkDocument Document(string name) => new(name, [[new(new(0), new(0)), new(new(1), new(1))]], []);
 
     private sealed record Request(CancellationToken Token, TaskCompletionSource<ArtworkDocument> Result);

@@ -7,6 +7,7 @@ using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Diagnostics;
 using LaserDrawing.Domain;
 using LaserDrawing.Persistence;
+using LaserDrawing.Import;
 
 namespace LaserDrawing.App;
 
@@ -24,13 +25,20 @@ public partial class App : System.Windows.Application
         _controller = new ZMotionController(machineOptions);
         var coordinator = _coordinator = new JobCoordinator(_controller, new PreflightService());
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
-        var viewModel = new MainWindowViewModel(
-            coordinator,
-            kinematics: machineOptions.Kinematics is { Approved: true } calibration ? new CalibratedKinematicsModel(calibration, SoftLimits.Default) : null,
-            runHistory: new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
-            diagnosticBundleWriter: new DiagnosticBundleWriter(),
-            dataDirectory: dataDirectory,
-            machineOptions: machineOptions);
+        var importer = new ArtworkImportService();
+        var preparation = new JobPreparationService(new ArtworkPlanningService(importer), coordinator,
+            machineOptions.Kinematics is { Approved: true } calibration
+                ? new CalibratedKinematicsModel(calibration, SoftLimits.Default) : null);
+        var maintenance = new MaintenanceService(
+            new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
+            new DiagnosticBundleWriter(), dataDirectory);
+        var configuration = new MachineConfigurationSummary(
+            machineOptions.ControllerModel, machineOptions.Firmware,
+            machineOptions.XAxis, machineOptions.AAxis, machineOptions.BAxis,
+            machineOptions.LaserOutput, machineOptions.LaserActiveHigh,
+            machineOptions.BufferCapacity, machineOptions.HomedStatusMask,
+            machineOptions.IsConnectionConfigured, machineOptions.MotionCommandsApproved);
+        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration);
         new MainWindow(viewModel).Show();
         _ = viewModel.InitializeAsync();
         _deviceMonitor = new DeviceMonitor(coordinator);

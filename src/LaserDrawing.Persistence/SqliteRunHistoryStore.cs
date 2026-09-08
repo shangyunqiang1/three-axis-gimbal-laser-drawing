@@ -1,20 +1,7 @@
 using Microsoft.Data.Sqlite;
+using LaserDrawing.Application;
 
 namespace LaserDrawing.Persistence;
-
-public sealed record RunRecord(
-    string Id,
-    DateTimeOffset OccurredAt,
-    string EventType,
-    string State,
-    string Summary);
-
-public interface IRunHistoryStore
-{
-    Task RecordAsync(RunRecord record, CancellationToken cancellationToken);
-    Task<IReadOnlyList<RunRecord>> GetRecentAsync(int take, CancellationToken cancellationToken);
-    Task<string> CreateBackupAsync(string backupDirectory, CancellationToken cancellationToken);
-}
 
 /// <summary>Local, transactional history for operator jobs and diagnostics. Uses WAL so UI reads do not block writes.</summary>
 public sealed class SqliteRunHistoryStore : IRunHistoryStore

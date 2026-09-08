@@ -1,6 +1,8 @@
+using LaserDrawing.Import;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LaserDrawing.App;
@@ -23,7 +25,9 @@ public sealed class MainWindowRenderingTests
             try
             {
                 var controller = new SimulatedMotionController();
-                var vm = new MainWindowViewModel(new JobCoordinator(controller, new PreflightService())) { CurrentRole = role };
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = role };
                 var window = new MainWindow(vm);
                 var root = (FrameworkElement)window.Content;
                 root.Measure(new Size(width, height));
@@ -35,8 +39,20 @@ public sealed class MainWindowRenderingTests
                 Assert.True(bounds.Width > 0 && bounds.Height > 0);
                 Assert.True(bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= width && bounds.Bottom <= height,
                     $"Software stop is clipped: {bounds} in {width}x{height}");
-                Assert.False(vm.CanStart);
-                Assert.Same(Brushes.SlateGray, vm.ConnectionBrush);
+                Assert.False(vm.Operator.CanStart);
+                Assert.Same(Brushes.SlateGray, vm.Operator.ConnectionBrush);
+                Assert.Same(vm.Operator.StopCommand, stop.Command);
+                foreach (var element in Descendants(root).Prepend(root))
+                {
+                    var values = element.GetLocalValueEnumerator();
+                    while (values.MoveNext())
+                    {
+                        var binding = BindingOperations.GetBindingExpression(element, values.Current.Property);
+                        if (binding is null) continue;
+                        Assert.True(binding.Status is not (BindingStatus.PathError or BindingStatus.UpdateSourceError),
+                            $"Broken role binding {binding.ParentBinding.Path?.Path} on {element.GetType().Name}: {binding.Status}");
+                    }
+                }
                 if (role == "演示操作员")
                 {
                     var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.StartsWith("理论绘制时长"));
@@ -44,7 +60,21 @@ public sealed class MainWindowRenderingTests
                     Assert.True(durationBounds.Bottom < bounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
                         "The duration must remain visible above the fixed stop footer.");
                     Assert.All(Descendants(root).OfType<Button>().Where(button => button.Content?.ToString() == "刷新"),
-                        button => Assert.Same(vm.RefreshCommand, button.Command));
+                        button => Assert.Same(vm.Operator.RefreshCommand, button.Command));
+                }
+                else if (role == "设备工程师")
+                {
+                    var home = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "X 轴回零");
+                    Assert.Same(vm.Engineer.HomeAxisCommand, home.Command);
+                    var tab = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "机构标定");
+                    Assert.Same(vm.Engineer.SelectEngineerTabCommand, tab.Command);
+                }
+                else
+                {
+                    var export = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "导出诊断包");
+                    var backup = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "备份运行记录");
+                    Assert.Same(vm.Maintenance.ExportDiagnosticsCommand, export.Command);
+                    Assert.Same(vm.Maintenance.BackupHistoryCommand, backup.Command);
                 }
 
                 var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
