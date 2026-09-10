@@ -1,6 +1,7 @@
 using LaserDrawing.Import;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
@@ -12,6 +13,124 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowRenderingTests
 {
+    [Fact]
+    public async Task Builtin_pattern_preview_tracks_the_selected_pattern_content()
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(1440, 920));
+                root.Arrange(new Rect(0, 0, 1440, 920));
+                root.UpdateLayout();
+                var preview = Descendants(root).OfType<System.Windows.Shapes.Path>()
+                    .Single(path => BindingOperations.GetBindingExpression(path, System.Windows.Shapes.Path.DataProperty)
+                        ?.ParentBinding.Path?.Path == "Operator.PreviewGeometry");
+
+                foreach (var pattern in vm.Operator.Patterns)
+                {
+                    vm.Operator.SelectPatternCommand.Execute(pattern);
+                    root.UpdateLayout();
+                    Assert.Equal(pattern.Name, vm.Operator.DrawingName);
+                    Assert.Equal(pattern.Points.Count, vm.Operator.PreviewPoints.Count);
+                    Assert.Same(vm.Operator.PreviewGeometry, preview.Data);
+                    var figure = Assert.Single(((PathGeometry)preview.Data).Figures);
+                    var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figure.Segments));
+                    Assert.Equal(pattern.Points.Count - 1, segment.Points.Count);
+                }
+
+                var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns.Single(pattern => pattern.Id == "lotus"));
+                    root.UpdateLayout();
+                    Directory.CreateDirectory(directory);
+                    var bitmap = new RenderTargetBitmap(1440, 920, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(root);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(directory, "内置图案-莲花.png"));
+                    encoder.Save(stream);
+                }
+
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task Paper_setup_inputs_expose_unique_automation_metadata_and_keep_bindings()
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(1440, 920));
+                root.Arrange(new Rect(0, 0, 1440, 920));
+                root.UpdateLayout();
+
+                var expectedInputs = new Dictionary<string, (string Name, string BindingPath)>
+                {
+                    ["PaperDistanceInput"] = ("纸面距离", "Operator.PaperDistance"),
+                    ["PaperWidthInput"] = ("W（宽度）", "Operator.Width"),
+                    ["PaperHeightInput"] = ("H（高度）", "Operator.Height"),
+                    ["PaperCenterXInput"] = ("Xc（中心 X）", "Operator.CenterX"),
+                    ["PaperVerticalOffsetInput"] = ("ΔZ（上下偏移）", "Operator.VerticalOffset")
+                };
+                var paperInputs = Descendants(root).OfType<TextBox>()
+                    .Select(input => new
+                    {
+                        Input = input,
+                        Id = AutomationProperties.GetAutomationId(input),
+                        Name = AutomationProperties.GetName(input)
+                    })
+                    .Where(input => expectedInputs.ContainsKey(input.Id))
+                    .ToArray();
+
+                Assert.Equal(expectedInputs.Count, paperInputs.Length);
+                Assert.Equal(paperInputs.Length, paperInputs.Select(input => input.Id).Distinct().Count());
+                foreach (var paperInput in paperInputs)
+                {
+                    var expected = expectedInputs[paperInput.Id];
+                    Assert.Equal(expected.Name, paperInput.Name);
+                    var binding = BindingOperations.GetBindingExpression(paperInput.Input, TextBox.TextProperty);
+                    Assert.NotNull(binding);
+                    Assert.Equal(expected.BindingPath, binding.ParentBinding.Path?.Path);
+                    Assert.True(binding.Status is not (BindingStatus.PathError or BindingStatus.UpdateSourceError),
+                        $"Broken paper setup binding {expected.BindingPath}: {binding.Status}");
+                }
+
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
     [Theory]
     [InlineData("演示操作员", 1440, 920)]
     [InlineData("演示操作员", 1160, 720)]

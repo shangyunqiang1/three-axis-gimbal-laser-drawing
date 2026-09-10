@@ -41,11 +41,24 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
             }
             var options = current.TessellationOptions! with { CurveChordToleranceMm = cadBudget / layout.Scale / 2 };
             var refined = _retessellator.Retessellate(current, options, cancellationToken);
-            if (!refined.IsUsable || refined.Issues.Except(artwork.Issues).Any() || refined.Contours.Count != artwork.Contours.Count)
-                throw new InvalidOperationException("缩放后无法在曲线点数限制内满足容差：" +
-                    string.Join(" ", refined.Issues.Select(issue => issue.Message)));
+            ValidateRetessellationResult(current, refined);
             current = refined;
         }
         throw new InvalidOperationException("CAD 缩放与离散未能收敛到纸面容差，请检查图案尺寸或调整容差。");
+    }
+
+    private static void ValidateRetessellationResult(ArtworkDocument original, ArtworkDocument refined)
+    {
+        if (!refined.IsUsable || refined.Issues.Except(original.Issues).Any() || refined.Contours.Count != original.Contours.Count)
+            throw new InvalidOperationException("缩放后无法在曲线点数限制内满足容差：" +
+                string.Join(" ", refined.Issues.Select(issue => issue.Message)));
+        if (refined.Source is null)
+            throw new InvalidOperationException("重离散结果缺少 CAD 源快照。");
+        if (!string.Equals(refined.Source.Sha256, original.Source!.Sha256, StringComparison.Ordinal))
+            throw new InvalidOperationException("重离散结果的 CAD 源快照与原图不一致。");
+        if (refined.TessellationOptions is null)
+            throw new InvalidOperationException("重离散结果缺少曲线离散参数。");
+        if (!refined.TessellationOptions.IsValid)
+            throw new InvalidOperationException("重离散结果的曲线离散参数无效。");
     }
 }

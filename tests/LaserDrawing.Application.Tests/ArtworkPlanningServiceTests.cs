@@ -81,6 +81,16 @@ public sealed class ArtworkPlanningServiceTests
     }
 
     [Fact]
+    public async Task Retessellation_result_without_tessellation_options_fails_with_a_contract_error()
+    {
+        var artwork = await Import(Circle);
+        var exception = Assert.Throws<InvalidOperationException>(() =>
+            new ArtworkPlanningService(new MissingOptionsRetessellator()).Prepare(artwork, Setup, new("test", 20, .2), Model));
+
+        Assert.Contains("曲线离散参数", exception.Message);
+    }
+
+    [Fact]
     public void Exact_polyline_preserves_full_projection_budget()
     {
         var artwork = new ArtworkDocument("line", [[new(new(0), new(0)), new(new(1), new(1))]], []);
@@ -107,5 +117,11 @@ public sealed class ArtworkPlanningServiceTests
         var dy = b.V.Value - a.V.Value;
         var t = Math.Clamp(((p.U.Value - a.U.Value) * dx + (p.V.Value - a.V.Value) * dy) / (dx * dx + dy * dy), 0, 1);
         return Math.Sqrt(Math.Pow(p.U.Value - a.U.Value - t * dx, 2) + Math.Pow(p.V.Value - a.V.Value - t * dy, 2));
+    }
+
+    private sealed class MissingOptionsRetessellator : IArtworkRetessellator
+    {
+        public ArtworkDocument Retessellate(ArtworkDocument artwork, ImportOptions options, CancellationToken cancellationToken = default) =>
+            new(artwork.SourceName, artwork.Contours, artwork.Issues) { Source = artwork.Source };
     }
 }

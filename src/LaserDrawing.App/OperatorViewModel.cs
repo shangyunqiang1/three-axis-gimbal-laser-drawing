@@ -7,7 +7,7 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
 
-public sealed record PatternCard(string Id, string Name, string Icon, string Size, string Duration, string Recipe, IReadOnlyList<PaperPoint> Points);
+public sealed record PatternCard(string Id, string Name, string Icon, string Recipe, IReadOnlyList<PaperPoint> Points);
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance);
 
 public sealed class OperatorViewModel : ObservableViewModel
@@ -60,11 +60,11 @@ public sealed class OperatorViewModel : ObservableViewModel
 
         Patterns =
         [
-            new("star", "五角星", "☆", "420 × 400 mm", "2 分 40 秒", "演示", Star()),
-            new("lotus", "莲花", "✿", "500 × 500 mm", "3 分 10 秒", "精细", Lotus()),
-            new("spiral", "旋涡", "◎", "460 × 460 mm", "2 分 55 秒", "演示", Spiral()),
-            new("heart", "爱心", "♡", "460 × 420 mm", "2 分 48 秒", "演示", Heart()),
-            new("snowflake", "雪花", "❄", "520 × 520 mm", "3 分 25 秒", "精细", Snowflake())
+            new("star", "五角星", "☆", "演示", Star()),
+            new("lotus", "莲花", "✿", "精细", Lotus()),
+            new("spiral", "旋涡", "◎", "演示", Spiral()),
+            new("heart", "爱心", "♡", "演示", Heart()),
+            new("snowflake", "雪花", "❄", "精细", Snowflake())
         ];
         Recipes =
         [
@@ -514,7 +514,16 @@ public sealed class OperatorViewModel : ObservableViewModel
         var radius = index % 2 == 0 ? 120 : 48;
         return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
     }).ToArray();
-    private static IReadOnlyList<PaperPoint> Lotus() => Points((0, 0), (-110, 80), (0, 160), (110, 80), (0, 0), (-80, -90), (0, -160), (80, -90), (0, 0));
+    private static IReadOnlyList<PaperPoint> Lotus()
+    {
+        var points = Enumerable.Range(0, 96).Select(index =>
+        {
+            var angle = index * 2 * Math.PI / 96;
+            var radius = 92 + 38 * Math.Cos(6 * angle);
+            return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
+        }).ToArray();
+        return [.. points, points[0]];
+    }
     private static IReadOnlyList<PaperPoint> Spiral() => Enumerable.Range(0, 72).Select(index =>
     {
         var angle = index * Math.PI / 9;

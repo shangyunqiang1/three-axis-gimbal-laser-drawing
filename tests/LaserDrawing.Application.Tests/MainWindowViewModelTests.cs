@@ -188,6 +188,28 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Lotus_builtin_pattern_is_a_closed_multi_petal_contour()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+        var lotus = Assert.Single(viewModel.Operator.Patterns, pattern => pattern.Id == "lotus");
+
+        Assert.Equal("✿", lotus.Icon);
+        Assert.True(lotus.Points.Count >= 90);
+        Assert.Equal(lotus.Points[0], lotus.Points[^1]);
+
+        var radii = lotus.Points.Take(lotus.Points.Count - 1)
+            .Select(point => Math.Sqrt(point.U.Value * point.U.Value + point.V.Value * point.V.Value))
+            .ToArray();
+        var petalTips = Enumerable.Range(0, radii.Length)
+            .Count(index => radii[index] > radii[(index + radii.Length - 1) % radii.Length] &&
+                            radii[index] > radii[(index + 1) % radii.Length]);
+        Assert.Equal(6, petalTips);
+    }
+
+    [Fact]
     public async Task Switching_back_to_custom_source_restores_its_preview()
     {
         await using var controller = new SimulatedMotionController();
