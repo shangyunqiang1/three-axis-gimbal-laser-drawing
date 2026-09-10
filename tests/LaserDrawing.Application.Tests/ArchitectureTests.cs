@@ -10,6 +10,23 @@ namespace LaserDrawing.Application.Tests;
 public sealed class ArchitectureTests
 {
     [Fact]
+    public void All_projects_target_dotnet_8()
+    {
+        var root = RepositoryRoot();
+        var projects = Directory.EnumerateFiles(root, "*.csproj", SearchOption.AllDirectories)
+            .Where(path => !path.Contains($"{Path.DirectorySeparatorChar}doc{Path.DirectorySeparatorChar}",
+                StringComparison.OrdinalIgnoreCase));
+
+        foreach (var project in projects)
+        {
+            var frameworks = XDocument.Load(project).Descendants()
+                .Where(element => element.Name.LocalName is "TargetFramework" or "TargetFrameworks")
+                .SelectMany(element => element.Value.Split(';', StringSplitOptions.RemoveEmptyEntries));
+            Assert.All(frameworks, framework => Assert.StartsWith("net8.0", framework));
+        }
+    }
+
+    [Fact]
     public void Project_dependencies_point_toward_the_core()
     {
         var expected = new Dictionary<string, string[]>
