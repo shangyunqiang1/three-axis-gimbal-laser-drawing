@@ -1,3 +1,5 @@
+using LaserDrawing.Domain;
+
 namespace LaserDrawing.App;
 
 public sealed record EngineerDetailRow(string Label, string Value, string Hint);
@@ -15,7 +17,8 @@ public sealed record MachineConfigurationSummary(
     int BufferCapacity,
     int HomedStatusMask,
     bool IsConnectionConfigured,
-    bool MotionCommandsApproved)
+    bool MotionCommandsApproved,
+    KinematicCalibration? Kinematics = null)
 {
     public static MachineConfigurationSummary Unconfigured { get; } = new(
         "未加载",

@@ -27,8 +27,7 @@ public partial class App : System.Windows.Application
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
         var importer = new ArtworkImportService();
         var preparation = new JobPreparationService(new ArtworkPlanningService(importer), coordinator,
-            machineOptions.Kinematics is { Approved: true } calibration
-                ? new CalibratedKinematicsModel(calibration, SoftLimits.Default) : null);
+            CreateApprovedKinematics(machineOptions.Kinematics));
         var maintenance = new MaintenanceService(
             new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
             new DiagnosticBundleWriter(), dataDirectory);
@@ -37,7 +36,8 @@ public partial class App : System.Windows.Application
             machineOptions.XAxis, machineOptions.AAxis, machineOptions.BAxis,
             machineOptions.LaserOutput, machineOptions.LaserActiveHigh,
             machineOptions.BufferCapacity, machineOptions.HomedStatusMask,
-            machineOptions.IsConnectionConfigured, machineOptions.MotionCommandsApproved);
+            machineOptions.IsConnectionConfigured, machineOptions.MotionCommandsApproved,
+            machineOptions.Kinematics);
         var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration);
         new MainWindow(viewModel).Show();
         _ = viewModel.InitializeAsync();
@@ -45,6 +45,21 @@ public partial class App : System.Windows.Application
         _deviceMonitor.Start();
         _jobRunner = new JobExecutionRunner(coordinator);
         _jobRunner.Start();
+    }
+
+    private static IKinematicsModel? CreateApprovedKinematics(KinematicCalibration? calibration)
+    {
+        if (calibration is not { Approved: true }) return null;
+        try
+        {
+            calibration.Validate();
+            return new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+        }
+        catch (InvalidOperationException error)
+        {
+            System.Diagnostics.Trace.TraceError("Kinematics calibration rejected: {0}", error.Message);
+            return null;
+        }
     }
 
     protected override void OnExit(ExitEventArgs e)

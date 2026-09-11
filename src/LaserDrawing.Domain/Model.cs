@@ -34,7 +34,7 @@ public sealed record PaperSetup(
         if (PaperDistance.Value is < 500 or > 2000) errors.Add("纸面距离必须在 500–2000 mm 范围内。");
         if (Width.Value <= 0 || Height.Value <= 0) errors.Add("打印区域 W/H 必须大于 0。");
         if (string.IsNullOrWhiteSpace(DhCalibrationVersion)) errors.Add("缺少有效的 DH 机构标定版本。");
-        if (CenterX.Value - Width.Value / 2 < -500 || CenterX.Value + Width.Value / 2 > 500) errors.Add("打印区域超出 X 轴软限位。");
+        if (CenterX.Value is < -75 or > 75) errors.Add("纸面中心 Xc 必须在 X 轴 ±75 mm 行程内。");
         return errors;
     }
 }
@@ -46,7 +46,7 @@ public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin
         point.A.Value >= AMin.Value && point.A.Value <= AMax.Value &&
         point.B.Value >= BMin.Value && point.B.Value <= BMax.Value;
 
-    public static SoftLimits Default { get; } = new(new(-500), new(500), new(-90), new(90), new(-60), new(60));
+    public static SoftLimits Default { get; } = new(new(-75), new(75), new(-38), new(38), new(-25), new(25));
 }
 
 public sealed record Recipe(string Version, double DrawingSpeedMmPerSecond, double SegmentToleranceMm, int EffectiveBufferCapacity = 512)

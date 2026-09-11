@@ -1,6 +1,7 @@
 using System.Windows.Input;
 using LaserDrawing.Application;
 using LaserDrawing.Device;
+using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
 
@@ -53,7 +54,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         "伺服回零" => "回零状态由伺服状态位读回；尚未确认回零指令与状态位之前不下发动作。",
         "手动动作" => "点动属于高风险运动。未获设备行程、速度和停止语义批准时保持锁定。",
         "软限位" => "规划使用已批准的软限位；未加载批准标定时不会生成真实运动轨迹。",
-        "机构标定" => "纸面 U/V 到 X/A/B 的映射仅接受经 P0 批准且可逆的标定版本。",
+        "机构标定" => "按 X 直线轴、A 方位轴、B 俯仰轴和激光安装位姿建立射线模型；仅加载 P0 批准参数，逆解使用当前 Dp/Xc/ΔZ。",
         "工艺配方" => "此处修改会进入预检与轨迹规划；重新预检后才可用于真实任务。",
         "激光控制" => "TTL 状态从控制器输出读回；软件停止始终优先请求关闭 TTL。",
         _ => "工程页状态未知。"
@@ -115,16 +116,22 @@ public sealed class EngineerViewModel : ObservableViewModel
         ],
         "软限位" =>
         [
-            new("X 轴规划限位", "-500.00 ~ +500.00 mm", "当前安全规划边界"),
-            new("A 轴规划限位", "-90.00 ~ +90.00 °", "当前安全规划边界"),
-            new("B 轴规划限位", "-60.00 ~ +60.00 °", "当前安全规划边界"),
+            new("X 轴规划限位", "-75.00 ~ +75.00 mm", "结构图冻结范围"),
+            new("A 轴规划限位", "-38.00 ~ +38.00 °", "方位轴结构范围"),
+            new("B 轴规划限位", "-25.00 ~ +25.00 °", "俯仰轴结构范围"),
             new("设备写入", "锁定", "需 P0 确认厂商软限位参数语义")
         ],
         "机构标定" =>
         [
-            new("标定版本", _owner.Operator.KinematicsModelVersion ?? "未加载", "仅接受 P0 批准的可逆映射"),
-            new("规划状态", _owner.Operator.KinematicsModelVersion is null ? "锁定" : "可用于预检", "纸面 U/V 映射至 X/A/B"),
-            new("纸面距离", $"{_owner.Operator.PaperDistance} mm", "进入实际预检"),
+            new("标定版本", _owner.Operator.KinematicsModelVersion ?? "未加载", Calibration is null ? "仅接受 P0 批准的 ray-plane-v2 结构标定" : $"ray-plane-v{Calibration.SchemaVersion}"),
+            new("轴系 / 零位", "X 直线 · A 方位 · B 俯仰；X=A=B=0", "纸面中心 U=V=0"),
+            new("行程", "X ±75 mm · A ±38° · B ±25°", "逆解越界即拒绝"),
+            new("传动", Calibration is null ? "未配置" : $"X {Calibration.XLeadMmPerRevolution:F2} mm/rev · A/B {Calibration.AReductionRatio:F0}/{Calibration.BReductionRatio:F0}", "结构图初值 11.5 / 100 / 100"),
+            new("纸面", $"Dp {_owner.Operator.PaperDistance} mm · W×H {_owner.Operator.Width}×{_owner.Operator.Height} mm", $"Xc {_owner.Operator.CenterX} mm · ΔZ {_owner.Operator.VerticalOffset} mm · n = −dL"),
+            new("激光安装 tL", Calibration is null ? "未配置" : $"[{Calibration.LaserOffsetX:F3}, {Calibration.LaserOffsetY:F3}, {Calibration.LaserOffsetZ:F3}] mm", Calibration is null ? "machine.json" : $"RL yaw/pitch/roll = {Calibration.LaserYawDegrees:F3}/{Calibration.LaserPitchDegrees:F3}/{Calibration.LaserRollDegrees:F3}°"),
+            new("轴系误差", Calibration is null ? "未配置" : $"Δp=[{Calibration.AxisOffsetX:F3}, {Calibration.AxisOffsetY:F3}, {Calibration.AxisOffsetZ:F3}] mm · εAB={Calibration.AxisOrthogonalityErrorDegrees:F4}°", "实测后写入受控配置"),
+            new("基准面回差 δLB", Calibration is null ? "未配置" : $"{Calibration.LaserBaselineOffsetMm:F3} mm", $"|δLB| ≤ {KinematicCalibration.LaserBaselineToleranceMm:F2} mm"),
+            new("规划状态", _owner.Operator.KinematicsModelVersion is null ? "锁定" : "结构正/逆解可用于预检", "激光射线与 Dp 纸面求交并验证回投误差"),
             new("机构写入", "锁定", "标定文件需经 P0 签署后重新加载")
         ],
         "工艺配方" =>
@@ -151,6 +158,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     }
 
     private bool IsConnectedConfiguration => _configuration is { IsConnectionConfigured: true };
+    private KinematicCalibration? Calibration => _configuration?.Kinematics;
 
     private async Task StartHomingAsync(EngineeringAxis axis)
     {

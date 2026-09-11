@@ -147,6 +147,7 @@ public sealed class MainWindowRenderingTests
                 var coordinator = new JobCoordinator(controller, new PreflightService());
                 var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
                     new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = role };
+                if (role == "设备工程师") vm.Engineer.EngineerTab = "机构标定";
                 var window = new MainWindow(vm);
                 var root = (FrameworkElement)window.Content;
                 root.Measure(new Size(width, height));
@@ -183,6 +184,7 @@ public sealed class MainWindowRenderingTests
                 }
                 else if (role == "设备工程师")
                 {
+                    Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text.Contains("基准面回差 δLB"));
                     var home = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "X 轴回零");
                     Assert.Same(vm.Engineer.HomeAxisCommand, home.Command);
                     var tab = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "机构标定");

@@ -47,6 +47,13 @@ public interface IKinematicsModel
     KinematicsResult<PaperPoint> Forward(AxisPoint axes);
 }
 
+/// <summary>Kinematics whose projection depends on the current calibrated paper plane.</summary>
+public interface IPaperSetupKinematicsModel : IKinematicsModel
+{
+    KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous);
+    KinematicsResult<PaperPoint> Forward(AxisPoint axes, PaperSetup setup);
+}
+
 public sealed record KinematicsResult<T>(T? Value, string? Error)
 {
     public bool IsSuccess => Error is null && Value is not null;
@@ -61,76 +68,182 @@ public sealed class DemoKinematicsModel(SoftLimits limits) : IKinematicsModel
 
     public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
     {
-        var axes = new AxisPoint(point.U, new Degrees(point.V.Value / 10), new Degrees(-point.V.Value / 20));
+        var axes = new AxisPoint(new Millimeters(point.U.Value * .15), new Degrees(point.V.Value / 10), new Degrees(0));
         return limits.Contains(axes) ? KinematicsResult<AxisPoint>.Success(axes) : KinematicsResult<AxisPoint>.Failure("纸面点不可达或超出软限位。");
     }
 
     public KinematicsResult<PaperPoint> Forward(AxisPoint axes) =>
         limits.Contains(axes)
-            ? KinematicsResult<PaperPoint>.Success(new(new Millimeters(axes.X.Value), new Millimeters(axes.A.Value * 10)))
+            ? KinematicsResult<PaperPoint>.Success(new(new Millimeters(axes.X.Value / .15), new Millimeters(axes.A.Value * 10)))
             : KinematicsResult<PaperPoint>.Failure("轴坐标超出软限位。");
 }
 
-/// <summary>
-/// P0-approved two-dimensional calibration of paper U/V to the three directly reported servo coordinates.
-/// Coefficients are obtained from the mechanical/DH calibration procedure; the software never adds an implicit zero offset.
-/// </summary>
+/// <summary>P0-approved geometry of the X translation, A azimuth, B elevation and laser installation.</summary>
 public sealed record KinematicCalibration(
     string Version,
-    double XFromU,
-    double XFromV,
-    double XOffset,
-    double AFromU,
-    double AFromV,
-    double AOffset,
-    double BFromU,
-    double BFromV,
-    double BOffset,
-    bool Approved)
+    int SchemaVersion = 0,
+    double LaserOffsetX = 0,
+    double LaserOffsetY = 0,
+    double LaserOffsetZ = 0,
+    double LaserYawDegrees = 0,
+    double LaserPitchDegrees = 0,
+    double LaserRollDegrees = 0,
+    double AxisOffsetX = 0,
+    double AxisOffsetY = 0,
+    double AxisOffsetZ = 0,
+    double AxisOrthogonalityErrorDegrees = 0,
+    double LaserBaselineOffsetMm = 0,
+    double AZeroDegrees = 0,
+    double BZeroDegrees = 0,
+    double XLeadMmPerRevolution = 11.5,
+    double AReductionRatio = 100,
+    double BReductionRatio = 100,
+    bool Approved = false)
 {
+    public const double LaserBaselineToleranceMm = 0.25;
+
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Version)) throw new InvalidOperationException("缺少机构标定版本。" );
         if (!Approved) throw new InvalidOperationException("机构标定尚未通过 P0 批准。" );
-        var values = new[] { XFromU, XFromV, XOffset, AFromU, AFromV, AOffset, BFromU, BFromV, BOffset };
+        if (SchemaVersion != 2) throw new InvalidOperationException("机构标定必须使用 ray-plane-v2 结构模型；旧仿射标定不能直接用于真实运动。" );
+        var values = new[] { LaserOffsetX, LaserOffsetY, LaserOffsetZ, LaserYawDegrees, LaserPitchDegrees, LaserRollDegrees,
+            AxisOffsetX, AxisOffsetY, AxisOffsetZ, AxisOrthogonalityErrorDegrees, LaserBaselineOffsetMm,
+            AZeroDegrees, BZeroDegrees, XLeadMmPerRevolution, AReductionRatio, BReductionRatio };
         if (values.Any(value => !double.IsFinite(value))) throw new InvalidOperationException("机构标定包含无效数值。" );
-        var determinant = AFromU * BFromV - AFromV * BFromU;
-        if (Math.Abs(determinant) < 1e-9) throw new InvalidOperationException("机构标定的 A/B 映射不可逆，无法验证纸面反投影。" );
+        if (Math.Abs(LaserBaselineOffsetMm) > LaserBaselineToleranceMm)
+            throw new InvalidOperationException($"激光中心与 B 轴基准面回差 |δLB| 必须不大于 {LaserBaselineToleranceMm:F2} mm。" );
+        if (Math.Abs(AxisOrthogonalityErrorDegrees) >= 5)
+            throw new InvalidOperationException("A/B 轴垂直度误差 εAB 必须小于 5°。" );
+        if (XLeadMmPerRevolution <= 0 || AReductionRatio <= 0 || BReductionRatio <= 0)
+            throw new InvalidOperationException("X 轴导程和 A/B 减速比必须为正数。" );
     }
 }
 
-public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : IKinematicsModel
+public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : IPaperSetupKinematicsModel
 {
     public string ModelVersion => calibration.Version;
+    private static readonly PaperSetup NominalSetup = new(new(1000), new(0), new(800), new(600), new(0), new(0), "nominal");
 
-    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
+    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous) => Inverse(point, NominalSetup, previous);
+
+    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous)
     {
         try
         {
             calibration.Validate();
-            var axes = new AxisPoint(
-                new Millimeters(calibration.XFromU * point.U.Value + calibration.XFromV * point.V.Value + calibration.XOffset),
-                new Degrees(calibration.AFromU * point.U.Value + calibration.AFromV * point.V.Value + calibration.AOffset),
-                new Degrees(calibration.BFromU * point.U.Value + calibration.BFromV * point.V.Value + calibration.BOffset));
-            return limits.Contains(axes) ? KinematicsResult<AxisPoint>.Success(axes) : KinematicsResult<AxisPoint>.Failure("纸面点映射后超出已批准的 X/A/B 软限位。" );
+            if (setup.Validate().Count != 0) return KinematicsResult<AxisPoint>.Failure("纸面参数无效，无法执行结构逆解。" );
+            var x = setup.CenterX.Value;
+            var distance = setup.PaperDistance.Value;
+            var du = point.U.Value - setup.CenterX.Value;
+            var dv = point.V.Value - setup.VerticalOffsetZ.Value;
+            var a = previous?.A.Value ?? RadiansToDegrees(Math.Atan2(du, distance));
+            var b = previous?.B.Value ?? RadiansToDegrees(Math.Atan2(dv, Math.Sqrt(distance * distance + du * du)));
+
+            const double derivativeStep = 1e-4;
+            for (var iteration = 0; iteration < 30; iteration++)
+            {
+                var currentAxes = new AxisPoint(new(x), new(a), new(b));
+                var projected = Project(currentAxes, setup);
+                if (!projected.IsSuccess) return KinematicsResult<AxisPoint>.Failure(projected.Error!);
+                var eu = projected.Value!.U.Value - point.U.Value;
+                var ev = projected.Value.V.Value - point.V.Value;
+                if (Math.Sqrt(eu * eu + ev * ev) <= 1e-5)
+                    return limits.Contains(currentAxes)
+                        ? KinematicsResult<AxisPoint>.Success(currentAxes)
+                        : KinematicsResult<AxisPoint>.Failure("纸面点结构逆解后超出 X ±75 mm、A ±38° 或 B ±25° 软限位。" );
+
+                var pa = Project(new(new(x), new(a + derivativeStep), new(b)), setup);
+                var pb = Project(new(new(x), new(a), new(b + derivativeStep)), setup);
+                if (!pa.IsSuccess || !pb.IsSuccess) return KinematicsResult<AxisPoint>.Failure("结构逆解在纸面附近失去有效投影。" );
+                var j11 = (pa.Value!.U.Value - projected.Value.U.Value) / derivativeStep;
+                var j21 = (pa.Value.V.Value - projected.Value.V.Value) / derivativeStep;
+                var j12 = (pb.Value!.U.Value - projected.Value.U.Value) / derivativeStep;
+                var j22 = (pb.Value.V.Value - projected.Value.V.Value) / derivativeStep;
+                var determinant = j11 * j22 - j12 * j21;
+                if (Math.Abs(determinant) < 1e-10) return KinematicsResult<AxisPoint>.Failure("结构逆解雅可比矩阵奇异，目标点不可达。" );
+                var da = (-eu * j22 + j12 * ev) / determinant;
+                var db = (j21 * eu - j11 * ev) / determinant;
+                a += Math.Clamp(da, -5, 5);
+                b += Math.Clamp(db, -5, 5);
+            }
+            return KinematicsResult<AxisPoint>.Failure("结构逆解未收敛，目标点不可达。" );
         }
         catch (InvalidOperationException ex) { return KinematicsResult<AxisPoint>.Failure(ex.Message); }
     }
 
-    public KinematicsResult<PaperPoint> Forward(AxisPoint axes)
+    public KinematicsResult<PaperPoint> Forward(AxisPoint axes) => Forward(axes, NominalSetup);
+
+    public KinematicsResult<PaperPoint> Forward(AxisPoint axes, PaperSetup setup)
     {
         try
         {
             calibration.Validate();
             if (!limits.Contains(axes)) return KinematicsResult<PaperPoint>.Failure("轴坐标超出已批准的 X/A/B 软限位。" );
-            var a = axes.A.Value - calibration.AOffset;
-            var b = axes.B.Value - calibration.BOffset;
-            var determinant = calibration.AFromU * calibration.BFromV - calibration.AFromV * calibration.BFromU;
-            var u = (a * calibration.BFromV - calibration.AFromV * b) / determinant;
-            var v = (calibration.AFromU * b - a * calibration.BFromU) / determinant;
-            return KinematicsResult<PaperPoint>.Success(new(new Millimeters(u), new Millimeters(v)));
+            if (setup.Validate().Count != 0) return KinematicsResult<PaperPoint>.Failure("纸面参数无效，无法执行结构正解。" );
+            return Project(axes, setup);
         }
         catch (InvalidOperationException ex) { return KinematicsResult<PaperPoint>.Failure(ex.Message); }
+    }
+
+    private KinematicsResult<PaperPoint> Project(AxisPoint axes, PaperSetup setup)
+    {
+        var ray = Ray(axes);
+        var referenceRay = Ray(new(new(setup.CenterX.Value), new(0), new(0)));
+        var normal = referenceRay.Direction;
+        var paperCenter = referenceRay.Origin + normal * setup.PaperDistance.Value;
+        var denominator = Dot(ray.Direction, normal);
+        if (denominator <= 1e-10) return KinematicsResult<PaperPoint>.Failure("激光方向背离或平行于标定纸面。" );
+        var travel = Dot(paperCenter + ray.Origin * -1, normal) / denominator;
+        if (!double.IsFinite(travel) || travel <= 0) return KinematicsResult<PaperPoint>.Failure("激光射线无法与前方标定纸面相交。" );
+        var hit = ray.Origin + ray.Direction * travel;
+        var worldX = new Vector3(1, 0, 0);
+        var paperU = Normalize(worldX + normal * -Dot(worldX, normal));
+        var paperV = Cross(paperU, normal);
+        var delta = hit + paperCenter * -1;
+        return KinematicsResult<PaperPoint>.Success(new(
+            new(setup.CenterX.Value + Dot(delta, paperU)),
+            new(setup.VerticalOffsetZ.Value + Dot(delta, paperV))));
+    }
+
+    private Ray3 Ray(AxisPoint axes)
+    {
+        var a = DegreesToRadians(axes.A.Value + calibration.AZeroDegrees);
+        var b = DegreesToRadians(axes.B.Value + calibration.BZeroDegrees);
+        var epsilon = DegreesToRadians(calibration.AxisOrthogonalityErrorDegrees);
+        var bAxis = new Vector3(Math.Cos(epsilon), 0, Math.Sin(epsilon));
+        var installationDirection = RotateZ(RotateX(RotateY(new(0, 1, 0), DegreesToRadians(calibration.LaserRollDegrees)),
+            DegreesToRadians(calibration.LaserPitchDegrees)), -DegreesToRadians(calibration.LaserYawDegrees));
+        var direction = RotateZ(RotateAroundAxis(installationDirection, bAxis, b), -a);
+        var laserInB = new Vector3(calibration.LaserOffsetX + calibration.LaserBaselineOffsetMm,
+            calibration.LaserOffsetY, calibration.LaserOffsetZ);
+        var axisOffset = new Vector3(calibration.AxisOffsetX, calibration.AxisOffsetY, calibration.AxisOffsetZ);
+        var origin = new Vector3(axes.X.Value, 0, 0) + RotateZ(axisOffset + RotateAroundAxis(laserInB, bAxis, b), -a);
+        return new(origin, Normalize(direction));
+    }
+
+    private static double DegreesToRadians(double value) => value * Math.PI / 180;
+    private static double RadiansToDegrees(double value) => value * 180 / Math.PI;
+    private static Vector3 RotateX(Vector3 value, double angle) => new(value.X, value.Y * Math.Cos(angle) - value.Z * Math.Sin(angle), value.Y * Math.Sin(angle) + value.Z * Math.Cos(angle));
+    private static Vector3 RotateY(Vector3 value, double angle) => new(value.X * Math.Cos(angle) + value.Z * Math.Sin(angle), value.Y, -value.X * Math.Sin(angle) + value.Z * Math.Cos(angle));
+    private static Vector3 RotateZ(Vector3 value, double angle) => new(value.X * Math.Cos(angle) - value.Y * Math.Sin(angle), value.X * Math.Sin(angle) + value.Y * Math.Cos(angle), value.Z);
+    private static Vector3 RotateAroundAxis(Vector3 value, Vector3 axis, double angle) =>
+        value * Math.Cos(angle) + Cross(axis, value) * Math.Sin(angle) + axis * (Dot(axis, value) * (1 - Math.Cos(angle)));
+    private static double Dot(Vector3 left, Vector3 right) => left.X * right.X + left.Y * right.Y + left.Z * right.Z;
+    private static Vector3 Cross(Vector3 left, Vector3 right) => new(left.Y * right.Z - left.Z * right.Y, left.Z * right.X - left.X * right.Z, left.X * right.Y - left.Y * right.X);
+    private static Vector3 Normalize(Vector3 value)
+    {
+        var length = Math.Sqrt(Dot(value, value));
+        if (!double.IsFinite(length) || length <= 1e-12) throw new InvalidOperationException("机构标定产生了无效的方向向量。" );
+        return value * (1 / length);
+    }
+
+    private readonly record struct Ray3(Vector3 Origin, Vector3 Direction);
+
+    private readonly record struct Vector3(double X, double Y, double Z)
+    {
+        public static Vector3 operator +(Vector3 left, Vector3 right) => new(left.X + right.X, left.Y + right.Y, left.Z + right.Z);
+        public static Vector3 operator *(Vector3 value, double scale) => new(value.X * scale, value.Y * scale, value.Z * scale);
     }
 }
 
@@ -169,7 +282,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                     var dv = point.V.Value - contour[index - 1].V.Value;
                     drawingLength += Math.Sqrt(du * du + dv * dv);
                 }
-                var result = kinematics.Inverse(point, previous);
+                var result = Inverse(point, setup, previous);
                 if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
                 if (index == 0) commands.Add(new(result.Value!, LaserGate.Off));
                 else AppendSegment(contour[index - 1], point, previous!, result.Value!, 0);
@@ -187,7 +300,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                     var axes = new AxisPoint(new(startAxes.X.Value * (1 - t) + endAxes.X.Value * t),
                         new(startAxes.A.Value * (1 - t) + endAxes.A.Value * t),
                         new(startAxes.B.Value * (1 - t) + endAxes.B.Value * t));
-                    var projected = kinematics.Forward(axes);
+                    var projected = Forward(axes, setup);
                     if (!projected.IsSuccess) throw new InvalidOperationException(projected.Error);
                     var du = projected.Value!.U.Value - (start.U.Value * (1 - t) + end.U.Value * t);
                     var dv = projected.Value.V.Value - (start.V.Value * (1 - t) + end.V.Value * t);
@@ -205,11 +318,11 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 }
                 if (depth >= 16) throw new InvalidOperationException("轨迹细分达到上限，仍无法满足纸面投影容差。");
                 var middle = new PaperPoint(new(start.U.Value / 2 + end.U.Value / 2), new(start.V.Value / 2 + end.V.Value / 2));
-                var inverse = kinematics.Inverse(middle, startAxes);
+                var inverse = Inverse(middle, setup, startAxes);
                 if (!inverse.IsSuccess) throw new InvalidOperationException(inverse.Error);
                 AppendSegment(start, middle, startAxes, inverse.Value!, depth + 1);
                 // Recompute the endpoint using the chosen midpoint branch for continuous IK models.
-                var final = kinematics.Inverse(end, commands[^1].Target);
+                var final = Inverse(end, setup, commands[^1].Target);
                 if (!final.IsSuccess) throw new InvalidOperationException(final.Error);
                 AppendSegment(middle, end, commands[^1].Target, final.Value!, depth + 1);
             }
@@ -226,6 +339,12 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         cancellationToken.ThrowIfCancellationRequested();
         return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(seconds));
     }
+
+    private KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous) =>
+        kinematics is IPaperSetupKinematicsModel structural ? structural.Inverse(point, setup, previous) : kinematics.Inverse(point, previous);
+
+    private KinematicsResult<PaperPoint> Forward(AxisPoint axes, PaperSetup setup) =>
+        kinematics is IPaperSetupKinematicsModel structural ? structural.Forward(axes, setup) : kinematics.Forward(axes);
 }
 
 public sealed class BufferCompiler

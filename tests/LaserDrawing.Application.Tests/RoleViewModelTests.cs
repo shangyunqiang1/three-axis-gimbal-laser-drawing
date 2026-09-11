@@ -24,7 +24,7 @@ public sealed class RoleViewModelTests
         Assert.Equal("机构标定", owner.Engineer.EngineerTab);
         Assert.Equal("配置备份", owner.Maintenance.AdministratorTab);
         Assert.Contains("P0", owner.Engineer.EngineerTabDescription);
-        Assert.Equal(4, owner.Engineer.EngineerDetailRows.Count);
+        Assert.Equal(10, owner.Engineer.EngineerDetailRows.Count);
         Assert.Equal(4, owner.Maintenance.AdministratorDetailRows.Count);
     }
 
@@ -44,7 +44,7 @@ public sealed class RoleViewModelTests
         owner.Operator.PaperDistance = "1200";
 
         Assert.True(changes >= 2);
-        Assert.Contains(owner.Engineer.EngineerDetailRows, row => row.Label == "纸面距离" && row.Value == "1200 mm");
+        Assert.Contains(owner.Engineer.EngineerDetailRows, row => row.Label == "纸面" && row.Value.Contains("Dp 1200 mm"));
         Assert.Equal("精细", owner.Operator.SelectedRecipeName);
     }
 

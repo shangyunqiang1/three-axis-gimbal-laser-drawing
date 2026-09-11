@@ -248,7 +248,7 @@ public sealed class ZMotionControllerTests
                 Jog = new AxisJogProfile { Speed = 8, StopMode = 2, Approved = true }
             }
         },
-        Kinematics = new KinematicCalibration("p0-test", 1, 0, 0, 0, 1, 0, 1, 0, 0, true)
+        Kinematics = new KinematicCalibration("p0-test", SchemaVersion: 2, Approved: true)
     };
 
     private sealed class FakeZMotionNative : IZMotionNative

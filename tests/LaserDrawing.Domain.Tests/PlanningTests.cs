@@ -49,7 +49,7 @@ public class PlanningTests
     [Fact]
     public void Planner_rejects_zero_length_and_out_of_paper_paths()
     {
-        var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         Assert.Throws<InvalidOperationException>(() => planner.Plan([new(new(0), new(0)), new(new(0), new(0))], Setup, new("test", 10, .2)));
         Assert.Throws<InvalidOperationException>(() => planner.Plan([new(new(0), new(0)), new(new(450), new(0))], Setup, new("test", 10, .2)));
         var point = new AxisPoint(new(0), new(0), new(0));
@@ -93,7 +93,7 @@ public class PlanningTests
     [Fact]
     public void Duration_uses_drawing_length_and_is_independent_of_sampling_density()
     {
-        var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var recipe = new Recipe("test", 10, .2);
         var sparse = planner.Plan([new(new(0), new(0)), new(new(30), new(40))], Setup, recipe);
         var dense = planner.Plan([new(new(0), new(0)), new(new(15), new(20)), new(new(30), new(40))], Setup, recipe);
@@ -162,7 +162,10 @@ public class PlanningTests
     {
         var setup = new PaperSetup(new(400), new(1000), new(1200), new(600), new(0), new(0), "dh-v1");
         Assert.Contains(setup.Validate(), x => x.Contains("500–2000"));
-        Assert.Contains(setup.Validate(), x => x.Contains("X 轴软限位"));
+        Assert.DoesNotContain(setup.Validate(), x => x.Contains("X 轴"));
+
+        var shifted = setup with { CenterX = new Millimeters(76) };
+        Assert.Contains(shifted.Validate(), x => x.Contains("±75"));
     }
 
     [Fact]
@@ -211,27 +214,86 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Approved_kinematics_maps_and_reverse_maps_paper_coordinates()
+    public void Structural_kinematics_maps_and_reverse_maps_paper_coordinates()
     {
-        var calibration = new KinematicCalibration("p0-grid-v1", 1, 0, 10, 0, .5, 2, .2, -.25, -3, true);
+        var calibration = new KinematicCalibration("p0-structure-v1", SchemaVersion: 2, Approved: true);
         var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "structure-v1");
 
-        var axes = model.Inverse(new(new(20), new(40)), null);
-        var paper = model.Forward(axes.Value!);
+        var axes = model.Inverse(new(new(200), new(150)), setup, null);
+        var paper = model.Forward(axes.Value!, setup);
 
         Assert.True(axes.IsSuccess);
         Assert.True(paper.IsSuccess);
-        Assert.Equal(30, axes.Value!.X.Value);
-        Assert.Equal(22, axes.Value.A.Value);
-        Assert.Equal(-9, axes.Value.B.Value);
-        Assert.Equal(20, paper.Value!.U.Value, 6);
-        Assert.Equal(40, paper.Value.V.Value, 6);
+        Assert.Equal(0, axes.Value!.X.Value);
+        Assert.InRange(axes.Value.A.Value, 11, 12);
+        Assert.InRange(axes.Value.B.Value, 8, 9);
+        Assert.Equal(200, paper.Value!.U.Value, 5);
+        Assert.Equal(150, paper.Value.V.Value, 5);
+    }
+
+    [Fact]
+    public void Structural_kinematics_keeps_nominal_center_at_axis_zero()
+    {
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2, Approved: true), SoftLimits.Default);
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "structure-v1");
+
+        var axes = model.Inverse(new(new(0), new(0)), setup, null);
+
+        Assert.True(axes.IsSuccess);
+        Assert.Equal(new AxisPoint(new(0), new(0), new(0)), axes.Value);
+    }
+
+    [Fact]
+    public void Calibrated_zero_ray_defines_the_paper_normal_and_center()
+    {
+        var calibration = new KinematicCalibration("installed-v1", SchemaVersion: 2, LaserOffsetX: 12, LaserOffsetY: 8, LaserOffsetZ: -4,
+            LaserYawDegrees: .4, LaserPitchDegrees: -.3, AxisOffsetX: 2, AxisOffsetZ: 1, Approved: true);
+        var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(25), new(-30), "installed-v1");
+
+        var center = model.Forward(new(new(25), new(0), new(0)), setup);
+        var axes = model.Inverse(new(new(125), new(70)), setup, null);
+        var roundTrip = model.Forward(axes.Value!, setup);
+
+        Assert.True(center.IsSuccess);
+        Assert.Equal(25, center.Value!.U.Value, 6);
+        Assert.Equal(-30, center.Value.V.Value, 6);
+        Assert.True(axes.IsSuccess);
+        Assert.True(roundTrip.IsSuccess);
+        Assert.Equal(125, roundTrip.Value!.U.Value, 4);
+        Assert.Equal(70, roundTrip.Value.V.Value, 4);
+    }
+
+    [Fact]
+    public void Greater_paper_distance_requires_less_angle_for_the_same_point()
+    {
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2, Approved: true), SoftLimits.Default);
+        var near = new PaperSetup(new(500), new(0), new(800), new(600), new(0), new(0), "structure-v1");
+        var far = near with { PaperDistance = new Millimeters(1500) };
+
+        var nearAxes = model.Inverse(new(new(200), new(100)), near, null);
+        var farAxes = model.Inverse(new(new(200), new(100)), far, null);
+
+        Assert.True(nearAxes.IsSuccess);
+        Assert.True(farAxes.IsSuccess);
+        Assert.True(Math.Abs(farAxes.Value!.A.Value) < Math.Abs(nearAxes.Value!.A.Value));
+        Assert.True(Math.Abs(farAxes.Value.B.Value) < Math.Abs(nearAxes.Value.B.Value));
+    }
+
+    [Fact]
+    public void Structural_calibration_enforces_baseline_tolerance_and_transmission_values()
+    {
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, LaserBaselineOffsetMm: .251, Approved: true).Validate());
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, XLeadMmPerRevolution: 0, Approved: true).Validate());
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy", Approved: true).Validate());
+        Assert.Equal(new SoftLimits(new(-75), new(75), new(-38), new(38), new(-25), new(25)), SoftLimits.Default);
     }
 
     [Fact]
     public void Unapproved_kinematics_refuses_motion_mapping()
     {
-        var calibration = new KinematicCalibration("not-approved", 1, 0, 0, 0, 1, 0, 1, 0, 0, false);
+        var calibration = new KinematicCalibration("not-approved");
         var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
 
         var result = model.Inverse(new(new(0), new(0)), null);

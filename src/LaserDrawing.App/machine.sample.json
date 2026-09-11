@@ -20,32 +20,40 @@
   "engineering": {
     "approved": false,
     "x": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 75, "reverseSoftLimit": -75, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     },
     "a": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 38, "reverseSoftLimit": -38, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     },
     "b": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 0, "reverseSoftLimit": 0, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
+      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 25, "reverseSoftLimit": -25, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
       "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
       "jog": { "speed": 0, "stopMode": 2, "approved": false }
     }
   },
   "kinematics": {
     "version": "SET_AFTER_P0_CALIBRATION",
-    "xFromU": 0,
-    "xFromV": 0,
-    "xOffset": 0,
-    "aFromU": 0,
-    "aFromV": 0,
-    "aOffset": 0,
-    "bFromU": 0,
-    "bFromV": 0,
-    "bOffset": 0,
+    "schemaVersion": 2,
+    "laserOffsetX": 0,
+    "laserOffsetY": 0,
+    "laserOffsetZ": 0,
+    "laserYawDegrees": 0,
+    "laserPitchDegrees": 0,
+    "laserRollDegrees": 0,
+    "axisOffsetX": 0,
+    "axisOffsetY": 0,
+    "axisOffsetZ": 0,
+    "axisOrthogonalityErrorDegrees": 0,
+    "laserBaselineOffsetMm": 0,
+    "aZeroDegrees": 0,
+    "bZeroDegrees": 0,
+    "xLeadMmPerRevolution": 11.5,
+    "aReductionRatio": 100,
+    "bReductionRatio": 100,
     "approved": false
   }
 }

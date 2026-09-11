@@ -236,7 +236,7 @@
                     <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
                     <Grid>
                         <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
-                        <StackPanel><TextBlock Text="设备工程师" Foreground="#0B63D9" FontSize="13" FontWeight="Bold"/><TextBlock Text="设备与轴调试" FontSize="25" FontWeight="Bold" Foreground="#1B2B41" Margin="0,3,0,4"/><TextBlock Text="伺服完成回零并直接提供坐标，程序不做坐标转换。" Foreground="#718197" FontSize="12"/></StackPanel>
+                        <StackPanel><TextBlock Text="设备工程师" Foreground="#0B63D9" FontSize="13" FontWeight="Bold"/><TextBlock Text="设备与轴调试" FontSize="25" FontWeight="Bold" Foreground="#1B2B41" Margin="0,3,0,4"/><TextBlock Text="伺服坐标直接读回；纸面轨迹按 X/A/B 结构模型求逆。" Foreground="#718197" FontSize="12"/></StackPanel>
                         <Button Grid.Column="1" Content="读取设备状态" Command="{Binding Operator.RefreshCommand}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
                     </Grid>
                     <ScrollViewer Grid.Row="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" Margin="0,22,0,14">
