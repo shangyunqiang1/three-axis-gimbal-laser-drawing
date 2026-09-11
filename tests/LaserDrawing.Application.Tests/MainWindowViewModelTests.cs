@@ -126,6 +126,9 @@ public sealed class MainWindowViewModelTests
         viewModel.Operator.StartCommand.CanExecuteChanged += (_, _) => notifications++;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         Assert.True(viewModel.Operator.CanStart);
+        Assert.Contains("SP 前瞻", viewModel.Operator.MotionPlanText);
+        Assert.Contains("MERGE 开启", viewModel.Operator.MotionPlanText);
+        Assert.Contains("拐角降速", viewModel.Operator.TheoreticalDrawingDuration);
         Assert.True(viewModel.Operator.StartCommand.CanExecute(null));
         Assert.True(notifications > 0);
         viewModel.Operator.PatternSource = "自定义图案";
@@ -174,6 +177,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("精细", viewModel.Operator.SelectedRecipeName);
         Assert.Equal(80, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
         Assert.Equal(.10, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
+        Assert.Equal(500, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
         viewModel.Operator.DrawingSpeed = "95.50";
         Assert.Equal(95.5, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
 

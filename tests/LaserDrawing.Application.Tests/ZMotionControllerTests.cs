@@ -120,6 +120,27 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Float_overflow_in_sp_profile_rejects_block_before_merge_or_queue_writes()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var zero = new AxisPoint(new(0), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new(zero, LaserGate.Off),
+            new(new(new(1), new(1), new(1)), LaserGate.On, SpeedProfile: new(double.MaxValue, 0, 0)),
+            new(new(new(1), new(1), new(1)), LaserGate.Off, true)
+        ], "invalid-sp");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+
+        Assert.Empty(native.MergeWrites);
+        Assert.Equal(0, native.MoveAbsCalls + native.MoveAbsSpCalls);
+        Assert.Empty(native.MoveOpValues);
+    }
+
+    [Fact]
     public void Connection_configuration_requires_both_real_ip_and_vendor_library()
     {
         Assert.False(new ZMotionOptions().IsConnectionConfigured);
@@ -142,6 +163,8 @@ public sealed class ZMotionControllerTests
         Assert.Equal(0u, native.LastSetOutputValue);
         Assert.Equal(ConnectionState.Connected, snapshot.Connection);
         Assert.Equal(124.5, snapshot.X.Position.X.Value, 3);
+        Assert.Equal(125, snapshot.X.CommandPosition);
+        Assert.Equal(.5, snapshot.X.PlannedSpeed);
         Assert.Equal(2.25, snapshot.A.Position.A.Value, 3);
         Assert.Equal(-1.5, snapshot.B.Position.B.Value, 3);
         Assert.True(snapshot.X.Homed && snapshot.A.Homed && snapshot.B.Homed);
@@ -149,6 +172,8 @@ public sealed class ZMotionControllerTests
         Assert.Equal(new AxisInputs(true, false, true, false), snapshot.X.Inputs);
         Assert.Equal(OutputState.Off, snapshot.Laser);
         Assert.True(snapshot.Buffer.IsEmpty);
+        Assert.Equal(0, snapshot.Buffer.MovesBuffered);
+        Assert.Equal(12.5, snapshot.Buffer.RemainingVectorDistance);
     }
 
     [Fact]
@@ -173,8 +198,31 @@ public sealed class ZMotionControllerTests
         Assert.Equal(3, accepted.AcceptedItems);
         Assert.Equal(3, native.MoveAbsCalls);
         Assert.Equal([1, 0], native.MoveOpValues);
+        Assert.Equal([1], native.MergeWrites);
         Assert.Equal(0, native.MoveResumeAxis);
         Assert.Equal([0, 1, 2], native.CancelledAxes.OrderBy(x => x));
+    }
+
+    [Fact]
+    public async Task Planned_segments_queue_per_move_sp_speeds_on_the_base_axis()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(3,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 12)),
+            new(new(new(20), new(4), new(-2)), LaserGate.On, SpeedProfile: new(30, 12, 0)),
+            new(new(new(20), new(4), new(-2)), LaserGate.Off, true)
+        ], "sp-test");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        Assert.Equal(2, native.MoveAbsSpCalls);
+        Assert.Equal(2, native.MoveAbsCalls);
+        Assert.Equal([(25f, 0f, 12f), (30f, 12f, 0f)], native.SpProfiles);
+        Assert.Equal([1], native.MergeWrites);
     }
 
     [Fact]
@@ -259,6 +307,12 @@ public sealed class ZMotionControllerTests
         public uint LastSetOutputValue { get; private set; } = uint.MaxValue;
         public List<int> MoveOpValues { get; } = [];
         public int MoveAbsCalls { get; private set; }
+        public int MoveAbsSpCalls { get; private set; }
+        public List<(float Cruise, float Start, float End)> SpProfiles { get; } = [];
+        public List<int> MergeWrites { get; } = [];
+        private float _forceSpeed;
+        private float _startMoveSpeed;
+        private float _endMoveSpeed;
         public int MoveResumeAxis { get; private set; } = -1;
         public int MoveResumeCalls { get; private set; }
         public int ResumeResult { get; set; }
@@ -280,14 +334,23 @@ public sealed class ZMotionControllerTests
         public int OpenEth(string ipAddress, out IntPtr handle) { ConnectionCalls.Add("open"); OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
         public int Close(IntPtr handle) { ConnectionCalls.Add("close"); return 0; }
         public int GetMpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 124.5f, 1 => 2.25f, _ => -1.5f }; return 0; }
+        public int GetDpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 125f, 1 => 2.5f, _ => -1.25f }; return 0; }
+        public int GetVpSpeed(IntPtr handle, int axis, ref float value) { value = axis + .5f; return 0; }
         public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = -1; return 0; }
         public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return StatusResult; }
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = 0; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; return 0; }
-        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveOpValues.Count; return 0; }
+        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
+        public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = 0; return 0; }
+        public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = 12.5f; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
         public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return 0; }
+        public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsSpCalls++; SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
+        public int SetMerge(IntPtr handle, int axis, int value) { MergeWrites.Add(value); return 0; }
+        public int SetForceSpeed(IntPtr handle, int axis, float value) { _forceSpeed = value; return 0; }
+        public int SetStartMoveSpeed(IntPtr handle, int axis, float value) { _startMoveSpeed = value; return 0; }
+        public int SetEndMoveSpeed(IntPtr handle, int axis, float value) { _endMoveSpeed = value; return 0; }
         public int MoveResume(IntPtr handle, int axis) { MoveResumeCalls++; MoveResumeAxis = axis; return ResumeResult; }
         public int SingleCancel(IntPtr handle, int axis, int mode) { CancelledAxes.Add(axis); return 0; }
         public int SetSpeed(IntPtr handle, int axis, float speed) { SetSpeeds.Add((axis, speed)); return 0; }

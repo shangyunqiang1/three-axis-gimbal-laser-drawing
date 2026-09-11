@@ -91,17 +91,73 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Duration_uses_drawing_length_and_is_independent_of_sampling_density()
+    public void Duration_uses_speed_profile_and_is_independent_of_straight_line_sampling_density()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var recipe = new Recipe("test", 10, .2);
         var sparse = planner.Plan([new(new(0), new(0)), new(new(30), new(40))], Setup, recipe);
         var dense = planner.Plan([new(new(0), new(0)), new(new(15), new(20)), new(new(30), new(40))], Setup, recipe);
-        Assert.Equal(TimeSpan.FromSeconds(5), sparse.EstimatedDuration);
+        Assert.True(sparse.EstimatedDuration > TimeSpan.FromSeconds(5));
         Assert.Equal(sparse.EstimatedDuration, dense.EstimatedDuration);
         var separated = planner.PlanContours([[new(new(0), new(0)), new(new(10), new(0))], [new(new(100), new(0)), new(new(110), new(0))]], Setup, recipe);
-        Assert.Equal(TimeSpan.FromSeconds(2), separated.EstimatedDuration);
+        Assert.True(separated.EstimatedDuration > TimeSpan.FromSeconds(2));
     }
+
+    [Fact]
+    public void Planner_emits_sp_profiles_with_zero_contour_boundary_speeds()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(10), new(0)), new(new(20), new(0))], Setup, new("test", 10, .2));
+        var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
+
+        Assert.Equal(2, drawing.Length);
+        var first = Assert.IsType<SegmentSpeedProfile>(drawing[0].SpeedProfile);
+        var second = Assert.IsType<SegmentSpeedProfile>(drawing[1].SpeedProfile);
+        Assert.Equal(0, first.StartSpeed);
+        Assert.Equal(first.CruiseSpeed, first.EndSpeed, 8);
+        Assert.Equal(second.CruiseSpeed, second.StartSpeed, 8);
+        Assert.Equal(0, second.EndSpeed);
+        Assert.True(first.IsValid);
+        Assert.True(second.IsValid);
+    }
+
+    [Fact]
+    public void Planner_slows_sp_profile_at_a_sharp_corner()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(20), new(0)), new(new(20), new(20))], Setup, new("test", 10, .2));
+        var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
+        var first = Assert.IsType<SegmentSpeedProfile>(drawing[0].SpeedProfile);
+        var paperCornerSpeed = first.EndSpeed / (first.CruiseSpeed / 10);
+
+        Assert.InRange(paperCornerSpeed, 0, 10 / Math.Sqrt(2) + 1e-8);
+        Assert.True(paperCornerSpeed < 10);
+    }
+
+    [Fact]
+    public void Planner_lookahead_obeys_acceleration_and_deceleration_on_short_segments()
+    {
+        var acceleration = 100d;
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(.01), new(0)), new(new(.02), new(0))], Setup,
+            new Recipe("test", 10, .2, CornerAccelerationMmPerSecondSquared: acceleration));
+        var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
+        var first = Assert.IsType<SegmentSpeedProfile>(drawing[0].SpeedProfile);
+        var second = Assert.IsType<SegmentSpeedProfile>(drawing[1].SpeedProfile);
+        var junctionSpeedInPaper = first.EndSpeed / (first.CruiseSpeed / 10);
+        var reachable = Math.Sqrt(2 * acceleration * .01);
+
+        Assert.InRange(junctionSpeedInPaper, 0, reachable + 1e-8);
+        Assert.Equal(junctionSpeedInPaper, second.StartSpeed / (second.CruiseSpeed / 10), 8);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    [InlineData(double.NegativeInfinity)]
+    public void Recipe_rejects_invalid_corner_acceleration(double acceleration) =>
+        Assert.NotEmpty(new Recipe("test", 100, .2, CornerAccelerationMmPerSecondSquared: acceleration).Validate());
 
     [Fact]
     public void Plan_hash_is_culture_independent_and_includes_recipe()

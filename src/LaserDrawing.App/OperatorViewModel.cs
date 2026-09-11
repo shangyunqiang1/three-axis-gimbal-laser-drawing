@@ -8,7 +8,7 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.App;
 
 public sealed record PatternCard(string Id, string Name, string Icon, string Recipe, IReadOnlyList<PaperPoint> Points);
-public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance);
+public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration);
 
 public sealed class OperatorViewModel : ObservableViewModel
 {
@@ -19,7 +19,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly MachineConfigurationSummary? _machineOptions;
     private readonly SynchronizationContext? _uiContext;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
-    private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20";
+    private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
     private bool _operatorConfirmed, _canStart, _hasPrechecked;
@@ -68,9 +68,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         ];
         Recipes =
         [
-            new("演示", "demo-approved-v1", "120.00", "0.20"),
-            new("精细", "precision-approved-v1", "80.00", "0.10"),
-            new("快速", "fast-approved-v1", "180.00", "0.35")
+            new("演示", "demo-approved-v1", "120.00", "0.20", "700.00"),
+            new("精细", "precision-approved-v1", "80.00", "0.10", "500.00"),
+            new("快速", "fast-approved-v1", "180.00", "0.35", "1000.00")
         ];
         SelectedPattern = Patterns[0];
         UpdatePreview(SelectedPattern.Points);
@@ -132,7 +132,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         _ => "状态未知"
     };
     public string BufferText => _coordinator.LatestSnapshot is { } snapshot
-        ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" : $"占用 {snapshot.Buffer.AcceptedItems} 项"
+        ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" :
+          $"指令 {snapshot.Buffer.AcceptedItems} · 运动 {snapshot.Buffer.MovesBuffered?.ToString() ?? "?"} · 剩余矢量 {snapshot.Buffer.RemainingVectorDistance?.ToString("F2") ?? "?"}"
         : "状态未知";
     public string XAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.X.Position.X.Value:+0.00;-0.00;0.00} mm" : "状态未知";
     public string AAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.A.Position.A.Value:+0.00;-0.00;0.00} °" : "状态未知";
@@ -140,6 +141,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string XAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.X);
     public string AAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.A);
     public string BAxisStatus => AxisStatus(_coordinator.LatestSnapshot?.B);
+    public string XAxisTelemetry => AxisTelemetry(_coordinator.LatestSnapshot?.X, "mm");
+    public string AAxisTelemetry => AxisTelemetry(_coordinator.LatestSnapshot?.A, "°");
+    public string BAxisTelemetry => AxisTelemetry(_coordinator.LatestSnapshot?.B, "°");
     public string XAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.X.Inputs);
     public string AAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.A.Inputs);
     public string BAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.B.Inputs);
@@ -204,6 +208,17 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(CurrentRecipe));
         }
     }
+    public string CornerAcceleration
+    {
+        get => _cornerAcceleration;
+        set
+        {
+            if (!Set(ref _cornerAcceleration, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+            OnPropertyChanged(nameof(MotionPlanText));
+        }
+    }
     public bool OperatorConfirmed
     {
         get => _operatorConfirmed;
@@ -241,7 +256,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string DrawingSize => TryGetLaidOutArtwork(out var artwork, out _)
         ? DescribeDimensions(artwork)
         : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
-    public string TheoreticalDrawingDuration => TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
+    public string TheoreticalDrawingDuration => _plan is not null
+        ? $"SP 前瞻预计时长 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}（含拐角降速与加减速）"
+        : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
     public bool IsImporting => _importCancellation is not null;
@@ -250,7 +267,18 @@ public sealed class OperatorViewModel : ObservableViewModel
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
-    public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version, ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity);
+    public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version,
+        ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration));
+    public string MotionPlanText
+    {
+        get
+        {
+            var profiles = _plan?.Blocks.SelectMany(block => block.Commands).Select(command => command.SpeedProfile).OfType<SegmentSpeedProfile>().ToArray() ?? [];
+            return profiles.Length == 0
+                ? $"SP 前瞻待预检 · BASE 轴连续插补 · 拐角加速度 {CornerAcceleration} mm/s²"
+                : $"SP 前瞻 {profiles.Length} 段 · 段速 {profiles.Min(profile => profile.CruiseSpeed):F2}–{profiles.Max(profile => profile.CruiseSpeed):F2} 控制器单位/s · MERGE 开启";
+        }
+    }
 
     public async Task ImportCadAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -343,6 +371,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var plan = prepared.Plan;
             var result = preparation.Preflight;
             _plan = plan;
+            OnPropertyChanged(nameof(MotionPlanText));
             _preparedLayout = prepared.Layout;
             if (PatternSource == "自定义图案")
             {
@@ -476,6 +505,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         SelectedRecipeName = recipe.Name;
         DrawingSpeed = recipe.DrawingSpeed;
         SegmentTolerance = recipe.SegmentTolerance;
+        CornerAcceleration = recipe.CornerAcceleration;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -578,6 +608,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(DrawingName));
         OnPropertyChanged(nameof(DrawingSize));
         OnPropertyChanged(nameof(TheoreticalDrawingDuration));
+        OnPropertyChanged(nameof(MotionPlanText));
     }
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), KinematicsModelVersion ?? "preview");
@@ -589,6 +620,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     private static double ParseRecipeValue(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
         System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
     private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
+    private static string AxisTelemetry(AxisSnapshot? axis, string unit) => axis is null
+        ? "DPOS / VP_SPEED 未知"
+        : $"DPOS {axis.CommandPosition?.ToString("F2") ?? "?"} {unit} · VP_SPEED {axis.PlannedSpeed?.ToString("F2") ?? "?"} {unit}/s";
     private static string AxisInputsText(AxisInputs? inputs) => inputs is null
         ? "输入映射未配置"
         : $"原点 {InputState(inputs.Datum)} · 正限位 {InputState(inputs.ForwardLimit)} · 负限位 {InputState(inputs.ReverseLimit)} · 报警 {InputState(inputs.Alarm)}";
@@ -616,6 +650,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(XAxisStatus));
         OnPropertyChanged(nameof(AAxisStatus));
         OnPropertyChanged(nameof(BAxisStatus));
+        OnPropertyChanged(nameof(XAxisTelemetry));
+        OnPropertyChanged(nameof(AAxisTelemetry));
+        OnPropertyChanged(nameof(BAxisTelemetry));
         OnPropertyChanged(nameof(XAxisInputs));
         OnPropertyChanged(nameof(AAxisInputs));
         OnPropertyChanged(nameof(BAxisInputs));

@@ -6,8 +6,20 @@ public enum ConnectionState { Offline, Connected, Unknown }
 public enum OutputState { Off, On, Unknown }
 
 public sealed record AxisInputs(bool? Datum, bool? ForwardLimit, bool? ReverseLimit, bool? Alarm);
-public sealed record AxisSnapshot(AxisPoint Position, bool Homed, bool Alarm, bool Moving, AxisInputs? Inputs = null);
-public sealed record BufferSnapshot(int Capacity, int AcceptedItems, bool IsEmpty);
+public sealed record AxisSnapshot(
+    AxisPoint Position,
+    bool Homed,
+    bool Alarm,
+    bool Moving,
+    AxisInputs? Inputs = null,
+    double? CommandPosition = null,
+    double? PlannedSpeed = null);
+public sealed record BufferSnapshot(
+    int Capacity,
+    int AcceptedItems,
+    bool IsEmpty,
+    int? MovesBuffered = null,
+    double? RemainingVectorDistance = null);
 public sealed record DeviceSnapshot(
     DateTimeOffset CapturedAt,
     ConnectionState Connection,

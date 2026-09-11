@@ -36,14 +36,23 @@ public sealed class ZMotionNative : IZMotionNative
     public int OpenEth(string ipAddress, out IntPtr handle) => NativeOpenEth(ipAddress, out handle);
     public int Close(IntPtr handle) => NativeClose(handle);
     public int GetMpos(IntPtr handle, int axis, ref float value) => NativeGetMpos(handle, axis, ref value);
+    public int GetDpos(IntPtr handle, int axis, ref float value) => NativeGetDpos(handle, axis, ref value);
+    public int GetVpSpeed(IntPtr handle, int axis, ref float value) => NativeGetVpSpeed(handle, axis, ref value);
     public int GetIfIdle(IntPtr handle, int axis, ref int value) => NativeGetIfIdle(handle, axis, ref value);
     public int GetAxisStatus(IntPtr handle, int axis, ref int value) => NativeGetAxisStatus(handle, axis, ref value);
     public int GetIn(IntPtr handle, int input, ref uint value) => NativeGetIn(handle, input, ref value);
     public int GetOp(IntPtr handle, int output, ref uint value) => NativeGetOp(handle, output, ref value);
     public int SetOp(IntPtr handle, int output, uint value) => NativeSetOp(handle, output, value);
     public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) => NativeGetRemainLineBuffer(handle, axis, ref value);
+    public int GetMovesBuffered(IntPtr handle, int axis, ref int value) => NativeGetMovesBuffered(handle, axis, ref value);
+    public int GetVectorBuffered(IntPtr handle, int axis, ref float value) => NativeGetVectorBuffered(handle, axis, ref value);
     public int MoveOp(IntPtr handle, int axis, int output, int value) => NativeMoveOp(handle, axis, output, value);
     public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
+    public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbsSp(handle, axisCount, axes, positions);
+    public int SetMerge(IntPtr handle, int axis, int value) => NativeSetMerge(handle, axis, value);
+    public int SetForceSpeed(IntPtr handle, int axis, float value) => NativeSetForceSpeed(handle, axis, value);
+    public int SetStartMoveSpeed(IntPtr handle, int axis, float value) => NativeSetStartMoveSpeed(handle, axis, value);
+    public int SetEndMoveSpeed(IntPtr handle, int axis, float value) => NativeSetEndMoveSpeed(handle, axis, value);
     public int MoveResume(IntPtr handle, int axis) => NativeMoveResume(handle, axis);
     public int SingleCancel(IntPtr handle, int axis, int mode) => NativeSingleCancel(handle, axis, mode);
     public int SetSpeed(IntPtr handle, int axis, float speed) => NativeSetSpeed(handle, axis, speed);
@@ -70,6 +79,10 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeClose(IntPtr handle);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetMpos", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetMpos(IntPtr handle, int axis, ref float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetDpos", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetDpos(IntPtr handle, int axis, ref float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetVpSpeed", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetVpSpeed(IntPtr handle, int axis, ref float value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetIfIdle", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetIfIdle(IntPtr handle, int axis, ref int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetAxisStatus", CallingConvention = CallingConvention.StdCall)]
@@ -82,10 +95,24 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSetOp(IntPtr handle, int output, uint value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetRemain_LineBuffer", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetRemainLineBuffer(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetMovesBuffered", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetMovesBuffered(IntPtr handle, int axis, ref int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetVectorBuffered", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetVectorBuffered(IntPtr handle, int axis, ref float value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveOp", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveOp(IntPtr handle, int axis, int output, int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbs", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbsSp", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetMerge", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetMerge(IntPtr handle, int axis, int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetForceSpeed", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetForceSpeed(IntPtr handle, int axis, float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetStartMoveSpeed", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetStartMoveSpeed(IntPtr handle, int axis, float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetEndMoveSpeed", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetEndMoveSpeed(IntPtr handle, int axis, float value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveResume", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveResume(IntPtr handle, int axis);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Cancel", CallingConvention = CallingConvention.StdCall)]

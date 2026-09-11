@@ -5,7 +5,18 @@ namespace LaserDrawing.Domain;
 
 public enum LaserGate { Off, On }
 
-public sealed record MotionCommand(AxisPoint Target, LaserGate Laser, bool IsContourBoundary = false);
+/// <summary>Per-segment ZMotion SP speeds in the controller's three-axis interpolation-vector units.</summary>
+public sealed record SegmentSpeedProfile(double CruiseSpeed, double StartSpeed, double EndSpeed)
+{
+    public bool IsValid => double.IsFinite(CruiseSpeed) && double.IsFinite(StartSpeed) && double.IsFinite(EndSpeed) &&
+        CruiseSpeed > 0 && StartSpeed >= 0 && EndSpeed >= 0 && StartSpeed <= CruiseSpeed && EndSpeed <= CruiseSpeed;
+}
+
+public sealed record MotionCommand(
+    AxisPoint Target,
+    LaserGate Laser,
+    bool IsContourBoundary = false,
+    SegmentSpeedProfile? SpeedProfile = null);
 public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Commands, string Sha256)
 {
     /// <summary>Number of controller queue instructions: every move plus each queued MOVE_OP transition.</summary>
@@ -29,7 +40,8 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
         Commands.Count > 1 && ControllerInstructionCount <= capacity &&
         Commands[0].Laser == LaserGate.Off && Commands[^1].Laser == LaserGate.Off &&
         Commands.All(command => command.Laser is LaserGate.Off or LaserGate.On &&
-            double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value));
+            double.IsFinite(command.Target.X.Value) && double.IsFinite(command.Target.A.Value) && double.IsFinite(command.Target.B.Value) &&
+            (command.SpeedProfile is null || command.SpeedProfile.IsValid));
 }
 
 public sealed record ArtworkPlanProvenance(string? SourceSha256, double LayoutScale,
@@ -263,10 +275,11 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 
         var commands = new List<MotionCommand>();
         AxisPoint? previous = null;
-        var drawingLength = 0.0;
+        var drawingSeconds = 0.0;
         foreach (var contour in contours)
         {
             var contourStart = commands.Count;
+            var contourSegments = new List<PlannedSegment>();
             for (var index = 0; index < contour.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -276,12 +289,6 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (Math.Abs(point.U.Value - setup.CenterX.Value) > setup.Width.Value / 2 + 1e-9 ||
                     Math.Abs(point.V.Value - setup.VerticalOffsetZ.Value) > setup.Height.Value / 2 + 1e-9)
                     throw new InvalidOperationException("轨迹点超出本次纸面打印区域。");
-                if (index > 0)
-                {
-                    var du = point.U.Value - contour[index - 1].U.Value;
-                    var dv = point.V.Value - contour[index - 1].V.Value;
-                    drawingLength += Math.Sqrt(du * du + dv * dv);
-                }
                 var result = Inverse(point, setup, previous);
                 if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
                 if (index == 0) commands.Add(new(result.Value!, LaserGate.Off));
@@ -289,6 +296,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 previous = commands[^1].Target;
             }
             commands.Add(new(commands[^1].Target, LaserGate.Off, true));
+            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe);
 
             void AppendSegment(PaperPoint start, PaperPoint end, AxisPoint startAxes, AxisPoint endAxes, int depth)
             {
@@ -314,6 +322,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                     if (commands.Count - contourStart + 4 > recipe.EffectiveBufferCapacity)
                         throw new InvalidOperationException("满足投影容差所需的单轮廓指令超过缓冲容量。");
                     commands.Add(new(endAxes, LaserGate.On));
+                    contourSegments.Add(new PlannedSegment(commands.Count - 1, start, end, startAxes, endAxes));
                     return;
                 }
                 if (depth >= 16) throw new InvalidOperationException("轨迹细分达到上限，仍无法满足纸面投影容差。");
@@ -333,11 +342,83 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         // Include the planning inputs: identical points with a different recipe are a different plan.
         var material = System.Text.Json.JsonSerializer.Serialize(new { setup, recipe, kinematics.ModelVersion, Blocks = blocks.Select(x => x.Sha256).ToArray() });
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
-        var seconds = drawingLength / recipe.DrawingSpeedMmPerSecond;
-        if (!double.IsFinite(seconds) || seconds <= 0 || seconds >= TimeSpan.MaxValue.TotalSeconds)
+        if (!double.IsFinite(drawingSeconds) || drawingSeconds <= 0 || drawingSeconds >= TimeSpan.MaxValue.TotalSeconds)
             throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
         cancellationToken.ThrowIfCancellationRequested();
-        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(seconds));
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds));
+    }
+
+    private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe)
+    {
+        if (segments.Count == 0) throw new InvalidOperationException("轮廓不包含有效绘制段。");
+
+        var lengths = segments.Select(segment => segment.PaperLength).ToArray();
+        if (lengths.Any(length => !double.IsFinite(length) || length <= 1e-9))
+            throw new InvalidOperationException("轨迹不能包含零长度或无效的绘制段。");
+
+        // A straight junction retains the requested speed; sharp turns progressively reduce it,
+        // and a reversal stops.  Backward then forward passes make every short segment obey the
+        // configured paper-space deceleration and acceleration constraints.
+        var junctionSpeeds = new double[segments.Count + 1];
+        for (var index = 1; index < junctionSpeeds.Length - 1; index++)
+            junctionSpeeds[index] = recipe.DrawingSpeedMmPerSecond * CornerSpeedFactor(segments[index - 1], segments[index]);
+
+        for (var index = segments.Count - 1; index >= 0; index--)
+            junctionSpeeds[index] = Math.Min(junctionSpeeds[index], ReachableSpeed(junctionSpeeds[index + 1], lengths[index], recipe.CornerAccelerationMmPerSecondSquared));
+        for (var index = 0; index < segments.Count; index++)
+            junctionSpeeds[index + 1] = Math.Min(junctionSpeeds[index + 1], ReachableSpeed(junctionSpeeds[index], lengths[index], recipe.CornerAccelerationMmPerSecondSquared));
+
+        var seconds = 0.0;
+        for (var index = 0; index < segments.Count; index++)
+        {
+            var segment = segments[index];
+            var scale = segment.AxisLength / lengths[index];
+            if (!double.IsFinite(scale) || scale <= 0)
+                throw new InvalidOperationException("纸面轨迹无法映射为有效的三轴插补向量。");
+
+            seconds += SegmentDuration(lengths[index], junctionSpeeds[index], junctionSpeeds[index + 1],
+                recipe.DrawingSpeedMmPerSecond, recipe.CornerAccelerationMmPerSecondSquared);
+            commands[segment.CommandIndex] = commands[segment.CommandIndex] with
+            {
+                SpeedProfile = new SegmentSpeedProfile(
+                    recipe.DrawingSpeedMmPerSecond * scale,
+                    junctionSpeeds[index] * scale,
+                    junctionSpeeds[index + 1] * scale)
+            };
+        }
+        return seconds;
+    }
+
+    private static double CornerSpeedFactor(PlannedSegment previous, PlannedSegment next)
+    {
+        var previousU = (previous.End.U.Value - previous.Start.U.Value) / previous.PaperLength;
+        var previousV = (previous.End.V.Value - previous.Start.V.Value) / previous.PaperLength;
+        var nextU = (next.End.U.Value - next.Start.U.Value) / next.PaperLength;
+        var nextV = (next.End.V.Value - next.Start.V.Value) / next.PaperLength;
+        var dot = Math.Clamp(previousU * nextU + previousV * nextV, -1, 1);
+        return Math.Sqrt((1 + dot) / 2);
+    }
+
+    private static double ReachableSpeed(double terminalSpeed, double length, double acceleration) =>
+        Math.Sqrt(Math.Max(0, terminalSpeed * terminalSpeed + 2 * acceleration * length));
+
+    private static double SegmentDuration(double length, double startSpeed, double endSpeed, double cruiseSpeed, double acceleration)
+    {
+        var peakSpeed = Math.Min(cruiseSpeed,
+            Math.Sqrt(Math.Max(0, (2 * acceleration * length + startSpeed * startSpeed + endSpeed * endSpeed) / 2)));
+        var accelerationTime = (peakSpeed - startSpeed) / acceleration;
+        var decelerationTime = (peakSpeed - endSpeed) / acceleration;
+        var cruiseDistance = length - (peakSpeed * peakSpeed - startSpeed * startSpeed) / (2 * acceleration) -
+            (peakSpeed * peakSpeed - endSpeed * endSpeed) / (2 * acceleration);
+        var seconds = accelerationTime + Math.Max(0, cruiseDistance) / peakSpeed + decelerationTime;
+        if (!double.IsFinite(seconds) || seconds <= 0) throw new InvalidOperationException("速度规划产生了无效的理论绘制时长。");
+        return seconds;
+    }
+
+    private sealed record PlannedSegment(int CommandIndex, PaperPoint Start, PaperPoint End, AxisPoint StartAxes, AxisPoint EndAxes)
+    {
+        public double PaperLength => Math.Sqrt(Math.Pow(End.U.Value - Start.U.Value, 2) + Math.Pow(End.V.Value - Start.V.Value, 2));
+        public double AxisLength => Math.Sqrt(Math.Pow(EndAxes.X.Value - StartAxes.X.Value, 2) + Math.Pow(EndAxes.A.Value - StartAxes.A.Value, 2) + Math.Pow(EndAxes.B.Value - StartAxes.B.Value, 2));
     }
 
     private KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous) =>
@@ -390,7 +471,7 @@ public sealed class BufferCompiler
 
     private static BufferBlock CreateBlock(int index, IReadOnlyList<MotionCommand> commands)
     {
-        var canonical = string.Join(";", commands.Select(command => FormattableString.Invariant($"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser},{command.IsContourBoundary}")));
+        var canonical = string.Join(";", commands.Select(command => FormattableString.Invariant($"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser},{command.IsContourBoundary},{(command.SpeedProfile is null ? "none" : "sp")},{command.SpeedProfile?.CruiseSpeed:R},{command.SpeedProfile?.StartSpeed:R},{command.SpeedProfile?.EndSpeed:R}")));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
         return new(index, commands, hash);
     }

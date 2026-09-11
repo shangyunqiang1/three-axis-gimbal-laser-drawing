@@ -49,11 +49,17 @@ public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin
     public static SoftLimits Default { get; } = new(new(-75), new(75), new(-38), new(38), new(-25), new(25));
 }
 
-public sealed record Recipe(string Version, double DrawingSpeedMmPerSecond, double SegmentToleranceMm, int EffectiveBufferCapacity = 512)
+public sealed record Recipe(
+    string Version,
+    double DrawingSpeedMmPerSecond,
+    double SegmentToleranceMm,
+    int EffectiveBufferCapacity = 512,
+    double CornerAccelerationMmPerSecondSquared = 1000)
 {
     public IReadOnlyList<string> Validate() =>
         string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
-        DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 || EffectiveBufferCapacity is < 2 or > 512
+        !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
+        CornerAccelerationMmPerSecondSquared <= 0 || EffectiveBufferCapacity is < 2 or > 512
             ? ["配方参数无效。"]
             : [];
 }

@@ -89,6 +89,10 @@ public sealed class ZMotionController : IMotionController
             Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
             var lineBuffer = 0;
             Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref lineBuffer));
+            var movesBuffered = 0;
+            Check("ZAux_Direct_GetMovesBuffered", _native.GetMovesBuffered(_handle, _options.BufferAnchorAxis, ref movesBuffered));
+            float remainingVectorDistance = 0;
+            Check("ZAux_Direct_GetVectorBuffered", _native.GetVectorBuffered(_handle, _options.BufferAnchorAxis, ref remainingVectorDistance));
 
             var laserOn = _options.LaserActiveHigh ? output != 0 : output == 0;
             return new DeviceSnapshot(
@@ -98,7 +102,7 @@ public sealed class ZMotionController : IMotionController
                 a,
                 b,
                 laserOn ? OutputState.On : OutputState.Off,
-                TranslateBuffer(lineBuffer));
+                TranslateBuffer(lineBuffer, movesBuffered, remainingVectorDistance));
         }
         catch
         {
@@ -122,9 +126,16 @@ public sealed class ZMotionController : IMotionController
             if (block.Commands.Any(command => !float.IsFinite((float)command.Target.X.Value) ||
                 !float.IsFinite((float)command.Target.A.Value) || !float.IsFinite((float)command.Target.B.Value)))
                 throw new InvalidOperationException("轨迹坐标超出控制器单精度数值范围，拒绝加载整个缓冲块。");
+            if (block.Commands.Any(command => command.SpeedProfile is { } speed &&
+                (!float.IsFinite((float)speed.CruiseSpeed) || !float.IsFinite((float)speed.StartSpeed) ||
+                 !float.IsFinite((float)speed.EndSpeed) || speed.CruiseSpeed <= 0 ||
+                 speed.StartSpeed < 0 || speed.EndSpeed < 0 ||
+                 speed.StartSpeed > speed.CruiseSpeed || speed.EndSpeed > speed.CruiseSpeed)))
+                throw new InvalidOperationException("SP 速度规划包含无效数值，拒绝加载整个缓冲块。");
 
             SetLaserImmediately(false);
             var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
+            Check("ZAux_Direct_SetMerge", _native.SetMerge(_handle, axes[0], 1));
             var currentGate = LaserGate.Off;
             foreach (var command in block.Commands)
             {
@@ -135,7 +146,18 @@ public sealed class ZMotionController : IMotionController
                 }
 
                 var target = command.Target;
-                Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, [(float)target.X.Value, (float)target.A.Value, (float)target.B.Value]));
+                var positions = new[] { (float)target.X.Value, (float)target.A.Value, (float)target.B.Value };
+                if (command.SpeedProfile is { } speed)
+                {
+                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
+                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
+                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
+                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
+                }
+                else
+                {
+                    Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, positions));
+                }
             }
 
             if (currentGate != LaserGate.Off)
@@ -319,16 +341,20 @@ public sealed class ZMotionController : IMotionController
         var idle = 0;
         var status = 0;
         Check("ZAux_Direct_GetMpos", _native.GetMpos(_handle, axis, ref position));
+        float commandPosition = 0;
+        float plannedSpeed = 0;
+        Check("ZAux_Direct_GetDpos", _native.GetDpos(_handle, axis, ref commandPosition));
+        Check("ZAux_Direct_GetVpSpeed", _native.GetVpSpeed(_handle, axis, ref plannedSpeed));
         Check("ZAux_Direct_GetIfIdle", _native.GetIfIdle(_handle, axis, ref idle));
         Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, axis, ref status));
-        return new AxisTelemetry(position, idle, status);
+        return new AxisTelemetry(position, commandPosition, plannedSpeed, idle, status);
     }
 
     private AxisSnapshot ToAxisSnapshot(AxisPoint position, AxisTelemetry telemetry, AxisInputs? inputs)
     {
         var homed = _options.HomedStatusMask != 0 && (telemetry.Status & _options.HomedStatusMask) == _options.HomedStatusMask;
         var alarm = _options.AlarmStatusMask != 0 && (telemetry.Status & _options.AlarmStatusMask) != 0;
-        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1, inputs);
+        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1, inputs, telemetry.CommandPosition, telemetry.PlannedSpeed);
     }
 
     private AxisInputs? ReadAxisInputs(EngineeringAxis axis)
@@ -350,14 +376,15 @@ public sealed class ZMotionController : IMotionController
         return value != 0;
     }
 
-    private BufferSnapshot TranslateBuffer(int reportedValue)
+    private BufferSnapshot TranslateBuffer(int reportedValue, int? movesBuffered = null, double? remainingVectorDistance = null)
     {
         if (!_options.BufferStateVerified)
-            return new BufferSnapshot(_options.BufferCapacity, 1, false);
+            return new BufferSnapshot(_options.BufferCapacity, 1, false, movesBuffered, remainingVectorDistance);
         var accepted = _options.ReportedLineBufferIsFreeSlots
             ? Math.Clamp(_options.BufferCapacity - reportedValue, 0, _options.BufferCapacity)
             : Math.Clamp(reportedValue, 0, _options.BufferCapacity);
-        return new BufferSnapshot(_options.BufferCapacity, accepted, accepted == 0);
+        var empty = accepted == 0 && movesBuffered.GetValueOrDefault() == 0;
+        return new BufferSnapshot(_options.BufferCapacity, accepted, empty, movesBuffered, remainingVectorDistance);
     }
 
     private void SetLaserImmediately(bool on) => Check("ZAux_Direct_SetOp", _native.SetOp(_handle, _options.LaserOutput, (uint)ToNativeOutput(on)));
@@ -389,5 +416,5 @@ public sealed class ZMotionController : IMotionController
         if (code != 0) ThrowNative(operation, code);
     }
     private static void ThrowNative(string operation, int code) => throw new InvalidOperationException($"{operation} 返回设备错误码 {code}。");
-    private sealed record AxisTelemetry(float Position, int Idle, int Status);
+    private sealed record AxisTelemetry(float Position, float CommandPosition, float PlannedSpeed, int Idle, int Status);
 }
