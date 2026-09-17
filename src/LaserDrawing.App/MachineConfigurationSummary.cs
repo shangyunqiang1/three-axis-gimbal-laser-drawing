@@ -17,7 +17,6 @@ public sealed record MachineConfigurationSummary(
     int BufferCapacity,
     int HomedStatusMask,
     bool IsConnectionConfigured,
-    bool MotionCommandsApproved,
     KinematicCalibration? Kinematics = null)
 {
     public static MachineConfigurationSummary Unconfigured { get; } = new(
@@ -30,6 +29,5 @@ public sealed record MachineConfigurationSummary(
         true,
         512,
         0,
-        false,
         false);
 }

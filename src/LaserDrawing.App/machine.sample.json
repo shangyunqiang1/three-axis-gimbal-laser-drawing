@@ -1,8 +1,7 @@
 {
   "controllerIp": "SET_REAL_ECI3428_IP",
-  "nativeLibraryPath": "C:\\ApprovedVendorSdk\\x64\\zauxdll.dll",
   "controllerModel": "ECI3428",
-  "firmware": "SET_AFTER_P0_PROBE",
+  "firmware": "SET_AFTER_CONTROLLER_PROBE",
   "xAxis": 0,
   "aAxis": 1,
   "bAxis": 2,
@@ -15,28 +14,92 @@
   "bufferStateVerified": false,
   "reportedLineBufferIsFreeSlots": false,
   "bufferedMoveAbsRequiresResume": false,
-  "motionCommandsApproved": false,
   "cancelMode": 2,
   "engineering": {
-    "approved": false,
     "x": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 75, "reverseSoftLimit": -75, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
-      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
-      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+      "drive": {
+        "units": 0,
+        "speed": 0,
+        "accel": 0,
+        "decel": 0,
+        "sramp": 0,
+        "fastDecel": 0,
+        "forwardSoftLimit": 75,
+        "reverseSoftLimit": -75,
+        "datumInput": -1,
+        "forwardLimitInput": -1,
+        "reverseLimitInput": -1,
+        "alarmInput": -1
+      },
+      "homing": {
+        "mode": 0,
+        "speed": 0,
+        "creep": 0,
+        "offset": 0,
+        "useDriveHoming": false
+      },
+      "jog": {
+        "speed": 0,
+        "stopMode": 2
+      }
     },
     "a": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 38, "reverseSoftLimit": -38, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
-      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
-      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+      "drive": {
+        "units": 0,
+        "speed": 0,
+        "accel": 0,
+        "decel": 0,
+        "sramp": 0,
+        "fastDecel": 0,
+        "forwardSoftLimit": 38,
+        "reverseSoftLimit": -38,
+        "datumInput": -1,
+        "forwardLimitInput": -1,
+        "reverseLimitInput": -1,
+        "alarmInput": -1
+      },
+      "homing": {
+        "mode": 0,
+        "speed": 0,
+        "creep": 0,
+        "offset": 0,
+        "useDriveHoming": false
+      },
+      "jog": {
+        "speed": 0,
+        "stopMode": 2
+      }
     },
     "b": {
-      "drive": { "units": 0, "speed": 0, "accel": 0, "decel": 0, "sramp": 0, "fastDecel": 0, "forwardSoftLimit": 25, "reverseSoftLimit": -25, "datumInput": -1, "forwardLimitInput": -1, "reverseLimitInput": -1, "alarmInput": -1, "approved": false },
-      "homing": { "mode": 0, "speed": 0, "creep": 0, "offset": 0, "useDriveHoming": false, "approved": false },
-      "jog": { "speed": 0, "stopMode": 2, "approved": false }
+      "drive": {
+        "units": 0,
+        "speed": 0,
+        "accel": 0,
+        "decel": 0,
+        "sramp": 0,
+        "fastDecel": 0,
+        "forwardSoftLimit": 25,
+        "reverseSoftLimit": -25,
+        "datumInput": -1,
+        "forwardLimitInput": -1,
+        "reverseLimitInput": -1,
+        "alarmInput": -1
+      },
+      "homing": {
+        "mode": 0,
+        "speed": 0,
+        "creep": 0,
+        "offset": 0,
+        "useDriveHoming": false
+      },
+      "jog": {
+        "speed": 0,
+        "stopMode": 2
+      }
     }
   },
   "kinematics": {
-    "version": "SET_AFTER_P0_CALIBRATION",
+    "version": "SET_AFTER_CALIBRATION",
     "schemaVersion": 2,
     "laserOffsetX": 0,
     "laserOffsetY": 0,
@@ -53,7 +116,6 @@
     "bZeroDegrees": 0,
     "xLeadMmPerRevolution": 11.5,
     "aReductionRatio": 100,
-    "bReductionRatio": 100,
-    "approved": false
+    "bReductionRatio": 100
   }
 }

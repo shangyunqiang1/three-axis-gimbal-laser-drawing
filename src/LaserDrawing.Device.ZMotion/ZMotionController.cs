@@ -7,11 +7,11 @@ namespace LaserDrawing.Device.ZMotion;
 
 /// <summary>
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
-/// Motion is additionally gated by machine.json P0 approvals because buffer and TTL semantics are hardware facts.
+/// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController
+public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier
 {
-    private readonly ZMotionOptions _options;
+    private ZMotionOptions _options;
     private readonly IZMotionNative _native;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private IntPtr _handle;
@@ -31,43 +31,63 @@ public sealed class ZMotionController : IMotionController
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (_connected) return Identity();
-            InvalidatePreloadedBlock();
-            _options.ValidateForConnection();
-            if (_native is ZMotionNative)
-            {
-                if (string.IsNullOrWhiteSpace(_options.NativeLibraryPath) || !File.Exists(_options.NativeLibraryPath))
-                    throw new InvalidOperationException("未配置经批准的 x64 zauxdll.dll 路径。请在 machine.json 填写 NativeLibraryPath。");
-                ZMotionNative.ConfigureLibraryPath(_options.NativeLibraryPath);
-            }
-
-            CloseHandle();
-            var code = _native.OpenEth(_options.ControllerIp, out _handle);
-            if (code != 0 || _handle == IntPtr.Zero)
-            {
-                _handle = IntPtr.Zero;
-                ThrowNative("ZAux_OpenEth", code);
-            }
-
-            _connected = true;
-            try
-            {
-                SetLaserImmediately(false);
-                return Identity();
-            }
-            catch
-            {
-                CloseHandle();
-                throw;
-            }
+            return ConnectCore();
         }
         catch (DllNotFoundException ex)
         {
-            throw new InvalidOperationException("无法加载 zauxdll.dll。请在 machine.json 配置经批准的 x64 NativeLibraryPath。", ex);
+            throw new InvalidOperationException("无法加载应用目录中的 zauxdll.dll。请确认使用完整的 x64 发布包。", ex);
         }
         catch (EntryPointNotFoundException ex)
         {
             throw new InvalidOperationException("zauxdll.dll 不包含所需的 ECI3428 SDK 入口。请核对 DLL 版本。", ex);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken)
+    {
+        var updated = ZMotionOptions.Parse(configurationJson);
+        updated.ValidateForConnection();
+        var configuredProfiles = ConfiguredDriveAxes(updated).ToArray();
+        foreach (var axis in configuredProfiles) updated.RequireDriveProfile(axis);
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            EnsureConfigurationIdle();
+            EnsureLaserOutputOff(updated.LaserOutput, updated.LaserActiveHigh);
+
+            var previous = _options;
+            var reconnect = !string.Equals(previous.ControllerIp, updated.ControllerIp, StringComparison.OrdinalIgnoreCase);
+            _options = updated;
+            try
+            {
+                if (reconnect)
+                {
+                    CloseHandle();
+                    ConnectCore();
+                }
+
+                foreach (var axis in configuredProfiles)
+                    ApplyAxisProfileUnsafe(axis);
+            }
+            catch
+            {
+                if (reconnect)
+                {
+                    CloseHandle();
+                    _options = previous;
+                    try { ConnectCore(); } catch { /* retain the original error */ }
+                }
+                else
+                {
+                    _options = previous;
+                }
+                throw;
+            }
+
+            return new(reconnect, configuredProfiles.Length);
         }
         finally { _gate.Release(); }
     }
@@ -209,6 +229,30 @@ public sealed class ZMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Energizes the configured TTL output and verifies its actual state.
+    /// </summary>
+    public async Task RequestManualLaserOnAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            try
+            {
+                SetLaserImmediately(true);
+                EnsureLaserOutputOn(_options.LaserOutput, _options.LaserActiveHigh);
+            }
+            catch
+            {
+                // Never leave an unconfirmed ON request energized. Preserve the original failure.
+                try { SetLaserImmediately(false); } catch { }
+                throw;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task CancelAndClearAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -259,21 +303,8 @@ public sealed class ZMotionController : IMotionController
         try
         {
             EnsureConnected();
-            var profile = _options.RequireDriveProfile(axis);
             EnsureEngineeringIdle();
-            var axisNumber = AxisNumber(axis);
-            Check("ZAux_Direct_SetUnits", _native.SetUnits(_handle, axisNumber, profile.Units));
-            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
-            Check("ZAux_Direct_SetAccel", _native.SetAccel(_handle, axisNumber, profile.Accel));
-            Check("ZAux_Direct_SetDecel", _native.SetDecel(_handle, axisNumber, profile.Decel));
-            Check("ZAux_Direct_SetSramp", _native.SetSramp(_handle, axisNumber, profile.Sramp));
-            Check("ZAux_Direct_SetFastDec", _native.SetFastDec(_handle, axisNumber, profile.FastDecel));
-            Check("ZAux_Direct_SetFsLimit", _native.SetFsLimit(_handle, axisNumber, profile.ForwardSoftLimit));
-            Check("ZAux_Direct_SetRsLimit", _native.SetRsLimit(_handle, axisNumber, profile.ReverseSoftLimit));
-            Check("ZAux_Direct_SetDatumIn", _native.SetDatumIn(_handle, axisNumber, profile.DatumInput));
-            Check("ZAux_Direct_SetFwdIn", _native.SetFwdIn(_handle, axisNumber, profile.ForwardLimitInput));
-            Check("ZAux_Direct_SetRevIn", _native.SetRevIn(_handle, axisNumber, profile.ReverseLimitInput));
-            Check("ZAux_Direct_SetAlmIn", _native.SetAlmIn(_handle, axisNumber, profile.AlarmInput));
+            ApplyAxisProfileUnsafe(axis);
         }
         finally { _gate.Release(); }
     }
@@ -325,6 +356,40 @@ public sealed class ZMotionController : IMotionController
     }
 
     private DeviceIdentity Identity() => new(_options.ControllerModel, _options.Firmware, _options.BufferCapacity);
+
+    private DeviceIdentity ConnectCore()
+    {
+        if (_connected) return Identity();
+        InvalidatePreloadedBlock();
+        _options.ValidateForConnection();
+        if (_native is ZMotionNative)
+        {
+            var nativeLibraryPath = ZMotionNative.BundledLibraryPath;
+            if (!File.Exists(nativeLibraryPath))
+                throw new InvalidOperationException($"应用目录缺少经批准的 x64 zauxdll.dll：{nativeLibraryPath}。请重新安装完整发布包。");
+            ZMotionNative.ConfigureLibraryPath(nativeLibraryPath);
+        }
+
+        CloseHandle();
+        var code = _native.OpenEth(_options.ControllerIp, out _handle);
+        if (code != 0 || _handle == IntPtr.Zero)
+        {
+            _handle = IntPtr.Zero;
+            ThrowNative("ZAux_OpenEth", code);
+        }
+
+        _connected = true;
+        try
+        {
+            SetLaserImmediately(false);
+            return Identity();
+        }
+        catch
+        {
+            CloseHandle();
+            throw;
+        }
+    }
 
     private void CloseHandle()
     {
@@ -406,6 +471,60 @@ public sealed class ZMotionController : IMotionController
         Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref buffer));
         if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1 || !TranslateBuffer(buffer).IsEmpty)
             throw new InvalidOperationException("存在运动或非空缓冲，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。" );
+    }
+    private void EnsureConfigurationIdle()
+    {
+        var x = ReadAxisTelemetry(_options.XAxis);
+        var a = ReadAxisTelemetry(_options.AAxis);
+        var b = ReadAxisTelemetry(_options.BAxis);
+        var buffer = 0;
+        var moves = 0;
+        Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref buffer));
+        Check("ZAux_Direct_GetMovesBuffered", _native.GetMovesBuffered(_handle, _options.BufferAnchorAxis, ref moves));
+        if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1 || !TranslateBuffer(buffer, moves).IsEmpty)
+            throw new InvalidOperationException("三轴未静止或运动缓冲未清空，拒绝在线应用机器参数。请先停止作业并重新读取真实状态。");
+        EnsureLaserOutputOff(_options.LaserOutput, _options.LaserActiveHigh);
+    }
+    private void EnsureLaserOutputOff(int outputNumber, bool activeHigh)
+    {
+        uint output = 0;
+        Check("ZAux_Direct_GetOp", _native.GetOp(_handle, outputNumber, ref output));
+        var logicalOn = activeHigh ? output != 0 : output == 0;
+        if (logicalOn)
+            throw new InvalidOperationException("TTL 激光输出仍为开启状态，拒绝在线应用机器参数。请先关闭激光并重新读取真实状态。");
+    }
+    private void EnsureLaserOutputOn(int outputNumber, bool activeHigh)
+    {
+        uint output = 0;
+        Check("ZAux_Direct_GetOp", _native.GetOp(_handle, outputNumber, ref output));
+        var logicalOn = activeHigh ? output != 0 : output == 0;
+        if (!logicalOn)
+            throw new InvalidOperationException("TTL 激光输出未确认开启。");
+    }
+    private static IEnumerable<EngineeringAxis> ConfiguredDriveAxes(ZMotionOptions options)
+    {
+        if (options.Engineering is null) yield break;
+        foreach (var axis in new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B })
+        {
+            if (options.Engineering.ForAxis(axis).Drive is not null) yield return axis;
+        }
+    }
+    private void ApplyAxisProfileUnsafe(EngineeringAxis axis)
+    {
+        var profile = _options.RequireDriveProfile(axis);
+        var axisNumber = AxisNumber(axis);
+        Check("ZAux_Direct_SetUnits", _native.SetUnits(_handle, axisNumber, profile.Units));
+        Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+        Check("ZAux_Direct_SetAccel", _native.SetAccel(_handle, axisNumber, profile.Accel));
+        Check("ZAux_Direct_SetDecel", _native.SetDecel(_handle, axisNumber, profile.Decel));
+        Check("ZAux_Direct_SetSramp", _native.SetSramp(_handle, axisNumber, profile.Sramp));
+        Check("ZAux_Direct_SetFastDec", _native.SetFastDec(_handle, axisNumber, profile.FastDecel));
+        Check("ZAux_Direct_SetFsLimit", _native.SetFsLimit(_handle, axisNumber, profile.ForwardSoftLimit));
+        Check("ZAux_Direct_SetRsLimit", _native.SetRsLimit(_handle, axisNumber, profile.ReverseSoftLimit));
+        Check("ZAux_Direct_SetDatumIn", _native.SetDatumIn(_handle, axisNumber, profile.DatumInput));
+        Check("ZAux_Direct_SetFwdIn", _native.SetFwdIn(_handle, axisNumber, profile.ForwardLimitInput));
+        Check("ZAux_Direct_SetRevIn", _native.SetRevIn(_handle, axisNumber, profile.ReverseLimitInput));
+        Check("ZAux_Direct_SetAlmIn", _native.SetAlmIn(_handle, axisNumber, profile.AlarmInput));
     }
     private void EnsureConnected()
     {

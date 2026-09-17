@@ -1,12 +1,15 @@
 using System.Windows.Input;
 using LaserDrawing.Application;
+using LaserDrawing.Device;
 
 namespace LaserDrawing.App;
 
 /// <summary>Composes role workspaces and coordinates navigation and shared UI notifications.</summary>
 public sealed class MainWindowViewModel : ObservableViewModel
 {
+    private readonly JobCoordinator _coordinator;
     private readonly MaintenanceService _maintenance;
+    private readonly IRoleAccessControl? _accessControl;
     private string _currentRole = "演示操作员";
 
     public MainWindowViewModel(
@@ -14,26 +17,44 @@ public sealed class MainWindowViewModel : ObservableViewModel
         IArtworkImporter artworkImporter,
         JobPreparationService preparation,
         MaintenanceService? maintenance = null,
-        MachineConfigurationSummary? machineOptions = null)
+        MachineConfigurationSummary? machineOptions = null,
+        IRoleAccessControl? accessControl = null,
+        string? machineConfigurationPath = null,
+        ITextFileStore? textFileStore = null,
+        IMachineConfigurationCodec? machineConfigurationCodec = null,
+        bool allowRestrictedWorkspaceNavigation = false,
+        IRecipeConfigurationStore? recipeConfigurationStore = null)
     {
+        _coordinator = coordinator;
         _maintenance = maintenance ?? new MaintenanceService();
-        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions);
+        _accessControl = accessControl;
+        AllowRestrictedWorkspaceNavigationForDebugging = allowRestrictedWorkspaceNavigation;
+        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load());
         Engineer = new EngineerViewModel(this, coordinator, machineOptions);
         Maintenance = new MaintenanceViewModel(this, _maintenance, machineOptions);
+        ConfigurationEditor = new MachineConfigurationEditorViewModel(this, coordinator, machineConfigurationPath, textFileStore, machineConfigurationCodec, recipeConfigurationStore);
         Operator.PropertyChanged += (_, _) =>
         {
+            OnPropertyChanged(nameof(CanEnterRestrictedWorkspace));
+            OnPropertyChanged(nameof(RestrictedWorkspaceSwitchBlocker));
             Engineer.Refresh();
             Maintenance.Refresh();
         };
-        SelectRoleCommand = new RelayCommand(value => CurrentRole = value as string ?? "演示操作员");
-        EngineerCommand = new RelayCommand(_ => CurrentRole = "设备工程师");
+        SelectRoleCommand = new RelayCommand(value => RequestRole(value as string ?? UserRoles.Operator));
+        EngineerCommand = new RelayCommand(_ => RequestRole(UserRoles.Engineer));
+        ChangePasswordCommand = new RelayCommand(value => RequestPasswordChange(value as string ?? ""));
     }
 
     public OperatorViewModel Operator { get; }
     public EngineerViewModel Engineer { get; }
     public MaintenanceViewModel Maintenance { get; }
+    public MachineConfigurationEditorViewModel ConfigurationEditor { get; }
     public ICommand SelectRoleCommand { get; }
     public ICommand EngineerCommand { get; }
+    public ICommand ChangePasswordCommand { get; }
+
+    public event Action<string>? PasswordRequired;
+    public event Action<string>? PasswordChangeRequired;
 
     public string CurrentRole
     {
@@ -44,16 +65,133 @@ public sealed class MainWindowViewModel : ObservableViewModel
             OnPropertyChanged(nameof(IsOperator));
             OnPropertyChanged(nameof(IsEngineer));
             OnPropertyChanged(nameof(IsAdministrator));
+            OnPropertyChanged(nameof(CurrentIdentityText));
+            ConfigurationEditor.Refresh();
+            Engineer.OnRoleChanged();
         }
     }
 
-    public bool IsOperator => CurrentRole == "演示操作员";
-    public bool IsEngineer => CurrentRole == "设备工程师";
-    public bool IsAdministrator => CurrentRole == "维护管理员";
+    public bool IsOperator => CurrentRole == UserRoles.Operator;
+    public bool IsEngineer => CurrentRole == UserRoles.Engineer;
+    public bool IsAdministrator => CurrentRole == UserRoles.Administrator;
+    public bool AllowRestrictedWorkspaceNavigationForDebugging { get; }
+    public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigationForDebugging || _coordinator.LatestSnapshot is
+    {
+        Connection: ConnectionState.Connected,
+        X.Moving: false,
+        A.Moving: false,
+        B.Moving: false,
+        Buffer.IsEmpty: true
+    };
+    public string RestrictedWorkspaceSwitchBlocker
+    {
+        get
+        {
+            if (AllowRestrictedWorkspaceNavigationForDebugging)
+                return "调试配置已放行工程页面导航；设备动作仍使用控制器状态检查。";
+            var snapshot = _coordinator.LatestSnapshot;
+            if (snapshot is not { Connection: ConnectionState.Connected })
+                return "需连接控制器并读取状态后，才能进入工程页面。";
+            if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
+                return "三轴正在运动，停止后才能进入工程页面。";
+            if (!snapshot.Buffer.IsEmpty)
+                return "运动缓冲不为空，清空后才能进入工程页面。";
+            return "";
+        }
+    }
+    public string CurrentIdentityText => IsOperator ? "当前身份：演示操作员（免密）" : $"当前身份：{CurrentRole}";
     public Task InitializeAsync() => Maintenance.InitializeAsync();
 
     internal void ReportMessage(string message) => Operator.ReportMessage(message);
     internal void NotifyDeviceProperties() => Operator.NotifyDeviceProperties();
+
+    public string? CompleteRoleLogin(string role, string password)
+    {
+        if (_accessControl is null || !_accessControl.Verify(role, password))
+        {
+            ReportMessage($"{role} 登录失败：密码不正确。");
+            return "密码不正确，请重新输入。";
+        }
+
+        if (!CanEnterRestrictedWorkspace)
+        {
+            ReportMessage($"无法登录 {role}：{RestrictedWorkspaceSwitchBlocker}");
+            return RestrictedWorkspaceSwitchBlocker;
+        }
+
+        CurrentRole = role;
+        ReportMessage($"已登录：{role}。");
+        _ = RecordAsync("RoleLogin", $"{role} 已完成密码登录。");
+        return null;
+    }
+
+    public string? CompletePasswordChange(string role, string currentPassword, string newPassword)
+    {
+        try
+        {
+            if (_accessControl is null) throw new InvalidOperationException("当前运行未启用本地账户控制。");
+            if (!CanChangePassword(role)) throw new InvalidOperationException("当前身份无权修改该角色密码。");
+            if (!_accessControl.Verify(CurrentRole, currentPassword))
+                throw new InvalidOperationException("当前登录账户密码不正确。");
+            _accessControl.ChangePassword(role, newPassword);
+            ReportMessage($"{role} 密码已更新。");
+            _ = RecordAsync("PasswordChanged", $"{CurrentRole} 已修改 {role} 密码。");
+            return null;
+        }
+        catch (Exception error)
+        {
+            ReportMessage($"密码未修改：{error.Message}");
+            return error.Message;
+        }
+    }
+
+    internal void RequireEngineerAccess()
+    {
+        if (!IsEngineer && !IsAdministrator) throw new InvalidOperationException("需要设备工程师或维护管理员登录后才能执行此操作。");
+    }
+
+    internal void RequireAdministratorAccess()
+    {
+        if (!IsAdministrator) throw new InvalidOperationException("需要维护管理员登录后才能执行此操作。");
+    }
+
+    private void RequestRole(string role)
+    {
+        if (role == UserRoles.Operator)
+        {
+            CurrentRole = role;
+            ReportMessage("已切换为演示操作员。");
+            return;
+        }
+
+        if (role is not (UserRoles.Engineer or UserRoles.Administrator)) return;
+        if (!CanEnterRestrictedWorkspace)
+        {
+            ReportMessage($"无法切换至 {role}：{RestrictedWorkspaceSwitchBlocker}");
+            return;
+        }
+        if (_accessControl is null)
+        {
+            // Used only by existing non-UI tests that construct the view model without application services.
+            CurrentRole = role;
+            return;
+        }
+        PasswordRequired?.Invoke(role);
+    }
+
+    private void RequestPasswordChange(string role)
+    {
+        if (!CanChangePassword(role))
+        {
+            ReportMessage("当前身份无权修改该角色密码。");
+            return;
+        }
+        PasswordChangeRequired?.Invoke(role);
+    }
+
+    private bool CanChangePassword(string role) =>
+        (IsEngineer && role == UserRoles.Engineer) ||
+        (IsAdministrator && role is UserRoles.Engineer or UserRoles.Administrator);
 
     internal async Task RecordAsync(string eventType, string summary)
     {

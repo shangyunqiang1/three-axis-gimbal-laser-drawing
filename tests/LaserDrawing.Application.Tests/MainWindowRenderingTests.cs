@@ -33,6 +33,20 @@ public sealed class MainWindowRenderingTests
                 var preview = Descendants(root).OfType<System.Windows.Shapes.Path>()
                     .Single(path => BindingOperations.GetBindingExpression(path, System.Windows.Shapes.Path.DataProperty)
                         ?.ParentBinding.Path?.Path == "Operator.PreviewGeometry");
+                var thumbnails = Descendants(root).OfType<System.Windows.Shapes.Path>()
+                    .Where(path => BindingOperations.GetBindingExpression(path, System.Windows.Shapes.Path.DataProperty)
+                        ?.ParentBinding.Path?.Path == "ThumbnailGeometry")
+                    .ToArray();
+
+                Assert.Equal(vm.Operator.Patterns.Count, thumbnails.Length);
+                foreach (var thumbnail in thumbnails)
+                {
+                    var pattern = Assert.IsType<PatternCard>(thumbnail.DataContext);
+                    Assert.Same(pattern.ThumbnailGeometry, thumbnail.Data);
+                    var figure = Assert.Single(((PathGeometry)thumbnail.Data).Figures);
+                    var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figure.Segments));
+                    Assert.Equal(pattern.Points.Count - 1, segment.Points.Count);
+                }
 
                 foreach (var pattern in vm.Operator.Patterns)
                 {
@@ -57,6 +71,37 @@ public sealed class MainWindowRenderingTests
                     var encoder = new PngBitmapEncoder();
                     encoder.Frames.Add(BitmapFrame.Create(bitmap));
                     using var stream = File.Create(Path.Combine(directory, "内置图案-莲花.png"));
+                    encoder.Save(stream);
+                }
+
+                vm.Operator.SelectPatternSourceCommand.Execute("自定义图案");
+                root.UpdateLayout();
+                var builtinList = Descendants(root).OfType<ScrollViewer>()
+                    .Single(scroll => BindingOperations.GetBindingExpression(scroll, UIElement.VisibilityProperty)
+                        ?.ParentBinding.Path?.Path == "Operator.IsBuiltInPatternSource");
+                Assert.Equal(Visibility.Collapsed, builtinList.Visibility);
+                Assert.Equal(Visibility.Visible, Descendants(root).OfType<Button>()
+                    .Single(button => button.Content?.ToString() == "导入 CAD 文件（DXF）").Visibility);
+                var customGuidance = Descendants(root).OfType<Border>()
+                    .Single(border => BindingOperations.GetBindingExpression(border, UIElement.VisibilityProperty)
+                        ?.ParentBinding.Path?.Path == "Operator.IsCustomPatternSource");
+                Assert.Equal(Visibility.Visible, customGuidance.Visibility);
+                Assert.Equal("尚未导入", vm.Operator.DrawingName);
+
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    root.Measure(new Size(1160, 720));
+                    root.Arrange(new Rect(0, 0, 1160, 720));
+                    root.UpdateLayout();
+                    var bitmap = new RenderTargetBitmap(1160, 720, 96, 96, PixelFormats.Pbgra32);
+                    var background = new DrawingVisual();
+                    using (var drawing = background.RenderOpen())
+                        drawing.DrawRectangle(window.Background, null, new Rect(0, 0, 1160, 720));
+                    bitmap.Render(background);
+                    bitmap.Render(root);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(directory, "自定义图案-未导入-1160x720.png"));
                     encoder.Save(stream);
                 }
 
@@ -185,17 +230,26 @@ public sealed class MainWindowRenderingTests
                 else if (role == "设备工程师")
                 {
                     Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text.Contains("基准面回差 δLB"));
-                    var home = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "X 轴回零");
-                    Assert.Same(vm.Engineer.HomeAxisCommand, home.Command);
-                    var tab = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "机构标定");
-                    Assert.Same(vm.Engineer.SelectEngineerTabCommand, tab.Command);
+                    var tab = Descendants(root).OfType<TabItem>().Single(item => item.Header?.ToString() == "机构标定");
+                    Assert.True(tab.IsSelected);
+                    Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "X 轴回零");
                 }
                 else
                 {
                     var export = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "导出诊断包");
                     var backup = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "备份运行记录");
+                    var backupPanel = Assert.IsType<StackPanel>(backup.Parent);
+                    var records = Descendants(root).OfType<ItemsControl>().Single(control =>
+                        BindingOperations.GetBinding(control, ItemsControl.ItemsSourceProperty)?.Path?.Path == "Maintenance.RunRecordDisplays");
                     Assert.Same(vm.Maintenance.ExportDiagnosticsCommand, export.Command);
                     Assert.Same(vm.Maintenance.BackupHistoryCommand, backup.Command);
+                    Assert.Equal(Visibility.Collapsed, backupPanel.Visibility);
+                    Assert.Equal(Visibility.Visible, records.Visibility);
+
+                    vm.Maintenance.SelectAdministratorTabCommand.Execute("配置备份");
+                    root.UpdateLayout();
+                    Assert.Equal(Visibility.Visible, backupPanel.Visibility);
+                    Assert.Equal(Visibility.Collapsed, records.Visibility);
                 }
 
                 var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
@@ -212,6 +266,76 @@ public sealed class MainWindowRenderingTests
                     using var stream = File.Create(Path.Combine(directory, $"{role}-{width}x{height}.png"));
                     encoder.Save(stream);
                 }
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Theory]
+    [InlineData("轴状态", "真实控制器快照", 1440, 920)]
+    [InlineData("轴状态", "真实控制器快照", 1160, 720)]
+    [InlineData("轴设置", "机器连接与轴映射", 1440, 920)]
+    [InlineData("轴设置", "机器连接与轴映射", 1160, 720)]
+    [InlineData("伺服回零", "伺服本身回零", 1440, 920)]
+    [InlineData("伺服回零", "伺服本身回零", 1160, 720)]
+    [InlineData("手动动作", "受控点动", 1440, 920)]
+    [InlineData("手动动作", "受控点动", 1160, 720)]
+    [InlineData("机构标定", "保存机构标定", 1440, 920)]
+    [InlineData("机构标定", "保存机构标定", 1160, 720)]
+    [InlineData("工艺配方", "实际参与预检与规划的配方", 1440, 920)]
+    [InlineData("工艺配方", "实际参与预检与规划的配方", 1160, 720)]
+    [InlineData("激光控制", "手动激光输出", 1440, 920)]
+    [InlineData("激光控制", "手动激光输出", 1160, 720)]
+    public async Task Engineer_tabs_render_only_the_selected_task(string tabName, string marker, int width, int height)
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+                vm.Engineer.EngineerTab = tabName;
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+
+                Assert.Single(Descendants(root).OfType<TabItem>(), item => item.IsSelected && item.Header?.ToString() == tabName);
+                Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == marker);
+                Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "受控调试");
+                var manualLaserButtons = Descendants(root).OfType<Button>()
+                    .Where(button => button.Content?.ToString() is "打开激光" or "关闭激光")
+                    .ToArray();
+                Assert.Equal(tabName == "激光控制" ? 2 : 0, manualLaserButtons.Length);
+                var stop = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "软件停止（非急停）");
+                var stopBounds = stop.TransformToAncestor(root).TransformBounds(new Rect(stop.RenderSize));
+                Assert.True(stopBounds.Right <= width && stopBounds.Bottom <= height, $"Software stop is clipped: {stopBounds}");
+
+                var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                    var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                    var background = new DrawingVisual();
+                    using (var drawing = background.RenderOpen()) drawing.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
+                    bitmap.Render(background);
+                    bitmap.Render(root);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(directory, $"设备工程师-{tabName}-{width}x{height}.png"));
+                    encoder.Save(stream);
+                }
+
                 window.Close();
                 controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
                 result.SetResult();

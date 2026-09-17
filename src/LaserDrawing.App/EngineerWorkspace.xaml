@@ -1,0 +1,274 @@
+<UserControl x:Class="LaserDrawing.App.EngineerWorkspace"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             FontFamily="Microsoft YaHei UI">
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+        <Style x:Key="PanelCard" TargetType="Border">
+            <Setter Property="Background" Value="White"/>
+            <Setter Property="BorderBrush" Value="#D9E3EE"/>
+            <Setter Property="BorderThickness" Value="1"/>
+            <Setter Property="CornerRadius" Value="7"/>
+            <Setter Property="Padding" Value="20"/>
+        </Style>
+        <Style x:Key="SectionTitle" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#1B2B41"/>
+            <Setter Property="FontSize" Value="17"/>
+            <Setter Property="FontWeight" Value="Bold"/>
+        </Style>
+        <Style x:Key="Caption" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="#60738A"/>
+            <Setter Property="FontSize" Value="12"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+        </Style>
+        <Style x:Key="PrimaryButton" TargetType="Button">
+            <Setter Property="Background" Value="#0B63D9"/>
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="BorderBrush" Value="#0B63D9"/>
+            <Setter Property="Padding" Value="16,9"/>
+            <Setter Property="FontWeight" Value="SemiBold"/>
+        </Style>
+        <Style TargetType="TabItem">
+            <Setter Property="Foreground" Value="#607188"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderBrush" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0,0,0,3"/>
+            <Setter Property="Padding" Value="15,10"/>
+            <Setter Property="FontSize" Value="13"/>
+            <Setter Property="MinHeight" Value="42"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TabItem">
+                        <Border x:Name="TabBorder" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter ContentSource="Header" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsSelected" Value="True">
+                                <Setter TargetName="TabBorder" Property="BorderBrush" Value="#0B63D9"/>
+                                <Setter Property="Foreground" Value="#0B63D9"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocusWithin" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#EAF3FF"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="TabBorder" Property="Background" Value="#F2F7FD"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <DataTemplate x:Key="DetailRowTemplate">
+            <Grid Margin="0,0,0,1" Background="#FAFCFF">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="145"/><ColumnDefinition Width="*"/><ColumnDefinition Width="210"/></Grid.ColumnDefinitions>
+                <TextBlock Text="{Binding Label}" FontWeight="SemiBold" Foreground="#1B2B41" Padding="12,10"/>
+                <TextBlock Grid.Column="1" Text="{Binding Value}" Foreground="#31506F" Padding="12,10" TextWrapping="Wrap"/>
+                <TextBlock Grid.Column="2" Text="{Binding Hint}" Foreground="#60738A" FontSize="12" Padding="12,10" TextWrapping="Wrap"/>
+            </Grid>
+        </DataTemplate>
+        <DataTemplate x:Key="AxisDraftTemplate">
+            <Expander Header="{Binding AxisName, StringFormat={}{0} 轴参数}" Margin="0,5,0,0" Padding="4">
+                <WrapPanel Margin="0,9,0,2">
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="脉冲当量"/><TextBox Text="{Binding Units}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="速度"/><TextBox Text="{Binding Speed}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="加速度"/><TextBox Text="{Binding Accel}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="减速度"/><TextBox Text="{Binding Decel}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="S 曲线"/><TextBox Text="{Binding Sramp}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="快减"/><TextBox Text="{Binding FastDecel}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="正软限位"/><TextBox Text="{Binding ForwardSoftLimit}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="负软限位"/><TextBox Text="{Binding ReverseSoftLimit}"/></StackPanel>
+                    <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="原点输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding DatumInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="正限位输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ForwardLimitInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="负限位输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ReverseLimitInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="报警输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding AlarmInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="200" Margin="0,0,8,9"><TextBlock Text="回零模式"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.HomingModeChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding HomingMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零速度"/><TextBox Text="{Binding HomingSpeed}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零爬行"/><TextBox Text="{Binding HomingCreep}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零偏移"/><TextBox Text="{Binding HomingOffset}"/></StackPanel>
+                    <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="点动速度"/><TextBox Text="{Binding JogSpeed}"/></StackPanel>
+                    <StackPanel Width="200" Margin="0,0,8,9"><TextBlock Text="停止模式"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.JogStopModeChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding JogStopMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="160" Margin="0,0,8,9"><TextBlock Text="回零执行方"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.DriveHomingChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding UseDriveHoming, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                </WrapPanel>
+            </Expander>
+        </DataTemplate>
+        <DataTemplate x:Key="GuidanceTemplate">
+            <Border Style="{StaticResource PanelCard}" Background="#FBFCFF" VerticalAlignment="Top">
+                <StackPanel><TextBlock Text="当前操作提示" Style="{StaticResource SectionTitle}"/><TextBlock Text="{Binding Engineer.EngineerTabDescription}" Style="{StaticResource Caption}" Margin="0,8,0,10"/><ItemsControl ItemsSource="{Binding Engineer.GuidanceItems}"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" TextWrapping="Wrap" Foreground="#526176" FontSize="12" Margin="0,0,0,9"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl><Button Content="查看诊断摘要" Command="{Binding Operator.NotifyCommand}" CommandParameter="请在维护管理员页导出真实诊断包。" Margin="0,6,0,0"/></StackPanel>
+            </Border>
+        </DataTemplate>
+    </UserControl.Resources>
+
+    <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+        <Grid Margin="36,24,36,20">
+            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+            <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                    <TextBlock Text="设备工程师" Foreground="#0B63D9" FontSize="13" FontWeight="Bold"/>
+                    <TextBlock Text="设备与轴调试" FontSize="25" FontWeight="Bold" Foreground="#1B2B41" Margin="0,3,0,4"/>
+                    <TextBlock Text="伺服坐标直接读回；监控、配置和受控动作按任务分区。" Foreground="#60738A" FontSize="13"/>
+                </StackPanel>
+                <Button Grid.Column="1" Content="读取设备状态" Command="{Binding Operator.RefreshCommand}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
+            </Grid>
+
+            <Border Grid.Row="1" Visibility="{Binding Engineer.ShowConnectionBlocker, Converter={StaticResource BoolToVisibility}}" Background="#FFF9E8" BorderBrush="#E8C35A" BorderThickness="1" CornerRadius="6" Padding="14" Margin="0,18,0,0">
+                <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                    <StackPanel><TextBlock Text="{Binding Engineer.ConnectionBlockerTitle}" FontWeight="Bold" Foreground="#71531A"/><TextBlock Text="{Binding Engineer.ConnectionBlockerMessage}" Style="{StaticResource Caption}" Margin="0,4,0,0"/></StackPanel>
+                    <Button Grid.Column="1" Content="重新加载配置" Command="{Binding ConfigurationEditor.ReloadCommand}" Margin="14,0,0,0" VerticalAlignment="Center"/>
+                </Grid>
+            </Border>
+
+            <TabControl Grid.Row="2" Margin="0,18,0,0" SelectedValuePath="Header" SelectedValue="{Binding Engineer.EngineerTab, Mode=TwoWay}">
+                <TabItem Header="轴状态">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                <Border Style="{StaticResource PanelCard}" Margin="0,0,10,0"><StackPanel><TextBlock Text="X 轴" FontWeight="Bold"/><TextBlock Text="{Binding Operator.XAxisPosition}" FontSize="22" Foreground="#0B63D9" Margin="0,8,0,2"/><TextBlock Text="{Binding Operator.XAxisStatus}" Foreground="#526176"/><TextBlock Text="{Binding Operator.XAxisTelemetry}" Style="{StaticResource Caption}" FontFamily="Consolas" Margin="0,5,0,0"/></StackPanel></Border>
+                                <Border Grid.Column="1" Style="{StaticResource PanelCard}" Margin="0,0,10,0"><StackPanel><TextBlock Text="A 轴" FontWeight="Bold"/><TextBlock Text="{Binding Operator.AAxisPosition}" FontSize="22" Foreground="#0B63D9" Margin="0,8,0,2"/><TextBlock Text="{Binding Operator.AAxisStatus}" Foreground="#526176"/><TextBlock Text="{Binding Operator.AAxisTelemetry}" Style="{StaticResource Caption}" FontFamily="Consolas" Margin="0,5,0,0"/></StackPanel></Border>
+                                <Border Grid.Column="2" Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="B 轴" FontWeight="Bold"/><TextBlock Text="{Binding Operator.BAxisPosition}" FontSize="22" Foreground="#0B63D9" Margin="0,8,0,2"/><TextBlock Text="{Binding Operator.BAxisStatus}" Foreground="#526176"/><TextBlock Text="{Binding Operator.BAxisTelemetry}" Style="{StaticResource Caption}" FontFamily="Consolas" Margin="0,5,0,0"/></StackPanel></Border>
+                            </Grid>
+                            <Border Style="{StaticResource PanelCard}" Margin="0,12,0,0"><StackPanel><TextBlock Text="真实控制器快照" Style="{StaticResource SectionTitle}"/><ItemsControl ItemsSource="{Binding Engineer.EngineerDetailRows}" ItemTemplate="{StaticResource DetailRowTemplate}" Margin="0,12,0,0"/></StackPanel></Border>
+                        </StackPanel>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="轴设置">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                <TextBlock Text="机器连接与轴映射" Style="{StaticResource SectionTitle}"/>
+                                <TextBlock Text="配置会先写入 machine.json；在线应用仍需控制器已连接、三轴静止且缓冲为空。机构标定可在对应页面单独填写、校验和保存。" Style="{StaticResource Caption}" Margin="0,5,0,12"/>
+                                <TextBlock Text="{Binding ConfigurationEditor.ConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                                <Grid Margin="0,12,0,4"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <StackPanel Margin="0,0,10,0"><TextBlock Text="控制器 IP"/><TextBox Text="{Binding ConfigurationEditor.Draft.ControllerIp, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="控制器 IP"/></StackPanel>
+                                    <StackPanel Grid.Column="1" Margin="0,0,10,0"><TextBlock Text="X / A / B 轴号"/><StackPanel Orientation="Horizontal"><ComboBox Width="68" ItemsSource="{Binding ConfigurationEditor.AxisChoices}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ConfigurationEditor.Draft.XAxis, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="X 轴号"/><ComboBox Width="68" Margin="5,0,0,0" ItemsSource="{Binding ConfigurationEditor.AxisChoices}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ConfigurationEditor.Draft.AAxis, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="A 轴号"/><ComboBox Width="68" Margin="5,0,0,0" ItemsSource="{Binding ConfigurationEditor.AxisChoices}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ConfigurationEditor.Draft.BAxis, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="B 轴号"/></StackPanel></StackPanel>
+                                    <StackPanel Grid.Column="2" Margin="0,0,10,0"><TextBlock Text="缓冲锚定轴"/><ComboBox ItemsSource="{Binding ConfigurationEditor.AxisChoices}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ConfigurationEditor.Draft.BufferAnchorAxis, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="缓冲锚定轴"/></StackPanel>
+                                    <StackPanel Grid.Column="3"><TextBlock Text="控制器信息"/><TextBlock Text="{Binding ConfigurationEditor.Draft.ControllerModel}" FontWeight="Bold"/><TextBlock Text="{Binding ConfigurationEditor.Draft.Firmware}" Style="{StaticResource Caption}"/></StackPanel>
+                                </Grid>
+                                <ItemsControl ItemsSource="{Binding ConfigurationEditor.Draft.Axes}" ItemTemplate="{StaticResource AxisDraftTemplate}" Margin="0,8,0,0"/>
+                                <WrapPanel Margin="0,12,0,0"><Button Content="重新加载" Command="{Binding ConfigurationEditor.ReloadCommand}" Margin="0,0,8,0"/><Button Content="校验配置" Command="{Binding ConfigurationEditor.ValidateCommand}" Margin="0,0,8,0"/><Button Content="保存配置并尝试在线应用" Command="{Binding ConfigurationEditor.SaveCommand}" Style="{StaticResource PrimaryButton}"/><Button Content="修改工程师密码" Command="{Binding ChangePasswordCommand}" CommandParameter="设备工程师" Margin="12,0,0,0"/></WrapPanel>
+                                <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            </StackPanel></Border>
+                            <WrapPanel Margin="0,12,0,0"><Button Content="应用 X 轴设置" Command="{Binding Engineer.ApplyAxisProfileCommand}" CommandParameter="X" Margin="0,0,8,0"/><Button Content="应用 A 轴设置" Command="{Binding Engineer.ApplyAxisProfileCommand}" CommandParameter="A" Margin="0,0,8,0"/><Button Content="应用 B 轴设置" Command="{Binding Engineer.ApplyAxisProfileCommand}" CommandParameter="B"/></WrapPanel>
+                        </StackPanel>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="伺服回零">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="伺服本身回零" Style="{StaticResource SectionTitle}"/><TextBlock Text="程序只下发真实控制器命令并读取状态，不建立上位机逻辑零偏。" Style="{StaticResource Caption}" Margin="0,5,0,14"/><ItemsControl ItemsSource="{Binding Engineer.EngineerDetailRows}" ItemTemplate="{StaticResource DetailRowTemplate}"/><WrapPanel Margin="0,16,0,0"><Button Content="X 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="X" Margin="0,0,8,0"/><Button Content="A 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="A" Margin="0,0,8,0"/><Button Content="B 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="B"/></WrapPanel></StackPanel></Border>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="手动动作">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="受控点动" Style="{StaticResource SectionTitle}"/><TextBlock Text="当前控制器语义为点击 JOG 启动，再点击对应轴停止；软件停止不能替代急停。" Style="{StaticResource Caption}" Margin="0,5,0,14"/><ItemsControl ItemsSource="{Binding Engineer.EngineerDetailRows}" ItemTemplate="{StaticResource DetailRowTemplate}"/><UniformGrid Columns="3" Margin="0,16,0,0"><StackPanel Margin="0,0,12,0"><TextBlock Text="X 轴" FontWeight="Bold"/><WrapPanel Margin="0,7,0,6"><Button Content="JOG−" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="X-" Margin="0,0,6,0"/><Button Content="JOG+" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="X+"/></WrapPanel><Button Content="停止 X 轴" Command="{Binding Engineer.StopEngineeringAxisCommand}" CommandParameter="X"/></StackPanel><StackPanel Margin="0,0,12,0"><TextBlock Text="A 轴" FontWeight="Bold"/><WrapPanel Margin="0,7,0,6"><Button Content="JOG−" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="A-" Margin="0,0,6,0"/><Button Content="JOG+" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="A+"/></WrapPanel><Button Content="停止 A 轴" Command="{Binding Engineer.StopEngineeringAxisCommand}" CommandParameter="A"/></StackPanel><StackPanel><TextBlock Text="B 轴" FontWeight="Bold"/><WrapPanel Margin="0,7,0,6"><Button Content="JOG−" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="B-" Margin="0,0,6,0"/><Button Content="JOG+" Command="{Binding Engineer.JogAxisCommand}" CommandParameter="B+"/></WrapPanel><Button Content="停止 B 轴" Command="{Binding Engineer.StopEngineeringAxisCommand}" CommandParameter="B"/></StackPanel></UniformGrid></StackPanel></Border>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="机构标定">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                            <TextBlock Text="机构标定" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="填写后先校验，再保存到 machine.json。勾选“用于预检”后，保存会立即更新后续预检和轨迹规划。" Style="{StaticResource Caption}" Margin="0,5,0,12"/>
+                            <TextBlock Text="{Binding ConfigurationEditor.ConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            <WrapPanel Margin="0,12,0,0">
+                                <StackPanel Width="220" Margin="0,0,8,9"><TextBlock Text="标定版本"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.Version, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="标定版本"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="结构模型版本"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.SchemaVersion}" AutomationProperties.Name="结构模型版本"/></StackPanel>
+                            </WrapPanel>
+                            <Expander Header="标定初始值参考图" IsExpanded="True" Margin="0,0,0,14"><Border BorderBrush="#D9E3EE" BorderThickness="1" CornerRadius="5" Padding="8" Margin="0,7,0,0"><Image Source="三轴云台激光系统标定初始值-v4.png" Stretch="Uniform" MaxHeight="430" AutomationProperties.Name="三轴云台激光系统标定初始值参考图"/></Border></Expander>
+                            <TextBlock Text="激光安装位置（mm）与姿态（°）" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
+                            <WrapPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="tL X"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserOffsetX}" AutomationProperties.Name="激光安装 X"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="tL Y"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserOffsetY}" AutomationProperties.Name="激光安装 Y"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="tL Z"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserOffsetZ}" AutomationProperties.Name="激光安装 Z"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="Yaw"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserYawDegrees}" AutomationProperties.Name="激光偏航角"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="Pitch"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserPitchDegrees}" AutomationProperties.Name="激光俯仰角"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="Roll"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserRollDegrees}" AutomationProperties.Name="激光滚转角"/></StackPanel>
+                            </WrapPanel>
+                            <TextBlock Text="轴系偏置与零位（mm / °）" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
+                            <WrapPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="轴偏置 X"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AxisOffsetX}" AutomationProperties.Name="轴偏置 X"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="轴偏置 Y"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AxisOffsetY}" AutomationProperties.Name="轴偏置 Y"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="轴偏置 Z"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AxisOffsetZ}" AutomationProperties.Name="轴偏置 Z"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="A/B 垂直度误差"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AxisOrthogonalityErrorDegrees}" AutomationProperties.Name="A B 垂直度误差"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="A 零位"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AZeroDegrees}" AutomationProperties.Name="A 零位"/></StackPanel>
+                                <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="B 零位"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.BZeroDegrees}" AutomationProperties.Name="B 零位"/></StackPanel>
+                            </WrapPanel>
+                            <TextBlock Text="传动与基准面" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
+                            <WrapPanel>
+                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="基准面回差 δLB（mm）"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserBaselineOffsetMm}" AutomationProperties.Name="基准面回差"/></StackPanel>
+                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="X 导程（mm/rev）"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.XLeadMmPerRevolution}" AutomationProperties.Name="X 导程"/></StackPanel>
+                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="A 减速比"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AReductionRatio}" AutomationProperties.Name="A 减速比"/></StackPanel>
+                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="B 减速比"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.BReductionRatio}" AutomationProperties.Name="B 减速比"/></StackPanel>
+                            </WrapPanel>
+                            <WrapPanel Margin="0,8,0,0"><Button Content="重新加载" Command="{Binding ConfigurationEditor.ReloadCommand}" Margin="0,0,8,0"/><Button Content="校验机构标定" Command="{Binding ConfigurationEditor.ValidateKinematicsCommand}" Margin="0,0,8,0"/><Button Content="保存机构标定" Command="{Binding ConfigurationEditor.SaveKinematicsCommand}" Style="{StaticResource PrimaryButton}"/></WrapPanel>
+                            <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel></Border>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="工艺配方">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                            <TextBlock Text="实际参与预检与规划的配方" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="选择配方后即可查看和编辑对应参数；保存会写入 recipes.json，并记住当前选择。" Style="{StaticResource Caption}" Margin="0,5,0,8"/>
+                            <TextBlock Text="{Binding ConfigurationEditor.RecipeConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            <TextBlock Text="{Binding Operator.SelectedRecipeName, StringFormat=当前选择：{0}}" Foreground="#0B63D9" FontWeight="Bold" Margin="0,12,0,7"/>
+                            <ListBox ItemsSource="{Binding Operator.Recipes}" SelectedValuePath="Name" SelectedValue="{Binding Operator.SelectedRecipeName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" BorderThickness="0" Background="Transparent" Margin="0,0,0,14" AutomationProperties.Name="工艺配方选择">
+                                <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
+                                <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="Margin" Value="0,0,9,0"/><Setter Property="Padding" Value="12,9"/><Setter Property="MinWidth" Value="142"/><Setter Property="BorderBrush" Value="#B9C8D9"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Background" Value="White"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#0B63D9"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers></Style></ListBox.ItemContainerStyle>
+                                <ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" FontWeight="Bold"/><TextBlock Text="{Binding Version}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/><TextBlock Text="{Binding DrawingSpeed, StringFormat=速度 {0} mm/s}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
+                            </ListBox>
+                            <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,10,0"><TextBlock Text="绘制速度（mm/s）"/><TextBox Text="{Binding Operator.DrawingSpeed, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方绘制速度"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,10,0"><TextBlock Text="小线段容差（mm）"/><TextBox Text="{Binding Operator.SegmentTolerance, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方小线段容差"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="拐角加速度（mm/s²）"/><TextBox Text="{Binding Operator.CornerAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方拐角加速度"/></StackPanel></Grid>
+                            <WrapPanel Margin="0,12,0,0"><Button Content="保存三种配方" Command="{Binding ConfigurationEditor.SaveRecipesCommand}" Style="{StaticResource PrimaryButton}"/></WrapPanel>
+                            <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                            <TextBlock Text="{Binding Operator.MotionPlanText}" Foreground="#0B63D9" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                            <TextBlock Text="保存或修改后已通过的预检会失效，必须重新预检。" Style="{StaticResource Caption}" Margin="0,5,0,0"/>
+                        </StackPanel></Border>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+
+                <TabItem Header="激光控制">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <StackPanel>
+                            <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="TTL 配置与实际读回" Style="{StaticResource SectionTitle}"/><TextBlock Text="正式绘制仍由控制器缓冲中的 MOVE_OP 同步输出。" Style="{StaticResource Caption}" Margin="0,5,0,12"/><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,12,0"><TextBlock Text="激光输出通道"/><TextBox Text="{Binding ConfigurationEditor.Draft.LaserOutput}" AutomationProperties.Name="激光输出通道"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,12,0"><TextBlock Text="有效电平"/><CheckBox Content="高电平有效" IsChecked="{Binding ConfigurationEditor.Draft.LaserActiveHigh}" Margin="0,8,0,0"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="当前实际读回"/><TextBlock Text="{Binding Operator.LaserText}" FontWeight="Bold" Foreground="#31506F" Margin="0,8,0,0"/></StackPanel></Grid><WrapPanel Margin="0,12,0,0"><Button Content="校验 TTL 配置" Command="{Binding ConfigurationEditor.ValidateCommand}" Margin="0,0,8,0"/><Button Content="安全保存并在线应用" Command="{Binding ConfigurationEditor.SaveCommand}"/></WrapPanel></StackPanel></Border>
+                            <Border Style="{StaticResource PanelCard}" Background="#FFF8F2" BorderBrush="#E8A57E" Margin="0,12,0,0">
+                                <StackPanel>
+                                    <TextBlock Text="手动激光输出" Style="{StaticResource SectionTitle}" Foreground="#8E3B1F"/>
+                                    <TextBlock Text="连接控制器后，点击打开或关闭输出；当前状态以控制器读回为准。" Foreground="#8E3B1F" TextWrapping="Wrap" Margin="0,5,0,10"/>
+                                    <Border Visibility="{Binding Engineer.IsManualLaserFaultLocked, Converter={StaticResource BoolToVisibility}}" Background="#FDE8E8" BorderBrush="#B42318" BorderThickness="2" CornerRadius="5" Padding="10" Margin="0,0,0,10">
+                                        <TextBlock Text="危险：控制器未确认激光关闭。系统已故障锁定；禁止运动和再次开光，请执行现场安全处置并检查实际 TTL。" Foreground="#8A1510" FontWeight="Bold" TextWrapping="Wrap"/>
+                                    </Border>
+                                    <Border Background="White" BorderBrush="#E8C4AE" BorderThickness="1" CornerRadius="5" Padding="12">
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                            <StackPanel>
+                                                <TextBlock Text="{Binding Engineer.ManualLaserStatus}" FontWeight="Bold" Foreground="{Binding Engineer.ManualLaserStatusBrush}"/>
+                                                <TextBlock Text="{Binding Engineer.ManualLaserLastResult}" Style="{StaticResource Caption}" Margin="0,3,0,0"/>
+                                            </StackPanel>
+                                            <TextBlock Grid.Column="1" Text="{Binding Operator.LaserText}" FontWeight="Bold" VerticalAlignment="Center" Margin="16,0,0,0"/>
+                                        </Grid>
+                                    </Border>
+                                    <WrapPanel Margin="0,12,0,12">
+                                        <Button Content="打开激光" Command="{Binding Engineer.StartManualLaserCommand}" Background="#B6402B" BorderBrush="#9D3423" Foreground="White" Margin="0,0,8,0"/>
+                                        <Button Content="关闭激光" Command="{Binding Engineer.StopManualLaserCommand}" Foreground="#B33C3C" BorderBrush="#D45B5B"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
+                        </StackPanel>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
+            </TabControl>
+        </Grid>
+    </ScrollViewer>
+
+</UserControl>

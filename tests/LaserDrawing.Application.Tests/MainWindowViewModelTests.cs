@@ -1,15 +1,48 @@
 using LaserDrawing.Import;
 using System.IO;
+using System.Text.Json;
 using LaserDrawing.App;
 using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
+using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Domain;
+using LaserDrawing.Persistence;
 
 namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowViewModelTests
 {
+    [Fact]
+    public async Task Password_change_requires_the_current_logged_in_password()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "LaserDrawingTests", Guid.NewGuid().ToString("N"), "access-control.json");
+        try
+        {
+            await using var controller = new SimulatedMotionController();
+            var coordinator = new JobCoordinator(controller, new PreflightService());
+            await coordinator.ConnectAsync(CancellationToken.None);
+            var access = new AccessControlService(path);
+            var viewModel = new MainWindowViewModel(
+                coordinator,
+                new ArtworkImportService(),
+                new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+                accessControl: access);
+
+            Assert.Null(viewModel.CompleteRoleLogin(UserRoles.Engineer, "admin123"));
+            Assert.Equal("当前登录账户密码不正确。", viewModel.CompletePasswordChange(UserRoles.Engineer, "wrong", "new-engineer-password"));
+            Assert.True(access.Verify(UserRoles.Engineer, "admin123"));
+
+            Assert.Null(viewModel.CompletePasswordChange(UserRoles.Engineer, "admin123", "new-engineer-password"));
+            Assert.True(access.Verify(UserRoles.Engineer, "new-engineer-password"));
+        }
+        finally
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
     [Theory]
     [InlineData("PaperDistance")]
     [InlineData("Width")]
@@ -149,7 +182,7 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(viewModel.IsOperator);
         Assert.Equal(5, viewModel.Operator.Patterns.Count);
-        Assert.Equal(8, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Equal(7, viewModel.Engineer.EngineerTabs.Count);
         Assert.Equal(3, viewModel.Operator.Recipes.Count);
         Assert.False(viewModel.Operator.OperatorConfirmed);
         Assert.Equal(11, viewModel.Operator.Patterns[0].Points.Count);
@@ -161,11 +194,12 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("内置图案", viewModel.Operator.PatternSource);
         Assert.NotEmpty(viewModel.Operator.PreviewPoints);
 
+        await coordinator.ConnectAsync(CancellationToken.None);
         viewModel.SelectRoleCommand.Execute("设备工程师");
         viewModel.Engineer.SelectEngineerTabCommand.Execute("机构标定");
         Assert.True(viewModel.IsEngineer);
         Assert.Equal("机构标定", viewModel.Engineer.EngineerTab);
-        Assert.Contains("P0", viewModel.Engineer.EngineerTabDescription);
+        Assert.Contains("保存", viewModel.Engineer.EngineerTabDescription);
         Assert.Equal(10, viewModel.Engineer.EngineerDetailRows.Count);
         foreach (var tab in viewModel.Engineer.EngineerTabs)
         {
@@ -192,6 +226,112 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Engineering_and_maintenance_workspaces_require_idle_axes_and_an_empty_buffer()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+
+        viewModel.SelectRoleCommand.Execute("设备工程师");
+
+        Assert.True(viewModel.IsOperator);
+        Assert.False(viewModel.CanEnterRestrictedWorkspace);
+        Assert.Contains("连接控制器", viewModel.Operator.Message);
+
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.True(viewModel.CanEnterRestrictedWorkspace);
+
+        viewModel.SelectRoleCommand.Execute("设备工程师");
+        Assert.True(viewModel.IsEngineer);
+
+        viewModel.CurrentRole = "演示操作员";
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(new AxisPoint(new Millimeters(0), new Degrees(0), new Degrees(0)), LaserGate.Off),
+            new MotionCommand(new AxisPoint(new Millimeters(1), new Degrees(0), new Degrees(0)), LaserGate.Off, true)
+        ], "role-switch");
+        await controller.PreloadAsync(block, CancellationToken.None);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.False(viewModel.CanEnterRestrictedWorkspace);
+        viewModel.SelectRoleCommand.Execute("维护管理员");
+        Assert.True(viewModel.IsOperator);
+        Assert.Contains("运动缓冲不为空", viewModel.Operator.Message);
+    }
+
+    [Fact]
+    public async Task Debug_settings_can_allow_engineering_workspace_navigation_without_device_status()
+    {
+        var settingsPath = Path.Combine(Path.GetTempPath(), $"laser-drawing-debug-{Guid.NewGuid():N}.json");
+        try
+        {
+            await File.WriteAllTextAsync(settingsPath, "{ \"allowRestrictedWorkspaceNavigation\": true }");
+            var settings = DebugSettings.Parse(await File.ReadAllTextAsync(settingsPath));
+            await using var controller = new SimulatedMotionController();
+            var coordinator = new JobCoordinator(controller, new PreflightService());
+            var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                allowRestrictedWorkspaceNavigation: settings.AllowRestrictedWorkspaceNavigation);
+
+            viewModel.SelectRoleCommand.Execute("设备工程师");
+
+            Assert.True(viewModel.IsEngineer);
+            Assert.Contains("调试配置已放行", viewModel.RestrictedWorkspaceSwitchBlocker);
+        }
+        finally
+        {
+            if (File.Exists(settingsPath)) File.Delete(settingsPath);
+        }
+    }
+
+    [Fact]
+    public async Task Saving_kinematics_calibration_persists_the_draft_and_updates_preflight_model()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var source = JsonSerializer.Serialize(new ZMotionOptions
+        {
+            Kinematics = new KinematicCalibration("initial-v2", SchemaVersion: 2)
+        });
+        var store = new InMemoryTextFileStore("machine.json", source);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.Kinematics.Version = "edited-v2";
+        viewModel.ConfigurationEditor.Draft.Kinematics.LaserOffsetX = 8.25;
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveKinematicsCommand).ExecuteAsync(null);
+
+        var saved = ZMotionOptions.Parse(store.Contents).Kinematics;
+        Assert.Equal("edited-v2", saved?.Version);
+        Assert.Equal(8.25, saved?.LaserOffsetX);
+        Assert.Equal("edited-v2", viewModel.Operator.KinematicsModelVersion);
+        Assert.Contains("已保存", viewModel.ConfigurationEditor.Status);
+    }
+
+    [Fact]
+    public async Task Saving_machine_configuration_persists_the_ip_when_online_apply_is_unavailable()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var source = JsonSerializer.Serialize(new ZMotionOptions { ControllerIp = "192.168.0.9" });
+        var store = new InMemoryTextFileStore("machine.json", source);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.ControllerIp = "192.168.0.1";
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveCommand).ExecuteAsync(null);
+
+        Assert.Equal("192.168.0.1", ZMotionOptions.Parse(store.Contents).ControllerIp);
+        Assert.Contains("已保存到 machine.json", viewModel.ConfigurationEditor.Status);
+        Assert.Contains("未在线应用", viewModel.ConfigurationEditor.Status);
+    }
+
+    [Fact]
     public async Task Lotus_builtin_pattern_is_a_closed_multi_petal_contour()
     {
         await using var controller = new SimulatedMotionController();
@@ -200,7 +340,6 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
         var lotus = Assert.Single(viewModel.Operator.Patterns, pattern => pattern.Id == "lotus");
 
-        Assert.Equal("✿", lotus.Icon);
         Assert.True(lotus.Points.Count >= 90);
         Assert.Equal(lotus.Points[0], lotus.Points[^1]);
 
@@ -211,6 +350,21 @@ public sealed class MainWindowViewModelTests
             .Count(index => radii[index] > radii[(index + radii.Length - 1) % radii.Length] &&
                             radii[index] > radii[(index + 1) % radii.Length]);
         Assert.Equal(6, petalTips);
+    }
+
+    [Fact]
+    public async Task Snowflake_builtin_pattern_has_six_branched_arms_matching_its_thumbnail()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+        var snowflake = Assert.Single(viewModel.Operator.Patterns, pattern => pattern.Id == "snowflake");
+
+        Assert.Equal(43, snowflake.Points.Count);
+        var radii = snowflake.Points.Select(point => Math.Sqrt(point.U.Value * point.U.Value + point.V.Value * point.V.Value));
+        Assert.Equal(6, radii.Count(radius => Math.Abs(radius - 150) < .001));
+        Assert.Equal(12, radii.Count(radius => radius is > 100 and < 140));
     }
 
     [Fact]
@@ -333,5 +487,15 @@ public sealed class MainWindowViewModelTests
         public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class InMemoryTextFileStore(string path, string contents) : ITextFileStore
+    {
+        public string Contents { get; private set; } = contents;
+        public bool Exists(string candidate) => candidate == path;
+        public string ReadAllText(string candidate) => candidate == path ? Contents : throw new FileNotFoundException();
+        public void WriteAllTextAtomically(string candidate, string updated) => Contents = candidate == path
+            ? updated
+            : throw new FileNotFoundException();
     }
 }

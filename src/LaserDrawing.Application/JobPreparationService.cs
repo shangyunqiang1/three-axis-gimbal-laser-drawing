@@ -10,7 +10,20 @@ public sealed class JobPreparationService(
     JobCoordinator coordinator,
     IKinematicsModel? kinematics)
 {
-    public string? KinematicsModelVersion => kinematics?.ModelVersion;
+    private IKinematicsModel? _kinematics = kinematics;
+
+    public string? KinematicsModelVersion => _kinematics?.ModelVersion;
+
+    public void UpdateKinematics(KinematicCalibration? calibration)
+    {
+        if (calibration is null)
+        {
+            _kinematics = null;
+            return;
+        }
+        calibration.Validate();
+        _kinematics = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+    }
 
     public async Task<JobPreparationResult> PrepareAndCheckAsync(
         ArtworkDocument artwork,
@@ -20,8 +33,8 @@ public sealed class JobPreparationService(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var model = kinematics ?? throw new InvalidOperationException(
-            "未加载经 P0 批准的机构标定；machine.json 配置完成前不允许规划或真实运动。");
+        var model = _kinematics ?? throw new InvalidOperationException(
+            "未加载有效的机构标定；请在 machine.json 中填写并保存后再进行规划或真实运动。");
         var prepared = await Task.Run(
             () => planner.Prepare(artwork, setup, recipe, model, cancellationToken),
             cancellationToken).ConfigureAwait(false);

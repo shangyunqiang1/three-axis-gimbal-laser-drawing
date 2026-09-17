@@ -2,6 +2,7 @@ using LaserDrawing.Device;
 using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Domain;
 using System.Text;
+using System.Text.Json;
 
 namespace LaserDrawing.Application.Tests;
 
@@ -141,11 +142,103 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
-    public void Connection_configuration_requires_both_real_ip_and_vendor_library()
+    public void Connection_configuration_requires_a_real_ip()
     {
         Assert.False(new ZMotionOptions().IsConnectionConfigured);
-        Assert.False(new ZMotionOptions { ControllerIp = "192.168.10.20" }.IsConnectionConfigured);
-        Assert.True(VerifiedOptions() with { NativeLibraryPath = "C:\\Vendor\\zauxdll.dll" } is { IsConnectionConfigured: true });
+        Assert.True(new ZMotionOptions { ControllerIp = "192.168.10.20" }.IsConnectionConfigured);
+        Assert.True(VerifiedOptions().IsConnectionConfigured);
+    }
+
+    [Fact]
+    public void Configuration_draft_round_trips_editable_kinematics()
+    {
+        var codec = new ZMotionConfigurationValidator();
+        var draft = codec.ReadDraft(JsonSerializer.Serialize(VerifiedOptions()));
+        draft.Kinematics.Version = "calibration-edit-v2";
+        draft.Kinematics.LaserOffsetX = 12.5;
+        draft.Kinematics.AxisOrthogonalityErrorDegrees = .75;
+
+        var json = codec.ApplyDraft(JsonSerializer.Serialize(VerifiedOptions()), draft);
+        var persisted = ZMotionOptions.Parse(json).Kinematics;
+
+        Assert.NotNull(persisted);
+        Assert.Equal("calibration-edit-v2", persisted!.Version);
+        Assert.Equal(12.5, persisted.LaserOffsetX);
+        Assert.Equal(.75, persisted.AxisOrthogonalityErrorDegrees);
+    }
+
+    [Fact]
+    public async Task Manual_laser_output_is_available_to_engineer()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.RequestManualLaserOnAsync(CancellationToken.None);
+
+        Assert.Equal(1u, native.CurrentOutputValue);
+    }
+
+    [Theory]
+    [InlineData(true, 1u)]
+    [InlineData(false, 0u)]
+    public async Task Manual_laser_test_uses_configured_active_level_and_confirms_readback(bool activeHigh, uint expectedOutput)
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with
+        {
+            LaserActiveHigh = activeHigh
+        }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.RequestManualLaserOnAsync(CancellationToken.None);
+
+        Assert.Equal(expectedOutput, native.CurrentOutputValue);
+        Assert.Equal(OutputState.On, (await controller.ReadSnapshotAsync(CancellationToken.None)).Laser);
+        await controller.RequestImmediateLaserOffAsync(CancellationToken.None);
+        Assert.Equal(OutputState.Off, (await controller.ReadSnapshotAsync(CancellationToken.None)).Laser);
+    }
+
+    [Fact]
+    public async Task Manual_laser_output_can_be_set_with_a_nonempty_motion_buffer()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(1), CancellationToken.None);
+
+        await controller.RequestManualLaserOnAsync(CancellationToken.None);
+
+        Assert.Equal(1u, native.CurrentOutputValue);
+    }
+
+    [Fact]
+    public async Task Online_configuration_applies_approved_axis_profiles_without_restarting()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var result = await controller.ApplyMachineConfigurationAsync(JsonSerializer.Serialize(VerifiedOptions()), CancellationToken.None);
+
+        Assert.False(result.Reconnected);
+        Assert.Equal(3, result.AppliedAxisProfiles);
+        Assert.Equal(3, native.UnitsWrites.Count);
+    }
+
+    [Fact]
+    public async Task Online_configuration_rejects_nonempty_motion_buffer()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(1), CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            controller.ApplyMachineConfigurationAsync(JsonSerializer.Serialize(VerifiedOptions()), CancellationToken.None));
+
+        Assert.Contains("运动缓冲", error.Message);
+        Assert.Empty(native.UnitsWrites);
     }
 
     [Fact]
@@ -177,7 +270,7 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
-    public async Task Approved_motion_compiles_gate_transitions_and_resumes_preloaded_block()
+    public async Task Configured_motion_compiles_gate_transitions_and_resumes_preloaded_block()
     {
         var native = new FakeZMotionNative();
         await using var controller = new ZMotionController(VerifiedOptions(), native);
@@ -226,7 +319,7 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
-    public async Task Approved_engineering_profiles_issue_real_homing_jog_and_stop_commands()
+    public async Task Configured_engineering_profiles_issue_real_homing_jog_and_stop_commands()
     {
         var native = new FakeZMotionNative();
         await using var controller = new ZMotionController(VerifiedOptions(), native);
@@ -254,7 +347,7 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
-    public async Task Engineering_actions_remain_rejected_without_explicit_p0_approval()
+    public async Task Engineering_actions_remain_rejected_when_profiles_are_missing()
     {
         var native = new FakeZMotionNative();
         await using var controller = new ZMotionController(VerifiedOptions() with { Engineering = new EngineeringConfiguration() }, native);
@@ -273,30 +366,28 @@ public sealed class ZMotionControllerTests
         BufferStateVerified = true,
         ReportedLineBufferIsFreeSlots = false,
         BufferedMoveAbsRequiresResume = true,
-        MotionCommandsApproved = true,
         Engineering = new EngineeringConfiguration
         {
-            Approved = true,
             X = new EngineeringAxisProfile
             {
-                Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, DatumInput = 3, ForwardLimitInput = 4, ReverseLimitInput = 5, AlarmInput = 6, Approved = true },
-                Homing = new AxisHomingProfile { Mode = 4, Speed = 50, Creep = 5, Offset = 1.5f, Approved = true },
-                Jog = new AxisJogProfile { Speed = 10, StopMode = 2, Approved = true }
+                Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, DatumInput = 3, ForwardLimitInput = 4, ReverseLimitInput = 5, AlarmInput = 6 },
+                Homing = new AxisHomingProfile { Mode = 4, Speed = 50, Creep = 5, Offset = 1.5f },
+                Jog = new AxisJogProfile { Speed = 10, StopMode = 2 }
             },
             A = new EngineeringAxisProfile
             {
-                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -90, ForwardSoftLimit = 90, Approved = true },
-                Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2, Approved = true },
-                Jog = new AxisJogProfile { Speed = 8, StopMode = 2, Approved = true }
+                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -90, ForwardSoftLimit = 90 },
+                Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2 },
+                Jog = new AxisJogProfile { Speed = 8, StopMode = 2 }
             },
             B = new EngineeringAxisProfile
             {
-                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -60, ForwardSoftLimit = 60, Approved = true },
-                Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2, Approved = true },
-                Jog = new AxisJogProfile { Speed = 8, StopMode = 2, Approved = true }
+                Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -60, ForwardSoftLimit = 60 },
+                Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2 },
+                Jog = new AxisJogProfile { Speed = 8, StopMode = 2 }
             }
         },
-        Kinematics = new KinematicCalibration("p0-test", SchemaVersion: 2, Approved: true)
+        Kinematics = new KinematicCalibration("p0-test", SchemaVersion: 2)
     };
 
     private sealed class FakeZMotionNative : IZMotionNative
@@ -305,6 +396,7 @@ public sealed class ZMotionControllerTests
         public List<string> ConnectionCalls { get; } = [];
         public int StatusResult { get; set; }
         public uint LastSetOutputValue { get; private set; } = uint.MaxValue;
+        public uint CurrentOutputValue { get; private set; }
         public List<int> MoveOpValues { get; } = [];
         public int MoveAbsCalls { get; private set; }
         public int MoveAbsSpCalls { get; private set; }
@@ -339,8 +431,8 @@ public sealed class ZMotionControllerTests
         public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = -1; return 0; }
         public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return StatusResult; }
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
-        public int GetOp(IntPtr handle, int output, ref uint value) { value = 0; return 0; }
-        public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; return 0; }
+        public int GetOp(IntPtr handle, int output, ref uint value) { value = CurrentOutputValue; return 0; }
+        public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; CurrentOutputValue = value; return 0; }
         public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
         public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = 0; return 0; }
         public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = 12.5f; return 0; }

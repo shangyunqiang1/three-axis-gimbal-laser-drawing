@@ -10,6 +10,20 @@ public sealed record PreflightResult(bool Passed, IReadOnlyList<string> Failures
     public static PreflightResult Success { get; } = new(true, []);
 }
 
+public interface IJobClock
+{
+    DateTimeOffset UtcNow { get; }
+    Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken);
+}
+
+public sealed class SystemJobClock : IJobClock
+{
+    public static SystemJobClock Instance { get; } = new();
+    private SystemJobClock() { }
+    public DateTimeOffset UtcNow => DateTimeOffset.UtcNow;
+    public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken) => Task.Delay(delay, cancellationToken);
+}
+
 public sealed class PreflightService
 {
     public PreflightResult Validate(
@@ -53,9 +67,10 @@ public sealed class PreflightService
     }
 }
 
-public sealed class JobCoordinator(IMotionController controller, PreflightService preflight)
+public sealed class JobCoordinator(IMotionController controller, PreflightService preflight, IJobClock? clock = null)
 {
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly IJobClock _clock = clock ?? SystemJobClock.Instance;
     private BufferBlock? _pendingBlock;
     private PlanSnapshot? _executionPlan;
     private int _activeBlockPosition = -1;
@@ -66,6 +81,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     public DeviceSnapshot? LatestSnapshot { get; private set; }
     public int TotalBlockCount { get; private set; }
     public int CompletedBlockCount { get; private set; }
+    public bool IsManualLaserTestActive { get; private set; }
+    public string? LastManualLaserTestStopReason { get; private set; }
     public event EventHandler<JobState>? StateChanged;
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
@@ -74,7 +91,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         var connectStarted = false;
         try
         {
-            if (HasActiveExecution || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
+            if (HasActiveExecution || IsManualLaserTestActive || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
                 throw new InvalidOperationException("作业运行或切换状态中，拒绝重新连接控制器。");
 
             connectStarted = true;
@@ -108,7 +125,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (HasActiveExecution || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
+            if (HasActiveExecution || IsManualLaserTestActive || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
                 return new(false, ["已有作业正在运行或切换状态，拒绝重复启动。"]);
             if (_connectionUncertain)
                 return new(false, ["控制器状态不确定；请显式重新连接并完成预检后再启动。"]);
@@ -187,6 +204,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
             var stateBeforeRefresh = State;
+            if (IsManualLaserTestActive && !IsManualLaserTestHealthy(snapshot))
+            {
+                await StopManualLaserTestCoreAsync("设备状态变化");
+                return LatestSnapshot ?? snapshot;
+            }
             if (snapshot.Connection != ConnectionState.Connected)
             {
                 _abortPending = HasActiveExecution;
@@ -227,7 +249,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            if (State is JobState.Offline or JobState.Completed) return;
+            if (!IsManualLaserTestActive && State is JobState.Offline or JobState.Completed) return;
+            if (IsManualLaserTestActive)
+                await StopManualLaserTestCoreAsync("软件停止");
             Transition(JobState.Stopping);
             ClearExecutionPlan();
             await controller.RequestImmediateLaserOffAsync(cancellationToken);
@@ -275,6 +299,60 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Turns on the manual laser output and confirms the controller readback.
+    /// </summary>
+    public async Task StartManualLaserTestAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (IsManualLaserTestActive)
+                throw new InvalidOperationException("激光输出已开启。");
+            if (_connectionUncertain || State is JobState.Offline or JobState.Unknown or JobState.FaultLocked)
+                throw new InvalidOperationException("控制器状态不确定或未连接，无法打开激光输出。请先重新连接。");
+            RejectEngineeringMotionDuringExecution();
+
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            if (snapshot.Connection != ConnectionState.Connected)
+                throw new InvalidOperationException("真实控制器未连接，无法打开激光输出。");
+
+            try
+            {
+                await controller.RequestManualLaserOnAsync(cancellationToken);
+                snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+                LatestSnapshot = snapshot;
+                if (snapshot.Connection != ConnectionState.Connected || snapshot.Laser != OutputState.On)
+                    throw new InvalidOperationException("TTL 激光输出未能由真实读回确认开启。");
+            }
+            catch
+            {
+                var offSnapshot = await ForceManualLaserOffAndReadbackAsync();
+                if (!IsConfirmedLaserOff(offSnapshot))
+                    MarkManualLaserFault(offSnapshot);
+                throw;
+            }
+
+            IsManualLaserTestActive = true;
+            LastManualLaserTestStopReason = null;
+            StateChanged?.Invoke(this, State);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Idempotently de-energizes the manual laser output and requires a fresh OFF readback before the
+    /// session is considered complete. A failed or contradictory readback locks the coordinator.
+    /// </summary>
+    public async Task StopManualLaserTestAsync(string reason, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(reason)) reason = "请求关闭激光输出";
+        await _gate.WaitAsync(cancellationToken);
+        try { await StopManualLaserTestCoreAsync(reason); }
+        finally { _gate.Release(); }
+    }
+
     public async Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -295,6 +373,29 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             RejectEngineeringMotionDuringExecution();
             await controller.ApplyAxisProfileAsync(axis, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Applies an edited machine configuration without restarting the application.  The fresh controller
+    /// readback is the safety authority: no active work, motion, queued commands, or laser output is allowed.
+    /// </summary>
+    public async Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            if (controller is not IMachineConfigurationApplier applier)
+                throw new InvalidOperationException("当前控制器不支持在线应用机器参数。");
+
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            EnsureMachineConfigurationIdle(snapshot);
+            var result = await applier.ApplyMachineConfigurationAsync(configurationJson, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            return result;
         }
         finally { _gate.Release(); }
     }
@@ -418,6 +519,16 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving &&
         snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty;
 
+    private static void EnsureMachineConfigurationIdle(DeviceSnapshot snapshot)
+    {
+        if (snapshot.Connection != ConnectionState.Connected)
+            throw new InvalidOperationException("真实控制器未连接，无法确认安全状态，拒绝在线应用机器参数。");
+        if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
+            throw new InvalidOperationException("三轴仍在运动，拒绝在线应用机器参数。");
+        if (!snapshot.Buffer.IsEmpty)
+            throw new InvalidOperationException("控制器仍有运动缓存，拒绝在线应用机器参数。");
+    }
+
     private static bool HasAbortCondition(DeviceSnapshot snapshot) =>
         snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm ||
         !snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed ||
@@ -469,8 +580,59 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         return true;
     }
 
+    private async Task StopManualLaserTestCoreAsync(string reason)
+    {
+        IsManualLaserTestActive = false;
+        LastManualLaserTestStopReason = reason;
+
+        var snapshot = await ForceManualLaserOffAndReadbackAsync();
+        if (!IsConfirmedLaserOff(snapshot))
+        {
+            MarkManualLaserFault(snapshot);
+            throw new InvalidOperationException("未能由真实控制器读回确认 TTL 激光已关闭；已锁定后续动作。");
+        }
+
+        StateChanged?.Invoke(this, State);
+    }
+
+    private async Task<DeviceSnapshot?> ForceManualLaserOffAndReadbackAsync()
+    {
+        try
+        {
+            // Cancellation must not prevent a safety-off write after an ON request has happened.
+            await controller.RequestImmediateLaserOffAsync(CancellationToken.None);
+            var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
+            LatestSnapshot = snapshot;
+            return snapshot;
+        }
+        catch
+        {
+            LatestSnapshot = null;
+            return null;
+        }
+    }
+
+    private static bool IsConfirmedLaserOff(DeviceSnapshot? snapshot) =>
+        snapshot is { Connection: ConnectionState.Connected, Laser: OutputState.Off };
+
+    private static bool IsManualLaserTestHealthy(DeviceSnapshot snapshot) =>
+        snapshot.Connection == ConnectionState.Connected &&
+        snapshot.Laser == OutputState.On;
+
+    private void MarkManualLaserFault(DeviceSnapshot? snapshot)
+    {
+        IsManualLaserTestActive = false;
+        _connectionUncertain = true;
+        LatestSnapshot = snapshot;
+        Transition(JobState.FaultLocked);
+    }
+
     private void RejectEngineeringMotionDuringExecution()
     {
+        if (_connectionUncertain || State == JobState.FaultLocked)
+            throw new InvalidOperationException("控制器处于故障锁定或状态不确定，拒绝工程动作。请先确认激光关闭并重新连接。");
+        if (IsManualLaserTestActive)
+            throw new InvalidOperationException("手动激光输出已开启，无法执行工程轴动作。请先关闭激光并确认 TTL 已关闭。");
         if (HasActiveExecution || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
             throw new InvalidOperationException("作业运行或切换中，拒绝工程轴动作。请先停止作业。" );
     }

@@ -90,7 +90,7 @@ public sealed class DemoKinematicsModel(SoftLimits limits) : IKinematicsModel
             : KinematicsResult<PaperPoint>.Failure("轴坐标超出软限位。");
 }
 
-/// <summary>P0-approved geometry of the X translation, A azimuth, B elevation and laser installation.</summary>
+/// <summary>Geometry of the X translation, A azimuth, B elevation and laser installation.</summary>
 public sealed record KinematicCalibration(
     string Version,
     int SchemaVersion = 0,
@@ -109,15 +109,13 @@ public sealed record KinematicCalibration(
     double BZeroDegrees = 0,
     double XLeadMmPerRevolution = 11.5,
     double AReductionRatio = 100,
-    double BReductionRatio = 100,
-    bool Approved = false)
+    double BReductionRatio = 100)
 {
     public const double LaserBaselineToleranceMm = 0.25;
 
     public void Validate()
     {
         if (string.IsNullOrWhiteSpace(Version)) throw new InvalidOperationException("缺少机构标定版本。" );
-        if (!Approved) throw new InvalidOperationException("机构标定尚未通过 P0 批准。" );
         if (SchemaVersion != 2) throw new InvalidOperationException("机构标定必须使用 ray-plane-v2 结构模型；旧仿射标定不能直接用于真实运动。" );
         var values = new[] { LaserOffsetX, LaserOffsetY, LaserOffsetZ, LaserYawDegrees, LaserPitchDegrees, LaserRollDegrees,
             AxisOffsetX, AxisOffsetY, AxisOffsetZ, AxisOrthogonalityErrorDegrees, LaserBaselineOffsetMm,

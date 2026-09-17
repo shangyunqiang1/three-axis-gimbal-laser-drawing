@@ -7,8 +7,38 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
 
-public sealed record PatternCard(string Id, string Name, string Icon, string Recipe, IReadOnlyList<PaperPoint> Points);
+public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnlyList<PaperPoint> Points)
+{
+    public Geometry ThumbnailGeometry { get; } = ArtworkPreview.Create([Points], 46, 50, 5).Geometry;
+
+    public override string ToString() => $"{Name}，{Points.Count} 个轨迹点，推荐：{Recipe}";
+}
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration);
+
+internal readonly record struct ArtworkPreviewResult(PointCollection Points, Geometry Geometry);
+
+internal static class ArtworkPreview
+{
+    public static ArtworkPreviewResult Create(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, double canvasWidth, double canvasHeight, double padding)
+    {
+        var artwork = contours.SelectMany(contour => contour).ToArray();
+        if (artwork.Length == 0) return new([], Geometry.Empty);
+
+        var minX = artwork.Min(point => point.U.Value);
+        var maxX = artwork.Max(point => point.U.Value);
+        var minY = artwork.Min(point => point.V.Value);
+        var maxY = artwork.Max(point => point.V.Value);
+        var width = Math.Max(maxX - minX, 1);
+        var height = Math.Max(maxY - minY, 1);
+        var scale = Math.Min((canvasWidth - 2 * padding) / width, (canvasHeight - 2 * padding) / height);
+        var offsetX = (canvasWidth - width * scale) / 2;
+        var offsetY = (canvasHeight - height * scale) / 2;
+        Point Transform(PaperPoint point) => new(offsetX + (point.U.Value - minX) * scale, canvasHeight - offsetY - (point.V.Value - minY) * scale);
+
+        return new(new(artwork.Select(Transform)), new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
+            new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false))));
+    }
+}
 
 public sealed class OperatorViewModel : ObservableViewModel
 {
@@ -27,6 +57,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private CancellationTokenSource? _precheckCancellation;
     private CancellationTokenSource? _importCancellation;
     private PatternCard? _selectedPattern;
+    private IReadOnlyList<RecipeCard> _recipes = [];
     private IReadOnlyList<string> _failures = [];
     private PlanSnapshot? _plan;
     private ArtworkLayoutResult? _preparedLayout;
@@ -39,7 +70,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         IArtworkImporter artworkImporter,
         JobPreparationService preparation,
         Func<string, string, Task> recordAsync,
-        MachineConfigurationSummary? machineOptions = null)
+        MachineConfigurationSummary? machineOptions = null,
+        RecipeConfiguration? recipeConfiguration = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter;
@@ -60,19 +92,20 @@ public sealed class OperatorViewModel : ObservableViewModel
 
         Patterns =
         [
-            new("star", "五角星", "☆", "演示", Star()),
-            new("lotus", "莲花", "✿", "精细", Lotus()),
-            new("spiral", "旋涡", "◎", "演示", Spiral()),
-            new("heart", "爱心", "♡", "演示", Heart()),
-            new("snowflake", "雪花", "❄", "精细", Snowflake())
+            new("star", "五角星", "演示", Star()),
+            new("lotus", "莲花", "精细", Lotus()),
+            new("spiral", "旋涡", "演示", Spiral()),
+            new("heart", "爱心", "演示", Heart()),
+            new("snowflake", "雪花", "精细", Snowflake())
         ];
-        Recipes =
-        [
-            new("演示", "demo-approved-v1", "120.00", "0.20", "700.00"),
-            new("精细", "precision-approved-v1", "80.00", "0.10", "500.00"),
-            new("快速", "fast-approved-v1", "180.00", "0.35", "1000.00")
-        ];
+        var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
+        Recipes = loadedRecipes.Recipes.ToArray();
         SelectedPattern = Patterns[0];
+        var initialRecipe = Recipes.FirstOrDefault(recipe => recipe.Name == loadedRecipes.SelectedRecipeName) ?? Recipes[0];
+        _selectedRecipeName = initialRecipe.Name;
+        _drawingSpeed = initialRecipe.DrawingSpeed;
+        _segmentTolerance = initialRecipe.SegmentTolerance;
+        _cornerAcceleration = initialRecipe.CornerAcceleration;
         UpdatePreview(SelectedPattern.Points);
 
         ConnectCommand = new AsyncCommand(_ => ConnectAsync());
@@ -101,8 +134,16 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     public string? KinematicsModelVersion => _preparation.KinematicsModelVersion;
 
+    internal void UpdateKinematics(KinematicCalibration? calibration)
+    {
+        _preparation.UpdateKinematics(calibration);
+        InvalidatePrecheck();
+        OnPropertyChanged(nameof(KinematicsModelVersion));
+        OnPropertyChanged(nameof(MotionPlanText));
+    }
+
     public IReadOnlyList<PatternCard> Patterns { get; }
-    public IReadOnlyList<RecipeCard> Recipes { get; }
+    public IReadOnlyList<RecipeCard> Recipes { get => _recipes; private set => Set(ref _recipes, value); }
     public ICommand ConnectCommand { get; }
     public ICommand SelectPatternCommand { get; }
     public ICommand SelectPatternSourceCommand { get; }
@@ -173,6 +214,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (!Set(ref _patternSource, value)) return;
             CancelPendingImport();
+            OnPropertyChanged(nameof(IsBuiltInPatternSource));
+            OnPropertyChanged(nameof(IsCustomPatternSource));
             UpdatePreview(CurrentArtwork());
             NotifyArtworkProperties();
             InvalidatePrecheck();
@@ -186,7 +229,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string Height { get => _height; set { if (Set(ref _height, value)) AdvanceToPaperStep(); } }
     public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) AdvanceToPaperStep(); } }
     public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) AdvanceToPaperStep(); } }
-    public string SelectedRecipeName { get => _selectedRecipeName; private set => Set(ref _selectedRecipeName, value); }
+    public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
     public string DrawingSpeed
     {
         get => _drawingSpeed;
@@ -208,6 +251,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(CurrentRecipe));
         }
     }
+    public bool IsBuiltInPatternSource => PatternSource == "内置图案";
+    public bool IsCustomPatternSource => PatternSource == "自定义图案";
     public string CornerAcceleration
     {
         get => _cornerAcceleration;
@@ -489,6 +534,7 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private void InvalidatePrecheck()
     {
+        var hadPrecheckResult = HasPrechecked;
         _precheckVersion++;
         _precheckCancellation?.Cancel();
         _plan = null;
@@ -497,16 +543,46 @@ public sealed class OperatorViewModel : ObservableViewModel
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
+        if (hadPrecheckResult) Message = "图案或参数已更改，请重新进入预检。";
+    }
+
+    public RecipeConfiguration CreateRecipeConfiguration()
+    {
+        CommitCurrentRecipeEdits();
+        foreach (var recipe in Recipes)
+        {
+            var validation = new Recipe(recipe.Version, ParseRecipeValue(recipe.DrawingSpeed), ParseRecipeValue(recipe.SegmentTolerance),
+                EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration)).Validate();
+            if (validation.Count != 0)
+                throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
+        }
+        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray());
     }
 
     private void ApplyRecipe(string name)
     {
+        CommitCurrentRecipeEdits();
         var recipe = Recipes.FirstOrDefault(candidate => candidate.Name == name) ?? Recipes[0];
-        SelectedRecipeName = recipe.Name;
+        Set(ref _selectedRecipeName, recipe.Name);
         DrawingSpeed = recipe.DrawingSpeed;
         SegmentTolerance = recipe.SegmentTolerance;
         CornerAcceleration = recipe.CornerAcceleration;
         OnPropertyChanged(nameof(CurrentRecipe));
+    }
+
+    private void CommitCurrentRecipeEdits()
+    {
+        var index = Recipes.ToList().FindIndex(recipe => recipe.Name == _selectedRecipeName);
+        if (index < 0) return;
+        var current = Recipes[index];
+        var updated = current with
+        {
+            DrawingSpeed = DrawingSpeed,
+            SegmentTolerance = SegmentTolerance,
+            CornerAcceleration = CornerAcceleration
+        };
+        if (updated == current) return;
+        Recipes = Recipes.Select((recipe, candidateIndex) => candidateIndex == index ? updated : recipe).ToArray();
     }
 
     private IReadOnlyList<IReadOnlyList<PaperPoint>> CurrentArtwork() => PatternSource == "自定义图案"
@@ -520,22 +596,9 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private void UpdatePreview(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
     {
-        var artwork = contours.SelectMany(contour => contour).ToArray();
-        if (artwork.Length == 0) { PreviewPoints = []; PreviewGeometry = Geometry.Empty; return; }
-        var minX = artwork.Min(point => point.U.Value);
-        var maxX = artwork.Max(point => point.U.Value);
-        var minY = artwork.Min(point => point.V.Value);
-        var maxY = artwork.Max(point => point.V.Value);
-        var width = Math.Max(maxX - minX, 1);
-        var height = Math.Max(maxY - minY, 1);
-        const double padding = 52;
-        var scale = Math.Min((620 - 2 * padding) / width, (500 - 2 * padding) / height);
-        var offsetX = (620 - width * scale) / 2;
-        var offsetY = (500 - height * scale) / 2;
-        Point Transform(PaperPoint point) => new(offsetX + (point.U.Value - minX) * scale, 500 - offsetY - (point.V.Value - minY) * scale);
-        PreviewPoints = new PointCollection(artwork.Select(Transform));
-        PreviewGeometry = new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
-            new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false)));
+        var preview = ArtworkPreview.Create(contours, 620, 500, 52);
+        PreviewPoints = preview.Points;
+        PreviewGeometry = preview.Geometry;
     }
 
     private static IReadOnlyList<PaperPoint> Star() => Enumerable.Range(0, 11).Select(index =>
@@ -565,7 +628,33 @@ public sealed class OperatorViewModel : ObservableViewModel
         var t = index * 2 * Math.PI / 79;
         return new PaperPoint(new(9 * Math.Pow(Math.Sin(t), 3)), new(7 * Math.Cos(t) - 3 * Math.Cos(2 * t) - 1.5 * Math.Cos(3 * t) - .7 * Math.Cos(4 * t)));
     }).ToArray();
-    private static IReadOnlyList<PaperPoint> Snowflake() => Points((0, 0), (0, 150), (0, 0), (130, 75), (0, 0), (130, -75), (0, 0), (0, -150), (0, 0), (-130, -75), (0, 0), (-130, 75), (0, 0));
+    private static IReadOnlyList<PaperPoint> Snowflake()
+    {
+        const double armRadius = 150;
+        const double branchRadius = 86;
+        const double branchLength = 45;
+        var points = new List<PaperPoint> { new(new(0), new(0)) };
+
+        for (var arm = 0; arm < 6; arm++)
+        {
+            var angle = Math.PI / 2 + arm * Math.PI / 3;
+            var tip = PolarPoint(angle, armRadius);
+            var branchBase = PolarPoint(angle, branchRadius);
+            points.Add(tip);
+            points.Add(branchBase);
+            points.Add(Offset(branchBase, angle + Math.PI / 3, branchLength));
+            points.Add(branchBase);
+            points.Add(Offset(branchBase, angle - Math.PI / 3, branchLength));
+            points.Add(branchBase);
+            points.Add(new(new(0), new(0)));
+        }
+
+        return points;
+    }
+
+    private static PaperPoint PolarPoint(double angle, double radius) => new(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
+    private static PaperPoint Offset(PaperPoint point, double angle, double distance) =>
+        new(new(point.U.Value + distance * Math.Cos(angle)), new(point.V.Value + distance * Math.Sin(angle)));
     private static IReadOnlyList<PaperPoint> Points(params (double X, double Y)[] coordinates) => coordinates.Select(point => new PaperPoint(new(point.X), new(point.Y))).ToArray();
 
     private bool TryGetLaidOutArtwork(out IReadOnlyList<IReadOnlyList<PaperPoint>> artwork, out string? error)

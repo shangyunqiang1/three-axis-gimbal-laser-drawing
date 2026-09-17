@@ -15,7 +15,7 @@ public sealed class RoleViewModelTests
         await using var controller = new SimulatedMotionController();
         var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(SoftLimits.Default));
 
-        Assert.Equal(8, owner.Engineer.EngineerTabs.Count);
+        Assert.Equal(7, owner.Engineer.EngineerTabs.Count);
         Assert.Equal(4, owner.Maintenance.AdministratorTabs.Count);
 
         owner.Engineer.SelectEngineerTabCommand.Execute("机构标定");
@@ -23,7 +23,9 @@ public sealed class RoleViewModelTests
 
         Assert.Equal("机构标定", owner.Engineer.EngineerTab);
         Assert.Equal("配置备份", owner.Maintenance.AdministratorTab);
-        Assert.Contains("P0", owner.Engineer.EngineerTabDescription);
+        Assert.True(owner.Maintenance.IsAdministratorBackupTab);
+        Assert.False(owner.Maintenance.IsAdministratorRunRecords);
+        Assert.Contains("保存", owner.Engineer.EngineerTabDescription);
         Assert.Equal(10, owner.Engineer.EngineerDetailRows.Count);
         Assert.Equal(4, owner.Maintenance.AdministratorDetailRows.Count);
     }
@@ -70,11 +72,41 @@ public sealed class RoleViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default));
+        owner.CurrentRole = "设备工程师";
 
         await ((AsyncCommand)owner.Engineer.HomeAxisCommand).ExecuteAsync("X");
 
         Assert.Contains("模拟控制器不支持工程动作", owner.Operator.Message);
         Assert.Equal(JobState.Ready, coordinator.State);
+    }
+
+    [Fact]
+    public void Run_record_display_uses_readable_event_and_explicit_local_time()
+    {
+        var occurredAt = new DateTimeOffset(2026, 9, 15, 14, 33, 5, TimeSpan.Zero);
+        var display = new RunRecordDisplay(new RunRecord("record-id", occurredAt, "RoleLogin", "未连接", "维护管理员已登录。"));
+
+        Assert.Equal("角色登录", display.EventLabel);
+        Assert.Equal($"本地时间 {occurredAt.ToLocalTime():yyyy-MM-dd HH:mm:ss zzz}", display.LocalTimeText);
+        Assert.Contains("角色登录", display.ToString());
+        Assert.DoesNotContain("record-id", display.ToString());
+    }
+
+    [Fact]
+    public async Task Manual_laser_open_is_available_to_connected_engineer()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var configuration = new MachineConfigurationSummary(
+            "ECI3428", "configured", 0, 1, 2, 0, true, 512, 1, true);
+        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default), configuration: configuration);
+        owner.CurrentRole = "设备工程师";
+        owner.Engineer.EngineerTab = "激光控制";
+
+        Assert.True(owner.Engineer.CanTurnManualLaserOn);
+        owner.CurrentRole = "演示操作员";
+        Assert.False(owner.Engineer.CanTurnManualLaserOn);
     }
 
     private static MainWindowViewModel Create(

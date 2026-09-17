@@ -31,7 +31,14 @@ public sealed record DeviceSnapshot(
 
 public sealed record DeviceIdentity(string ControllerModel, string Firmware, int BufferCapacity);
 public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
+public sealed record MachineConfigurationApplyResult(bool Reconnected, int AppliedAxisProfiles);
 public enum EngineeringAxis { X, A, B }
+
+/// <summary>Applies a validated machine configuration to an already-connected controller.</summary>
+public interface IMachineConfigurationApplier
+{
+    Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken);
+}
 
 public interface IMotionController : IAsyncDisposable
 {
@@ -39,6 +46,12 @@ public interface IMotionController : IAsyncDisposable
     Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken);
     Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken);
     Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken);
+    /// <summary>
+    /// Requests direct manual laser output. Implementations must perform
+    /// their own authoritative interlocks and readback; callers must still turn it off explicitly.
+    /// </summary>
+    Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
+        Task.FromException(new NotSupportedException("当前控制器不支持手动真实激光测试。"));
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
     Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken);

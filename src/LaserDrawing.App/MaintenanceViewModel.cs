@@ -41,6 +41,8 @@ public sealed class MaintenanceViewModel : ObservableViewModel
             OnPropertyChanged(nameof(AdministratorTabDescription));
             OnPropertyChanged(nameof(AdministratorDetailRows));
             OnPropertyChanged(nameof(IsAdministratorRunRecords));
+            OnPropertyChanged(nameof(IsAdministratorBackupTab));
+            OnPropertyChanged(nameof(IsAdministratorLiveTab));
         }
     }
 
@@ -50,18 +52,22 @@ public sealed class MaintenanceViewModel : ObservableViewModel
         private set
         {
             if (!Set(ref _runRecords, value)) return;
+            OnPropertyChanged(nameof(RunRecordDisplays));
             OnPropertyChanged(nameof(AdministratorDetailRows));
         }
     }
 
     public bool IsAdministratorRunRecords => AdministratorTab == "运行记录";
+    public bool IsAdministratorBackupTab => AdministratorTab == "配置备份";
+    public bool IsAdministratorLiveTab => !IsAdministratorBackupTab;
+    public IReadOnlyList<RunRecordDisplay> RunRecordDisplays => RunRecords.Select(record => new RunRecordDisplay(record)).ToArray();
 
     public string AdministratorTabDescription => AdministratorTab switch
     {
         "运行记录" => "本机 SQLite 中真实记录的连接、预检、启动、暂停、停止和诊断事件。",
         "控制器信息" => "仅显示从 machine.json 和已连接控制器读回的身份、轴、缓冲与 TTL 信息。",
         "通信统计" => "显示可核验的当前通信/作业状态；不以演示数据伪造心跳、包数或重连次数。",
-        "配置备份" => "备份本机 SQLite 运行记录；控制器 IP、DLL 路径和密码不会写入诊断摘要。",
+        "配置备份" => "备份本机 SQLite 运行记录并保留原始日志；诊断摘要仅包含当前状态文本。",
         _ => "维护页面状态未知。"
     };
 
@@ -77,7 +83,7 @@ public sealed class MaintenanceViewModel : ObservableViewModel
         "控制器信息" =>
         [
             new("控制器", _owner.Operator.ControllerText, "已连接身份或配置等待状态"),
-            new("固件", _configuration?.Firmware ?? "未配置", "P0 探测记录"),
+            new("固件", _configuration?.Firmware ?? "未配置", "控制器探测记录"),
             new("轴 / 缓冲", IsConnectedConfiguration ? $"X/A/B={_configuration!.XAxis}/{_configuration.AAxis}/{_configuration.BAxis} · {_owner.Operator.EffectiveBufferCapacity} 项" : "未配置", "machine.json 与实际身份"),
             new("TTL", _owner.Operator.LaserText, "实际输出读回")
         ],

@@ -21,13 +21,21 @@ public partial class App : System.Windows.Application
     protected override void OnStartup(StartupEventArgs e)
     {
         base.OnStartup(e);
-        var machineOptions = ZMotionOptions.LoadDefault();
+        var startupFileStore = new FileTextStore();
+        var debugSettingsPath = Path.Combine(AppContext.BaseDirectory, DebugSettings.FileName);
+        var debugSettings = startupFileStore.Exists(debugSettingsPath)
+            ? DebugSettings.Parse(startupFileStore.ReadAllText(debugSettingsPath))
+            : new DebugSettings();
+        var recipeConfigurationStore = new RecipeConfigurationStore(Path.Combine(AppContext.BaseDirectory, "recipes.json"), startupFileStore);
+        var machineConfiguration = ZMotionOptions.LoadDefaultWithStatus();
+        var machineOptions = machineConfiguration.Options;
         _controller = new ZMotionController(machineOptions);
         var coordinator = _coordinator = new JobCoordinator(_controller, new PreflightService());
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
+        var accessControl = new AccessControlService(Path.Combine(dataDirectory, "access-control.json"));
         var importer = new ArtworkImportService();
         var preparation = new JobPreparationService(new ArtworkPlanningService(importer), coordinator,
-            CreateApprovedKinematics(machineOptions.Kinematics));
+            CreateKinematics(machineOptions.Kinematics));
         var maintenance = new MaintenanceService(
             new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
             new DiagnosticBundleWriter(), dataDirectory);
@@ -36,10 +44,35 @@ public partial class App : System.Windows.Application
             machineOptions.XAxis, machineOptions.AAxis, machineOptions.BAxis,
             machineOptions.LaserOutput, machineOptions.LaserActiveHigh,
             machineOptions.BufferCapacity, machineOptions.HomedStatusMask,
-            machineOptions.IsConnectionConfigured, machineOptions.MotionCommandsApproved,
+            machineOptions.IsConnectionConfigured,
             machineOptions.Kinematics);
-        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration);
-        new MainWindow(viewModel).Show();
+        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.AllowRestrictedWorkspaceNavigation, recipeConfigurationStore);
+        var mainWindow = new MainWindow(viewModel);
+        mainWindow.Show();
+        if (machineConfiguration.CreatedTemplate)
+        {
+            MessageBox.Show(mainWindow,
+                $"已创建机器配置模板：\n{machineConfiguration.Path}\n\n请根据实机探测结果填写控制器 IP、轴/I/O 映射和标定参数。应用随发布包提供所需的 x64 控制器 DLL。配置通过验证前，真实连接和运动将保持锁定。",
+                "已创建 machine.json",
+                MessageBoxButton.OK,
+                MessageBoxImage.Information);
+        }
+        else if (machineConfiguration.TemplateCreationError is { } templateCreationError)
+        {
+            MessageBox.Show(mainWindow,
+                templateCreationError,
+                "未能创建 machine.json",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
+        if (accessControl.CreatedInitialAccounts)
+        {
+            MessageBox.Show(mainWindow,
+                "已建立设备工程师和维护管理员的本地登录账户。初始密码仅用于首次部署，请在首次登录后立即修改。",
+                "已启用角色登录",
+                MessageBoxButton.OK,
+                MessageBoxImage.Warning);
+        }
         _ = viewModel.InitializeAsync();
         _deviceMonitor = new DeviceMonitor(coordinator);
         _deviceMonitor.Start();
@@ -47,9 +80,9 @@ public partial class App : System.Windows.Application
         _jobRunner.Start();
     }
 
-    private static IKinematicsModel? CreateApprovedKinematics(KinematicCalibration? calibration)
+    private static IKinematicsModel? CreateKinematics(KinematicCalibration? calibration)
     {
-        if (calibration is not { Approved: true }) return null;
+        if (calibration is null) return null;
         try
         {
             calibration.Validate();

@@ -66,6 +66,9 @@ public sealed class SimulatedMotionController : IMotionController
         finally { _gate.Release(); }
     }
 
+    public Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持手动真实激光开光；不会伪造物理输出。"));
+
     public async Task CancelAndClearAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);

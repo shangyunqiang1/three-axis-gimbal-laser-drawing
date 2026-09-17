@@ -272,7 +272,7 @@ public class PlanningTests
     [Fact]
     public void Structural_kinematics_maps_and_reverse_maps_paper_coordinates()
     {
-        var calibration = new KinematicCalibration("p0-structure-v1", SchemaVersion: 2, Approved: true);
+        var calibration = new KinematicCalibration("p0-structure-v1", SchemaVersion: 2);
         var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "structure-v1");
 
@@ -291,7 +291,7 @@ public class PlanningTests
     [Fact]
     public void Structural_kinematics_keeps_nominal_center_at_axis_zero()
     {
-        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2, Approved: true), SoftLimits.Default);
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2), SoftLimits.Default);
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "structure-v1");
 
         var axes = model.Inverse(new(new(0), new(0)), setup, null);
@@ -304,7 +304,7 @@ public class PlanningTests
     public void Calibrated_zero_ray_defines_the_paper_normal_and_center()
     {
         var calibration = new KinematicCalibration("installed-v1", SchemaVersion: 2, LaserOffsetX: 12, LaserOffsetY: 8, LaserOffsetZ: -4,
-            LaserYawDegrees: .4, LaserPitchDegrees: -.3, AxisOffsetX: 2, AxisOffsetZ: 1, Approved: true);
+            LaserYawDegrees: .4, LaserPitchDegrees: -.3, AxisOffsetX: 2, AxisOffsetZ: 1);
         var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(25), new(-30), "installed-v1");
 
@@ -324,7 +324,7 @@ public class PlanningTests
     [Fact]
     public void Greater_paper_distance_requires_less_angle_for_the_same_point()
     {
-        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2, Approved: true), SoftLimits.Default);
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2), SoftLimits.Default);
         var near = new PaperSetup(new(500), new(0), new(800), new(600), new(0), new(0), "structure-v1");
         var far = near with { PaperDistance = new Millimeters(1500) };
 
@@ -340,21 +340,15 @@ public class PlanningTests
     [Fact]
     public void Structural_calibration_enforces_baseline_tolerance_and_transmission_values()
     {
-        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, LaserBaselineOffsetMm: .251, Approved: true).Validate());
-        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, XLeadMmPerRevolution: 0, Approved: true).Validate());
-        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy", Approved: true).Validate());
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, LaserBaselineOffsetMm: .251).Validate());
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, XLeadMmPerRevolution: 0).Validate());
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy").Validate());
         Assert.Equal(new SoftLimits(new(-75), new(75), new(-38), new(38), new(-25), new(25)), SoftLimits.Default);
     }
 
     [Fact]
-    public void Unapproved_kinematics_refuses_motion_mapping()
+    public void Structural_calibration_requires_the_current_schema()
     {
-        var calibration = new KinematicCalibration("not-approved");
-        var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
-
-        var result = model.Inverse(new(new(0), new(0)), null);
-
-        Assert.False(result.IsSuccess);
-        Assert.Contains("P0", result.Error);
+        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy").Validate());
     }
 }

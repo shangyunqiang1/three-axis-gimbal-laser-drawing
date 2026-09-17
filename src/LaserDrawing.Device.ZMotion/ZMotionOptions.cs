@@ -5,13 +5,12 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.Device.ZMotion;
 
 /// <summary>
-/// Machine-specific settings. These values must be filled from a signed P0 hardware probe;
+/// Machine-specific settings. These values must be filled from verified controller documentation and hardware measurements;
 /// no axis, output, or status bit is inferred from a demo project at runtime.
 /// </summary>
 public sealed record ZMotionOptions
 {
     public string ControllerIp { get; init; } = "";
-    public string NativeLibraryPath { get; init; } = "";
     public string ControllerModel { get; init; } = "ECI3428";
     public string Firmware { get; init; } = "unverified";
     public int XAxis { get; init; } = 0;
@@ -26,29 +25,61 @@ public sealed record ZMotionOptions
     public bool BufferStateVerified { get; init; }
     public bool ReportedLineBufferIsFreeSlots { get; init; }
     public bool BufferedMoveAbsRequiresResume { get; init; }
-    public bool MotionCommandsApproved { get; init; }
     public int CancelMode { get; init; } = 2;
     public KinematicCalibration? Kinematics { get; init; }
     public EngineeringConfiguration? Engineering { get; init; }
-    public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _) && !string.IsNullOrWhiteSpace(NativeLibraryPath);
+    public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _);
 
-    public static ZMotionOptions LoadDefault()
+    public static ZMotionOptions LoadDefault() => LoadDefaultWithStatus().Options;
+
+    public static ZMotionOptions Parse(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("配置内容不能为空。");
+        return JsonSerializer.Deserialize<ZMotionOptions>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
+            ?? throw new InvalidOperationException("配置 JSON 无效。");
+    }
+
+    public static MachineConfigurationLoadResult LoadDefaultWithStatus()
     {
         var configuredPath = Environment.GetEnvironmentVariable("LASERDRAWING_MACHINE_CONFIG");
         var path = string.IsNullOrWhiteSpace(configuredPath)
             ? Path.Combine(AppContext.BaseDirectory, "machine.json")
             : configuredPath;
+        var fullPath = Path.GetFullPath(path);
 
-        if (!File.Exists(path)) return new();
+        var createdTemplate = false;
+        if (!File.Exists(path))
+        {
+            var templatePath = Path.Combine(AppContext.BaseDirectory, "machine.sample.json");
+            if (!File.Exists(templatePath))
+                throw new InvalidOperationException($"未找到机器配置模板：{templatePath}");
+
+            try
+            {
+                File.Copy(templatePath, path);
+                createdTemplate = true;
+            }
+            catch (UnauthorizedAccessException error)
+            {
+                return new(new(), fullPath, false,
+                    $"无法在以下位置创建 machine.json：{fullPath}。请确认该目录具有写入权限，或设置 LASERDRAWING_MACHINE_CONFIG 指向可写目录。\n{error.Message}");
+            }
+            catch (IOException error) when (!File.Exists(path))
+            {
+                return new(new(), fullPath, false,
+                    $"无法在以下位置创建 machine.json：{fullPath}。请确认目录存在且可写，或设置 LASERDRAWING_MACHINE_CONFIG 指向可写目录。\n{error.Message}");
+            }
+        }
+
         var json = File.ReadAllText(path);
-        return JsonSerializer.Deserialize<ZMotionOptions>(json, new JsonSerializerOptions { PropertyNameCaseInsensitive = true })
-            ?? throw new InvalidOperationException($"机器配置文件为空或无效：{path}");
+        var options = Parse(json);
+        return new(options, fullPath, createdTemplate);
     }
 
     public void ValidateForConnection()
     {
         if (!System.Net.IPAddress.TryParse(ControllerIp, out _))
-            throw new InvalidOperationException("未配置有效的真实控制器 IP。请从 machine.sample.json 创建 machine.json 并填写 ControllerIp。");
+            throw new InvalidOperationException("未配置有效的真实控制器 IP。请填写 machine.json 中的 ControllerIp。");
         if (BufferCapacity is < 2 or > 512)
             throw new InvalidOperationException("BufferCapacity 必须在 2 到 512 之间。");
         if (XAxis < 0 || AAxis < 0 || BAxis < 0 || BufferAnchorAxis < 0 || LaserOutput < 0)
@@ -60,9 +91,9 @@ public sealed record ZMotionOptions
     public void ValidateForMotion()
     {
         ValidateForConnection();
-        if (!MotionCommandsApproved || !BufferStateVerified || !BufferedMoveAbsRequiresResume || HomedStatusMask == 0)
-            throw new InvalidOperationException("真实运动未获 P0 批准。需在 machine.json 明确确认缓冲语义、MoveAbs/Resume 启动语义、回零状态位，并将 MotionCommandsApproved 设为 true。");
-        if (Kinematics is null) throw new InvalidOperationException("未配置经批准的机构标定，拒绝真实运动。" );
+        if (!BufferStateVerified || !BufferedMoveAbsRequiresResume || HomedStatusMask == 0)
+            throw new InvalidOperationException("真实运动配置不完整。请在 machine.json 中确认缓冲语义、MoveAbs/Resume 启动语义和回零状态位。");
+        if (Kinematics is null) throw new InvalidOperationException("未配置机构标定，拒绝真实运动。" );
         Kinematics.Validate();
     }
 
@@ -70,8 +101,8 @@ public sealed record ZMotionOptions
     {
         ValidateForConnection();
         var profile = Engineering?.ForAxis(axis).Homing;
-        if (Engineering is not { Approved: true } || profile is not { Approved: true })
-            throw new InvalidOperationException($"{axis} 轴真实回零未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.homing。");
+        if (profile is null)
+            throw new InvalidOperationException($"{axis} 轴缺少回零参数。请在 machine.json 中填写 engineering.{AxisPropertyName(axis)}.homing。");
         profile.Validate(axis);
         return profile;
     }
@@ -80,8 +111,8 @@ public sealed record ZMotionOptions
     {
         ValidateForConnection();
         var profile = Engineering?.ForAxis(axis).Drive;
-        if (Engineering is not { Approved: true } || profile is not { Approved: true })
-            throw new InvalidOperationException($"{axis} 轴参数/软限位写入未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.drive。");
+        if (profile is null)
+            throw new InvalidOperationException($"{axis} 轴缺少驱动参数。请在 machine.json 中填写 engineering.{AxisPropertyName(axis)}.drive。");
         profile.Validate(axis);
         return profile;
     }
@@ -90,8 +121,8 @@ public sealed record ZMotionOptions
     {
         ValidateForConnection();
         var profile = Engineering?.ForAxis(axis).Jog;
-        if (Engineering is not { Approved: true } || profile is not { Approved: true })
-            throw new InvalidOperationException($"{axis} 轴真实点动未获 P0 批准。请在 machine.json 中填写并批准 engineering.{AxisPropertyName(axis)}.jog。");
+        if (profile is null)
+            throw new InvalidOperationException($"{axis} 轴缺少点动参数。请在 machine.json 中填写 engineering.{AxisPropertyName(axis)}.jog。");
         profile.Validate(axis);
         return profile;
     }
@@ -99,9 +130,14 @@ public sealed record ZMotionOptions
     private static string AxisPropertyName(EngineeringAxis axis) => axis switch { EngineeringAxis.X => "x", EngineeringAxis.A => "a", EngineeringAxis.B => "b", _ => "unknown" };
 }
 
+public sealed record MachineConfigurationLoadResult(
+    ZMotionOptions Options,
+    string Path,
+    bool CreatedTemplate,
+    string? TemplateCreationError = null);
+
 public sealed record EngineeringConfiguration
 {
-    public bool Approved { get; init; }
     public EngineeringAxisProfile? X { get; init; }
     public EngineeringAxisProfile? A { get; init; }
     public EngineeringAxisProfile? B { get; init; }
@@ -136,7 +172,6 @@ public sealed record AxisDriveProfile
     public int ForwardLimitInput { get; init; } = -1;
     public int ReverseLimitInput { get; init; } = -1;
     public int AlarmInput { get; init; } = -1;
-    public bool Approved { get; init; }
 
     public void Validate(EngineeringAxis axis)
     {
@@ -153,7 +188,6 @@ public sealed record AxisHomingProfile
     public float Creep { get; init; }
     public float Offset { get; init; }
     public bool UseDriveHoming { get; init; }
-    public bool Approved { get; init; }
 
     public void Validate(EngineeringAxis axis)
     {
@@ -166,7 +200,6 @@ public sealed record AxisJogProfile
 {
     public float Speed { get; init; }
     public int StopMode { get; init; } = 2;
-    public bool Approved { get; init; }
 
     public void Validate(EngineeringAxis axis)
     {

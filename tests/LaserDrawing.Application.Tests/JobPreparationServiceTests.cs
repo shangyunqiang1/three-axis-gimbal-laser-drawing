@@ -115,7 +115,7 @@ public sealed class JobPreparationServiceTests
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
             service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, CancellationToken.None));
 
-        Assert.Contains("未加载经 P0 批准的机构标定", exception.Message);
+        Assert.Contains("未加载有效的机构标定", exception.Message);
         Assert.Null(service.KinematicsModelVersion);
         Assert.Equal(0, planner.Calls);
         Assert.Equal(0, controller.ReadCount);

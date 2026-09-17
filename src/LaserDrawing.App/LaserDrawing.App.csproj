@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
@@ -6,6 +6,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <UseWPF>true</UseWPF>
+    <ApplicationIcon>Assets\LaserDrawing.ico</ApplicationIcon>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
   </PropertyGroup>
 
@@ -20,7 +21,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\LaserDrawing.ico" />
+    <Resource Include="Assets\LaserDrawing.png" />
     <None Update="machine.sample.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="debug.settings.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\doc\系统标定\三轴云台激光系统标定初始值-v4.png" Link="三轴云台激光系统标定初始值-v4.png" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\doc\库文件\zauxdll.dll" Link="zauxdll.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <None Include="..\..\doc\库文件\zmotion.dll" Link="zmotion.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

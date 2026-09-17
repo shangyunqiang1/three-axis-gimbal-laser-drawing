@@ -415,6 +415,107 @@ public class JobCoordinatorTests
         Assert.Equal(JobState.Unknown, coordinator.State);
     }
 
+    [Fact]
+    public async Task Online_machine_configuration_is_rejected_before_controller_write_when_an_axis_is_moving()
+    {
+        await using var controller = new MovingReadbackController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.ApplyMachineConfigurationAsync("{}", CancellationToken.None));
+
+        Assert.Contains("仍在运动", error.Message);
+        Assert.Equal(0, controller.ConfigurationApplyCalls);
+    }
+
+    [Fact]
+    public async Task Online_machine_configuration_allows_ttl_output_when_axes_are_idle_and_buffer_is_empty()
+    {
+        await using var controller = new MovingReadbackController(moving: false, laser: OutputState.On);
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.ApplyMachineConfigurationAsync("{}", CancellationToken.None);
+
+        Assert.Equal(1, controller.ConfigurationApplyCalls);
+    }
+    [Fact]
+    public async Task Manual_laser_output_blocks_conflicting_actions_and_confirms_explicit_off()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.StartManualLaserTestAsync(CancellationToken.None);
+
+        Assert.True(coordinator.IsManualLaserTestActive);
+        Assert.True(controller.ManualLaserOnRequested);
+        Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
+        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None)).Passed);
+
+        await coordinator.StopManualLaserTestAsync("手动关闭", CancellationToken.None);
+
+        Assert.False(coordinator.IsManualLaserTestActive);
+        Assert.Equal("手动关闭", coordinator.LastManualLaserTestStopReason);
+        Assert.Equal(OutputState.Off, coordinator.LatestSnapshot?.Laser);
+    }
+
+    [Fact]
+    public async Task Manual_laser_output_stays_on_until_explicitly_closed()
+    {
+        await using var controller = new SequencedController();
+        var clock = new ControllableJobClock();
+        var coordinator = new JobCoordinator(controller, new PreflightService(), clock);
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.StartManualLaserTestAsync(CancellationToken.None);
+        clock.Advance();
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Equal(0, clock.DelayCalls);
+        Assert.True(coordinator.IsManualLaserTestActive);
+        Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
+
+        await coordinator.StopManualLaserTestAsync("手动关闭", CancellationToken.None);
+        Assert.False(coordinator.IsManualLaserTestActive);
+        Assert.Equal(OutputState.Off, coordinator.LatestSnapshot?.Laser);
+    }
+
+    [Fact]
+    public async Task Manual_laser_stop_fault_locks_when_off_readback_cannot_be_confirmed()
+    {
+        await using var controller = new SequencedController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StartManualLaserTestAsync(CancellationToken.None);
+        controller.IgnoreLaserOff = true;
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.StopManualLaserTestAsync("按住释放", CancellationToken.None));
+
+        Assert.Contains("锁定后续动作", error.Message);
+        Assert.Equal(JobState.FaultLocked, coordinator.State);
+        Assert.False(coordinator.IsManualLaserTestActive);
+        Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Manual_laser_test_is_rejected_by_the_simulator_without_faking_physical_output()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.StartManualLaserTestAsync(CancellationToken.None));
+
+        Assert.Contains("不支持手动真实激光", error.Message);
+        Assert.False(coordinator.IsManualLaserTestActive);
+        Assert.Equal(OutputState.Off, coordinator.LatestSnapshot?.Laser);
+    }
+
     private static PaperSetup Setup() => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     private static PlanSnapshot Plan(params BufferBlock[] blocks) => new("test", "hash", blocks, TimeSpan.Zero);
@@ -427,16 +528,39 @@ public class JobCoordinatorTests
         ],
         "hash");
 
-    private static DeviceSnapshot Snapshot(bool moving = false, int capacity = 512)
+    private static DeviceSnapshot Snapshot(bool moving = false, int capacity = 512, OutputState laser = OutputState.Off)
     {
         var axis = new AxisSnapshot(new AxisPoint(new(0), new(0), new(0)), Homed: true, Alarm: false, Moving: moving);
-        return new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis, OutputState.Off, new BufferSnapshot(capacity, 0, true));
+        return new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis, laser, new BufferSnapshot(capacity, 0, true));
     }
 
-    private sealed class MovingReadbackController : IMotionController
+    private sealed class ControllableJobClock : IJobClock
     {
+        public int DelayCalls { get; private set; }
+        public DateTimeOffset UtcNow { get; } = new(2030, 1, 2, 3, 4, 5, TimeSpan.Zero);
+
+        public Task DelayAsync(TimeSpan delay, CancellationToken cancellationToken)
+        {
+            DelayCalls++;
+            return Task.CompletedTask;
+        }
+
+        public void Advance() { }
+    }
+
+    private sealed class MovingReadbackController : IMotionController, IMachineConfigurationApplier
+    {
+        private readonly bool _moving;
+        private readonly OutputState _laser;
+
+        public MovingReadbackController(bool moving = true, OutputState laser = OutputState.Off)
+        {
+            _moving = moving;
+            _laser = laser;
+        }
+        public int ConfigurationApplyCalls { get; private set; }
         public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult(new DeviceIdentity("test", "test", 512));
-        public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken) => Task.FromResult(Snapshot(moving: true));
+        public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken) => Task.FromResult(Snapshot(_moving, laser: _laser));
         public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) => Task.FromException<AcceptedBlock>(new NotSupportedException());
         public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -445,6 +569,11 @@ public class JobCoordinatorTests
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken)
+        {
+            ConfigurationApplyCalls++;
+            return Task.FromResult(new MachineConfigurationApplyResult(false, 0));
+        }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
 
@@ -477,7 +606,10 @@ public class JobCoordinatorTests
         public int? AcceptedItemsOverride { get; set; }
         public bool Alarm { get; set; }
         public bool LaserOffRequested { get; private set; }
+        public TaskCompletionSource LaserOffObserved { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public bool IgnoreLaserOff { get; set; }
         public bool QueueCleared { get; private set; }
+        public bool ManualLaserOnRequested { get; private set; }
         public List<int> StartedBlocks { get; } = [];
 
         public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken)
@@ -508,7 +640,15 @@ public class JobCoordinatorTests
             return Task.CompletedTask;
         }
 
-        public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) { LaserOffRequested = true; _laser = OutputState.Off; return Task.CompletedTask; }
+        public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) { LaserOffRequested = true; if (!IgnoreLaserOff) _laser = OutputState.Off; LaserOffObserved.TrySetResult(); return Task.CompletedTask; }
+        public Task RequestManualLaserOnAsync(CancellationToken cancellationToken)
+        {
+            if (_moving || _block is not null || _laser != OutputState.Off)
+                return Task.FromException(new InvalidOperationException("controller is not idle"));
+            ManualLaserOnRequested = true;
+            _laser = OutputState.On;
+            return Task.CompletedTask;
+        }
         public Task CancelAndClearAsync(CancellationToken cancellationToken) { QueueCleared = true; _block = null; _moving = false; _laser = OutputState.Off; return Task.CompletedTask; }
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;

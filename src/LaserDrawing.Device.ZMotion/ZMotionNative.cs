@@ -4,13 +4,15 @@ using System.Text;
 
 namespace LaserDrawing.Device.ZMotion;
 
-/// <summary>Exact x64 StdCall bindings used by the approved ZMotion zauxdll SDK.</summary>
+/// <summary>Exact x64 StdCall bindings used by the ZMotion zauxdll SDK.</summary>
 public sealed class ZMotionNative : IZMotionNative
 {
     private const string LibraryName = "zauxdll.dll";
     private static readonly object ResolverGate = new();
     private static string? _libraryPath;
     private static bool _resolverInstalled;
+
+    public static string BundledLibraryPath => Path.Combine(AppContext.BaseDirectory, LibraryName);
 
     public static void ConfigureLibraryPath(string path)
     {

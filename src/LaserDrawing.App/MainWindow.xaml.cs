@@ -9,6 +9,24 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         DataContext = viewModel;
+        viewModel.PasswordRequired += RequestRolePassword;
+        viewModel.PasswordChangeRequired += RequestPasswordChange;
+    }
+
+    private void RequestRolePassword(string role)
+    {
+        if (DataContext is not MainWindowViewModel viewModel) return;
+        RolePasswordDialog.RequestLogin(this, role, password => viewModel.CompleteRoleLogin(role, password));
+    }
+
+    private void RequestPasswordChange(string role)
+    {
+        if (DataContext is not MainWindowViewModel viewModel) return;
+        RolePasswordDialog.RequestNewPassword(
+            this,
+            role,
+            viewModel.CurrentRole,
+            (currentPassword, newPassword) => viewModel.CompletePasswordChange(role, currentPassword, newPassword));
     }
 
     private async void ImportCad_Click(object sender, RoutedEventArgs e)
