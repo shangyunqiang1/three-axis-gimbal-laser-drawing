@@ -107,9 +107,7 @@ public sealed record KinematicCalibration(
     double LaserBaselineOffsetMm = 0,
     double AZeroDegrees = 0,
     double BZeroDegrees = 0,
-    double XLeadMmPerRevolution = 11.5,
-    double AReductionRatio = 100,
-    double BReductionRatio = 100)
+    double PaperDistanceCorrectionMm = 0)
 {
     public const double LaserBaselineToleranceMm = 0.25;
 
@@ -119,14 +117,12 @@ public sealed record KinematicCalibration(
         if (SchemaVersion != 2) throw new InvalidOperationException("机构标定必须使用 ray-plane-v2 结构模型；旧仿射标定不能直接用于真实运动。" );
         var values = new[] { LaserOffsetX, LaserOffsetY, LaserOffsetZ, LaserYawDegrees, LaserPitchDegrees, LaserRollDegrees,
             AxisOffsetX, AxisOffsetY, AxisOffsetZ, AxisOrthogonalityErrorDegrees, LaserBaselineOffsetMm,
-            AZeroDegrees, BZeroDegrees, XLeadMmPerRevolution, AReductionRatio, BReductionRatio };
+            AZeroDegrees, BZeroDegrees, PaperDistanceCorrectionMm };
         if (values.Any(value => !double.IsFinite(value))) throw new InvalidOperationException("机构标定包含无效数值。" );
         if (Math.Abs(LaserBaselineOffsetMm) > LaserBaselineToleranceMm)
             throw new InvalidOperationException($"激光中心与 B 轴基准面回差 |δLB| 必须不大于 {LaserBaselineToleranceMm:F2} mm。" );
         if (Math.Abs(AxisOrthogonalityErrorDegrees) >= 5)
             throw new InvalidOperationException("A/B 轴垂直度误差 εAB 必须小于 5°。" );
-        if (XLeadMmPerRevolution <= 0 || AReductionRatio <= 0 || BReductionRatio <= 0)
-            throw new InvalidOperationException("X 轴导程和 A/B 减速比必须为正数。" );
     }
 }
 
@@ -144,7 +140,7 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
             calibration.Validate();
             if (setup.Validate().Count != 0) return KinematicsResult<AxisPoint>.Failure("纸面参数无效，无法执行结构逆解。" );
             var x = setup.CenterX.Value;
-            var distance = setup.PaperDistance.Value;
+            var distance = setup.CorrectedDistance.Value;
             var du = point.U.Value - setup.CenterX.Value;
             var dv = point.V.Value - setup.VerticalOffsetZ.Value;
             var a = previous?.A.Value ?? RadiansToDegrees(Math.Atan2(du, distance));
@@ -201,7 +197,7 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
         var ray = Ray(axes);
         var referenceRay = Ray(new(new(setup.CenterX.Value), new(0), new(0)));
         var normal = referenceRay.Direction;
-        var paperCenter = referenceRay.Origin + normal * setup.PaperDistance.Value;
+        var paperCenter = referenceRay.Origin + normal * setup.CorrectedDistance.Value;
         var denominator = Dot(ray.Direction, normal);
         if (denominator <= 1e-10) return KinematicsResult<PaperPoint>.Failure("激光方向背离或平行于标定纸面。" );
         var travel = Dot(paperCenter + ray.Origin * -1, normal) / denominator;

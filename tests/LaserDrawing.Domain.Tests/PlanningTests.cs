@@ -338,10 +338,25 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Structural_calibration_enforces_baseline_tolerance_and_transmission_values()
+    public void Paper_distance_correction_changes_the_structural_solution()
+    {
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2), SoftLimits.Default);
+        var baseSetup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "structure-v1");
+        var correctedSetup = baseSetup with { ReferenceDistance = new Millimeters(100) };
+
+        var baseAxes = model.Inverse(new(new(200), new(100)), baseSetup, null);
+        var correctedAxes = model.Inverse(new(new(200), new(100)), correctedSetup, null);
+
+        Assert.True(baseAxes.IsSuccess);
+        Assert.True(correctedAxes.IsSuccess);
+        Assert.True(Math.Abs(correctedAxes.Value!.A.Value) < Math.Abs(baseAxes.Value!.A.Value));
+        Assert.True(Math.Abs(correctedAxes.Value.B.Value) < Math.Abs(baseAxes.Value.B.Value));
+    }
+
+    [Fact]
+    public void Structural_calibration_enforces_baseline_tolerance()
     {
         Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, LaserBaselineOffsetMm: .251).Validate());
-        Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, XLeadMmPerRevolution: 0).Validate());
         Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy").Validate());
         Assert.Equal(new SoftLimits(new(-75), new(75), new(-38), new(38), new(-25), new(25)), SoftLimits.Default);
     }

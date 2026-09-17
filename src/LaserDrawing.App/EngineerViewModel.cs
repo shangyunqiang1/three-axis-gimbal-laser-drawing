@@ -153,8 +153,7 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("标定版本", _owner.Operator.KinematicsModelVersion ?? "未加载", Calibration is null ? "在“机构标定”页填写、校验并保存" : $"ray-plane-v{Calibration.SchemaVersion}"),
             new("轴系 / 零位", "X 直线 · A 方位 · B 俯仰；X=A=B=0", "纸面中心 U=V=0"),
             new("行程", "X ±75 mm · A ±38° · B ±25°", "逆解越界即拒绝"),
-            new("传动", Calibration is null ? "未配置" : $"X {Calibration.XLeadMmPerRevolution:F2} mm/rev · A/B {Calibration.AReductionRatio:F0}/{Calibration.BReductionRatio:F0}", "结构图初值 11.5 / 100 / 100"),
-            new("纸面", $"Dp {_owner.Operator.PaperDistance} mm · W×H {_owner.Operator.Width}×{_owner.Operator.Height} mm", $"Xc {_owner.Operator.CenterX} mm · ΔZ {_owner.Operator.VerticalOffset} mm · n = −dL"),
+            new("纸面", $"Dp {_owner.Operator.PaperDistance} mm · ΔD {_owner.Operator.PaperDistanceCorrectionText} mm · Dcorr {_owner.Operator.CorrectedPaperDistanceText} mm", $"W×H {_owner.Operator.Width}×{_owner.Operator.Height} mm · Xc {_owner.Operator.CenterX} mm · ΔZ {_owner.Operator.VerticalOffset} mm · n = −dL"),
             new("激光安装 tL", Calibration is null ? "未配置" : $"[{Calibration.LaserOffsetX:F3}, {Calibration.LaserOffsetY:F3}, {Calibration.LaserOffsetZ:F3}] mm", Calibration is null ? "machine.json" : $"RL yaw/pitch/roll = {Calibration.LaserYawDegrees:F3}/{Calibration.LaserPitchDegrees:F3}/{Calibration.LaserRollDegrees:F3}°"),
             new("轴系误差", Calibration is null ? "未配置" : $"Δp=[{Calibration.AxisOffsetX:F3}, {Calibration.AxisOffsetY:F3}, {Calibration.AxisOffsetZ:F3}] mm · εAB={Calibration.AxisOrthogonalityErrorDegrees:F4}°", "实测后写入受控配置"),
             new("基准面回差 δLB", Calibration is null ? "未配置" : $"{Calibration.LaserBaselineOffsetMm:F3} mm", $"|δLB| ≤ {KinematicCalibration.LaserBaselineToleranceMm:F2} mm"),
@@ -199,7 +198,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         ? "故障锁定：未确认激光已关闭"
         : _manualLaserOn || _coordinator.IsManualLaserTestActive || _coordinator.LatestSnapshot?.Laser == OutputState.On
         ? "激光输出已开启"
-        : _coordinator.LatestSnapshot?.Laser == OutputState.Off ? "激光输出已关闭" : "激光输出状态未知";
+        : _coordinator.LatestSnapshot?.Laser == OutputState.Off ? "激光输出已关闭" : "未连接，无法读取激光输出状态";
     public Brush ManualLaserStatusBrush => _manualLaserFaultLocked || _manualLaserOn || _coordinator.IsManualLaserTestActive
         ? Brushes.Firebrick
         : Brushes.SlateGray;

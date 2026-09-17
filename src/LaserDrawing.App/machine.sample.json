@@ -1,7 +1,7 @@
 {
-  "controllerIp": "SET_REAL_ECI3428_IP",
+  "controllerIp": "127.0.0.1",
   "controllerModel": "ECI3428",
-  "firmware": "SET_AFTER_CONTROLLER_PROBE",
+  "firmware": "SET_AFTER_P0_PROBE",
   "xAxis": 0,
   "aAxis": 1,
   "bAxis": 2,
@@ -18,12 +18,12 @@
   "engineering": {
     "x": {
       "drive": {
-        "units": 0,
-        "speed": 0,
-        "accel": 0,
-        "decel": 0,
-        "sramp": 0,
-        "fastDecel": 0,
+        "units": 729444,
+        "speed": 575,
+        "accel": 1000,
+        "decel": 1000,
+        "sramp": 20,
+        "fastDecel": 1500,
         "forwardSoftLimit": 75,
         "reverseSoftLimit": -75,
         "datumInput": -1,
@@ -32,25 +32,25 @@
         "alarmInput": -1
       },
       "homing": {
-        "mode": 0,
-        "speed": 0,
-        "creep": 0,
+        "mode": 35,
+        "speed": 100,
+        "creep": 20,
         "offset": 0,
-        "useDriveHoming": false
+        "useDriveHoming": true
       },
       "jog": {
-        "speed": 0,
+        "speed": 100,
         "stopMode": 2
       }
     },
     "a": {
       "drive": {
-        "units": 0,
-        "speed": 0,
-        "accel": 0,
-        "decel": 0,
-        "sramp": 0,
-        "fastDecel": 0,
+        "units": 2300169,
+        "speed": 180,
+        "accel": 360,
+        "decel": 360,
+        "sramp": 20,
+        "fastDecel": 720,
         "forwardSoftLimit": 38,
         "reverseSoftLimit": -38,
         "datumInput": -1,
@@ -59,25 +59,25 @@
         "alarmInput": -1
       },
       "homing": {
-        "mode": 0,
-        "speed": 0,
-        "creep": 0,
+        "mode": 35,
+        "speed": 20,
+        "creep": 10,
         "offset": 0,
-        "useDriveHoming": false
+        "useDriveHoming": true
       },
       "jog": {
-        "speed": 0,
+        "speed": 20,
         "stopMode": 2
       }
     },
     "b": {
       "drive": {
-        "units": 0,
-        "speed": 0,
-        "accel": 0,
-        "decel": 0,
-        "sramp": 0,
-        "fastDecel": 0,
+        "units": 2300169,
+        "speed": 180,
+        "accel": 360,
+        "decel": 360,
+        "sramp": 20,
+        "fastDecel": 720,
         "forwardSoftLimit": 25,
         "reverseSoftLimit": -25,
         "datumInput": -1,
@@ -86,24 +86,24 @@
         "alarmInput": -1
       },
       "homing": {
-        "mode": 0,
-        "speed": 0,
-        "creep": 0,
+        "mode": 35,
+        "speed": 20,
+        "creep": 10,
         "offset": 0,
-        "useDriveHoming": false
+        "useDriveHoming": true
       },
       "jog": {
-        "speed": 0,
+        "speed": 20,
         "stopMode": 2
       }
     }
   },
   "kinematics": {
-    "version": "SET_AFTER_CALIBRATION",
+    "version": "SET_AFTER_P0_CALIBRATION",
     "schemaVersion": 2,
     "laserOffsetX": 0,
     "laserOffsetY": 0,
-    "laserOffsetZ": 0,
+    "laserOffsetZ": 55,
     "laserYawDegrees": 0,
     "laserPitchDegrees": 0,
     "laserRollDegrees": 0,
@@ -114,8 +114,6 @@
     "laserBaselineOffsetMm": 0,
     "aZeroDegrees": 0,
     "bZeroDegrees": 0,
-    "xLeadMmPerRevolution": 11.5,
-    "aReductionRatio": 100,
-    "bReductionRatio": 100
+    "paperDistanceCorrectionMm": 0
   }
 }

@@ -11,6 +11,27 @@
             <Setter Property="CornerRadius" Value="7"/>
             <Setter Property="Padding" Value="20"/>
         </Style>
+        <Style x:Key="ManualLaserButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border x:Name="Frame" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="2" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter x:Name="Label" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="{TemplateBinding VerticalContentAlignment}" TextElement.Foreground="{TemplateBinding Foreground}"/>
+                        </Border>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsEnabled" Value="False">
+                                <Setter TargetName="Frame" Property="Background" Value="#D1D5DB"/>
+                                <Setter TargetName="Frame" Property="BorderBrush" Value="#374151"/>
+                                <Setter TargetName="Frame" Property="BorderThickness" Value="2"/>
+                                <Setter TargetName="Label" Property="TextElement.Foreground" Value="#111827"/>
+                                <Setter Property="FontWeight" Value="Bold"/>
+                                <Setter Property="Opacity" Value="1"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
         <Style x:Key="SectionTitle" TargetType="TextBlock">
             <Setter Property="Foreground" Value="#1B2B41"/>
             <Setter Property="FontSize" Value="17"/>
@@ -82,7 +103,14 @@
                     <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="正限位输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ForwardLimitInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
                     <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="负限位输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding ReverseLimitInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
                     <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="报警输入"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.InputChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding AlarmInput, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
-                    <StackPanel Width="200" Margin="0,0,8,9"><TextBlock Text="回零模式"/><ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.HomingModeChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding HomingMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}"/></StackPanel>
+                    <StackPanel Width="250" Margin="0,0,8,9"><TextBlock Text="回零模式"/><Grid>
+                        <ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.ControllerHomingModeChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding HomingMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <ComboBox.Style><Style TargetType="ComboBox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding UseDriveHoming}" Value="False"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ComboBox.Style>
+                        </ComboBox>
+                        <ComboBox ItemsSource="{Binding DataContext.ConfigurationEditor.DriveHomingModeChoices, RelativeSource={RelativeSource AncestorType=UserControl}}" SelectedValuePath="Value" DisplayMemberPath="Label" SelectedValue="{Binding HomingMode, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}">
+                            <ComboBox.Style><Style TargetType="ComboBox"><Setter Property="Visibility" Value="Collapsed"/><Style.Triggers><DataTrigger Binding="{Binding UseDriveHoming}" Value="True"><Setter Property="Visibility" Value="Visible"/></DataTrigger></Style.Triggers></Style></ComboBox.Style>
+                        </ComboBox>
+                    </Grid></StackPanel>
                     <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零速度"/><TextBox Text="{Binding HomingSpeed}"/></StackPanel>
                     <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零爬行"/><TextBox Text="{Binding HomingCreep}"/></StackPanel>
                     <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="回零偏移"/><TextBox Text="{Binding HomingOffset}"/></StackPanel>
@@ -175,13 +203,13 @@
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
                         <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
                             <TextBlock Text="机构标定" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="填写后先校验，再保存到 machine.json。勾选“用于预检”后，保存会立即更新后续预检和轨迹规划。" Style="{StaticResource Caption}" Margin="0,5,0,12"/>
+                            <TextBlock Text="填写后先校验，再保存到 machine.json。保存会立即更新后续预检和轨迹规划。" Style="{StaticResource Caption}" Margin="0,5,0,12"/>
                             <TextBlock Text="{Binding ConfigurationEditor.ConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
                             <WrapPanel Margin="0,12,0,0">
                                 <StackPanel Width="220" Margin="0,0,8,9"><TextBlock Text="标定版本"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.Version, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="标定版本"/></StackPanel>
                                 <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="结构模型版本"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.SchemaVersion}" AutomationProperties.Name="结构模型版本"/></StackPanel>
                             </WrapPanel>
-                            <Expander Header="标定初始值参考图" IsExpanded="True" Margin="0,0,0,14"><Border BorderBrush="#D9E3EE" BorderThickness="1" CornerRadius="5" Padding="8" Margin="0,7,0,0"><Image Source="三轴云台激光系统标定初始值-v4.png" Stretch="Uniform" MaxHeight="430" AutomationProperties.Name="三轴云台激光系统标定初始值参考图"/></Border></Expander>
+                            <Expander Header="标定初始值参考图" IsExpanded="True" Margin="0,0,0,14"><Border BorderBrush="#D9E3EE" BorderThickness="1" CornerRadius="5" Padding="8" Margin="0,7,0,0"><Image Source="pack://application:,,,/三轴云台激光系统标定初始值-v4.png" Stretch="Uniform" MaxHeight="430" AutomationProperties.Name="三轴云台激光系统标定初始值参考图"/></Border></Expander>
                             <TextBlock Text="激光安装位置（mm）与姿态（°）" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
                             <WrapPanel>
                                 <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="tL X"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserOffsetX}" AutomationProperties.Name="激光安装 X"/></StackPanel>
@@ -200,12 +228,10 @@
                                 <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="A 零位"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AZeroDegrees}" AutomationProperties.Name="A 零位"/></StackPanel>
                                 <StackPanel Width="116" Margin="0,0,8,9"><TextBlock Text="B 零位"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.BZeroDegrees}" AutomationProperties.Name="B 零位"/></StackPanel>
                             </WrapPanel>
-                            <TextBlock Text="传动与基准面" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
+                            <TextBlock Text="基准面" FontWeight="SemiBold" Foreground="#31506F" Margin="0,4,0,7"/>
                             <WrapPanel>
                                 <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="基准面回差 δLB（mm）"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.LaserBaselineOffsetMm}" AutomationProperties.Name="基准面回差"/></StackPanel>
-                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="X 导程（mm/rev）"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.XLeadMmPerRevolution}" AutomationProperties.Name="X 导程"/></StackPanel>
-                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="A 减速比"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.AReductionRatio}" AutomationProperties.Name="A 减速比"/></StackPanel>
-                                <StackPanel Width="150" Margin="0,0,8,9"><TextBlock Text="B 减速比"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.BReductionRatio}" AutomationProperties.Name="B 减速比"/></StackPanel>
+                                <StackPanel Width="240" Margin="0,0,8,9"><TextBlock Text="纸面距离修正 ΔD（基座边至 X=0，mm）"/><TextBox Text="{Binding ConfigurationEditor.Draft.Kinematics.PaperDistanceCorrectionMm}" AutomationProperties.Name="纸面距离修正"/></StackPanel>
                             </WrapPanel>
                             <WrapPanel Margin="0,8,0,0"><Button Content="重新加载" Command="{Binding ConfigurationEditor.ReloadCommand}" Margin="0,0,8,0"/><Button Content="校验机构标定" Command="{Binding ConfigurationEditor.ValidateKinematicsCommand}" Margin="0,0,8,0"/><Button Content="保存机构标定" Command="{Binding ConfigurationEditor.SaveKinematicsCommand}" Style="{StaticResource PrimaryButton}"/></WrapPanel>
                             <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
@@ -216,18 +242,18 @@
 
                 <TabItem Header="工艺配方">
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
-                        <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                        <Border Style="{StaticResource PanelCard}"><StackPanel>
                             <TextBlock Text="实际参与预检与规划的配方" Style="{StaticResource SectionTitle}"/>
                             <TextBlock Text="选择配方后即可查看和编辑对应参数；保存会写入 recipes.json，并记住当前选择。" Style="{StaticResource Caption}" Margin="0,5,0,8"/>
                             <TextBlock Text="{Binding ConfigurationEditor.RecipeConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
-                            <TextBlock Text="{Binding Operator.SelectedRecipeName, StringFormat=当前选择：{0}}" Foreground="#0B63D9" FontWeight="Bold" Margin="0,12,0,7"/>
+                            <Border Background="#0B63D9" BorderBrush="#084A9C" BorderThickness="3" CornerRadius="4" Padding="12,9" Margin="0,12,0,10"><TextBlock Text="{Binding Operator.SelectedRecipeName, StringFormat=当前使用配方：{0}}" Foreground="White" FontWeight="Bold" FontSize="16"/></Border>
                             <ListBox ItemsSource="{Binding Operator.Recipes}" SelectedValuePath="Name" SelectedValue="{Binding Operator.SelectedRecipeName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" BorderThickness="0" Background="Transparent" Margin="0,0,0,14" AutomationProperties.Name="工艺配方选择">
                                 <ListBox.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ListBox.ItemsPanel>
-                                <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="Margin" Value="0,0,9,0"/><Setter Property="Padding" Value="12,9"/><Setter Property="MinWidth" Value="142"/><Setter Property="BorderBrush" Value="#B9C8D9"/><Setter Property="BorderThickness" Value="1"/><Setter Property="Background" Value="White"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Style.Triggers><Trigger Property="IsSelected" Value="True"><Setter Property="Background" Value="#0B63D9"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="Foreground" Value="White"/></Trigger></Style.Triggers></Style></ListBox.ItemContainerStyle>
+                                <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="Margin" Value="0,0,9,0"/><Setter Property="Padding" Value="12,10"/><Setter Property="MinWidth" Value="142"/><Setter Property="Foreground" Value="#1B2B41"/><Setter Property="HorizontalContentAlignment" Value="Stretch"/><Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ListBoxItem"><Border x:Name="Card" Background="White" BorderBrush="#B9C8D9" BorderThickness="1" CornerRadius="3" Padding="{TemplateBinding Padding}"><ContentPresenter/></Border><ControlTemplate.Triggers><Trigger Property="IsSelected" Value="True"><Setter TargetName="Card" Property="Background" Value="#0B63D9"/><Setter TargetName="Card" Property="BorderBrush" Value="#084A9C"/><Setter TargetName="Card" Property="BorderThickness" Value="3"/><Setter Property="Foreground" Value="White"/><Setter Property="FontWeight" Value="Bold"/></Trigger><Trigger Property="IsEnabled" Value="False"><Setter TargetName="Card" Property="Opacity" Value="1"/></Trigger></ControlTemplate.Triggers></ControlTemplate></Setter.Value></Setter></Style></ListBox.ItemContainerStyle>
                                 <ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" FontWeight="Bold"/><TextBlock Text="{Binding Version}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/><TextBlock Text="{Binding DrawingSpeed, StringFormat=速度 {0} mm/s}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
                             </ListBox>
-                            <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,10,0"><TextBlock Text="绘制速度（mm/s）"/><TextBox Text="{Binding Operator.DrawingSpeed, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方绘制速度"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,10,0"><TextBlock Text="小线段容差（mm）"/><TextBox Text="{Binding Operator.SegmentTolerance, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方小线段容差"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="拐角加速度（mm/s²）"/><TextBox Text="{Binding Operator.CornerAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方拐角加速度"/></StackPanel></Grid>
-                            <WrapPanel Margin="0,12,0,0"><Button Content="保存三种配方" Command="{Binding ConfigurationEditor.SaveRecipesCommand}" Style="{StaticResource PrimaryButton}"/></WrapPanel>
+                            <Grid IsEnabled="{Binding ConfigurationEditor.CanEdit}"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,10,0"><TextBlock Text="绘制速度（mm/s）"/><TextBox Text="{Binding Operator.DrawingSpeed, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方绘制速度"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,10,0"><TextBlock Text="小线段容差（mm）"/><TextBox Text="{Binding Operator.SegmentTolerance, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方小线段容差"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="拐角加速度（mm/s²）"/><TextBox Text="{Binding Operator.CornerAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方拐角加速度"/></StackPanel></Grid>
+                            <WrapPanel Margin="0,12,0,0"><Button Content="保存三种配方" Command="{Binding ConfigurationEditor.SaveRecipesCommand}" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding ConfigurationEditor.CanEdit}"/></WrapPanel>
                             <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <TextBlock Text="{Binding Operator.MotionPlanText}" Foreground="#0B63D9" Margin="0,10,0,0" TextWrapping="Wrap"/>
                             <TextBlock Text="保存或修改后已通过的预检会失效，必须重新预检。" Style="{StaticResource Caption}" Margin="0,5,0,0"/>
@@ -239,7 +265,7 @@
                 <TabItem Header="激光控制">
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
                         <StackPanel>
-                            <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="TTL 配置与实际读回" Style="{StaticResource SectionTitle}"/><TextBlock Text="正式绘制仍由控制器缓冲中的 MOVE_OP 同步输出。" Style="{StaticResource Caption}" Margin="0,5,0,12"/><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,12,0"><TextBlock Text="激光输出通道"/><TextBox Text="{Binding ConfigurationEditor.Draft.LaserOutput}" AutomationProperties.Name="激光输出通道"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,12,0"><TextBlock Text="有效电平"/><CheckBox Content="高电平有效" IsChecked="{Binding ConfigurationEditor.Draft.LaserActiveHigh}" Margin="0,8,0,0"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="当前实际读回"/><TextBlock Text="{Binding Operator.LaserText}" FontWeight="Bold" Foreground="#31506F" Margin="0,8,0,0"/></StackPanel></Grid><WrapPanel Margin="0,12,0,0"><Button Content="校验 TTL 配置" Command="{Binding ConfigurationEditor.ValidateCommand}" Margin="0,0,8,0"/><Button Content="安全保存并在线应用" Command="{Binding ConfigurationEditor.SaveCommand}"/></WrapPanel></StackPanel></Border>
+                            <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="TTL 配置与实际读回" Style="{StaticResource SectionTitle}"/><TextBlock Text="正式绘制仍由控制器缓冲中的 MOVE_OP 同步输出。" Style="{StaticResource Caption}" Margin="0,5,0,12"/><Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,12,0"><TextBlock Text="激光输出通道"/><TextBox Text="{Binding ConfigurationEditor.Draft.LaserOutput}" AutomationProperties.Name="激光输出通道"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,12,0"><TextBlock Text="有效电平"/><CheckBox Content="高电平有效" IsChecked="{Binding ConfigurationEditor.Draft.LaserActiveHigh}" Margin="0,8,0,0"/></StackPanel><Border Grid.Column="2" Background="#F6F9FC" BorderBrush="{Binding Operator.LaserStatusBrush}" BorderThickness="3,1,1,1" CornerRadius="4" Padding="10,7"><StackPanel><TextBlock Text="当前激光输出" Foreground="#526176" FontSize="11"/><StackPanel Orientation="Horizontal" Margin="0,4,0,0"><Ellipse Width="10" Height="10" Fill="{Binding Operator.LaserStatusBrush}" VerticalAlignment="Center" Margin="0,0,6,0"/><TextBlock Text="{Binding Operator.LaserStatusTitle}" FontWeight="Bold" Foreground="{Binding Operator.LaserStatusBrush}"/></StackPanel><TextBlock Text="{Binding Operator.LaserText}" Foreground="#526176" FontSize="11" Margin="0,3,0,0"/></StackPanel></Border></Grid><WrapPanel Margin="0,12,0,0"><Button Content="校验 TTL 配置" Command="{Binding ConfigurationEditor.ValidateCommand}" Margin="0,0,8,0"/><Button Content="安全保存并在线应用" Command="{Binding ConfigurationEditor.SaveCommand}"/></WrapPanel></StackPanel></Border>
                             <Border Style="{StaticResource PanelCard}" Background="#FFF8F2" BorderBrush="#E8A57E" Margin="0,12,0,0">
                                 <StackPanel>
                                     <TextBlock Text="手动激光输出" Style="{StaticResource SectionTitle}" Foreground="#8E3B1F"/>
@@ -258,7 +284,7 @@
                                         </Grid>
                                     </Border>
                                     <WrapPanel Margin="0,12,0,12">
-                                        <Button Content="打开激光" Command="{Binding Engineer.StartManualLaserCommand}" Background="#B6402B" BorderBrush="#9D3423" Foreground="White" Margin="0,0,8,0"/>
+                                        <Button Content="打开激光" Command="{Binding Engineer.StartManualLaserCommand}" Background="#B6402B" BorderBrush="#9D3423" Foreground="White" Margin="0,0,8,0" ToolTip="未连接时不可打开激光" Style="{StaticResource ManualLaserButton}"/>
                                         <Button Content="关闭激光" Command="{Binding Engineer.StopManualLaserCommand}" Foreground="#B33C3C" BorderBrush="#D45B5B"/>
                                     </WrapPanel>
                                 </StackPanel>

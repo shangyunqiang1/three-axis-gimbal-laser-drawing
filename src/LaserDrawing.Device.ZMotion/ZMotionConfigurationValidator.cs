@@ -123,9 +123,7 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
             LaserBaselineOffsetMm = value.LaserBaselineOffsetMm,
             AZeroDegrees = value.AZeroDegrees,
             BZeroDegrees = value.BZeroDegrees,
-            XLeadMmPerRevolution = value.XLeadMmPerRevolution,
-            AReductionRatio = value.AReductionRatio,
-            BReductionRatio = value.BReductionRatio
+            PaperDistanceCorrectionMm = value.PaperDistanceCorrectionMm
         };
     }
 

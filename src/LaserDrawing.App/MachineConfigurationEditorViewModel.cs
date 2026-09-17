@@ -68,15 +68,17 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
     public IReadOnlyList<IntConfigurationChoice> OutputChoices { get; } =
         Enumerable.Range(0, 18).Select(value => new IntConfigurationChoice(value, $"OUT{value}")).ToArray();
 
-    public IReadOnlyList<IntConfigurationChoice> HomingModeChoices { get; } =
+    public IReadOnlyList<IntConfigurationChoice> ControllerHomingModeChoices { get; } =
     [
-        new(0, "0 — 驱动器默认 / 待确认"),
+        new(0, "0 — 清除轴故障（非回零）"),
         new(1, "1 — 正向找 Z 相"), new(2, "2 — 反向找 Z 相"),
         new(3, "3 — 正向原点开关精找"), new(4, "4 — 反向原点开关精找"),
         new(5, "5 — 正向原点开关 + Z 相"), new(6, "6 — 反向原点开关 + Z 相"),
         new(8, "8 — 正向原点开关"), new(9, "9 — 反向原点开关"),
         new(13, "13 — 正向限位反找原点"), new(14, "14 — 反向限位反找原点")
     ];
+
+    public IReadOnlyList<IntConfigurationChoice> DriveHomingModeChoices { get; } = CreateDriveHomingModeChoices();
 
     public IReadOnlyList<IntConfigurationChoice> JogStopModeChoices { get; } =
     [
@@ -222,6 +224,32 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
     {
         var calibration = Draft.Kinematics.ToCalibration();
         calibration.Validate();
+    }
+
+    private static IReadOnlyList<IntConfigurationChoice> CreateDriveHomingModeChoices()
+    {
+        var choices = new List<IntConfigurationChoice>
+        {
+            new(-3, "-3 — 就近回零：电机 Z 信号为原点"),
+            new(-2, "-2 — 正向：正限位减速，电机 Z 为原点"),
+            new(-1, "-1 — 反向：负限位减速，电机 Z 为原点"),
+            new(1, "1 — 反向：负限位下降沿后找 Z"), new(2, "2 — 正向：正限位下降沿后找 Z"),
+            new(3, "3 — 正向：原点开关下降沿后找 Z"), new(4, "4 — 反向：原点开关上升沿后找 Z"),
+            new(5, "5 — 反向：原点开关上升沿后找 Z"), new(6, "6 — 正向：原点开关上升沿后找 Z"),
+            new(7, "7 — 正向：原点开关下降沿后找 Z"), new(8, "8 — 正向：原点开关上升沿后找 Z"),
+            new(9, "9 — 正向：原点开关另一侧上升沿后找 Z"), new(10, "10 — 正向：原点开关另一侧下降沿后找 Z"),
+            new(11, "11 — 正向：原点开关另一侧上升沿后找 Z"), new(12, "12 — 反向：原点开关另一侧下降沿后找 Z"),
+            new(13, "13 — 反向：原点开关另一侧上升沿后找 Z"), new(14, "14 — 反向：原点开关同侧下降沿后找 Z")
+        };
+
+        foreach (var mode in Enumerable.Range(1, 14))
+            choices.Add(new(mode + 16, $"{mode + 16} — 对应模式 {mode}，减速点与原点重合"));
+
+        choices.AddRange([
+            new(33, "33 — 反向回零：电机 Z 信号为原点"),
+            new(34, "34 — 正向回零：电机 Z 信号为原点"),
+            new(35, "35 — 以当前位置为原点")]);
+        return choices;
     }
 }
 

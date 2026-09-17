@@ -25,7 +25,7 @@
     <Resource Include="Assets\LaserDrawing.png" />
     <None Update="machine.sample.json" CopyToOutputDirectory="PreserveNewest" />
     <None Update="debug.settings.json" CopyToOutputDirectory="PreserveNewest" />
-    <None Include="..\..\doc\系统标定\三轴云台激光系统标定初始值-v4.png" Link="三轴云台激光系统标定初始值-v4.png" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="..\..\doc\系统标定\三轴云台激光系统标定初始值-v4.png" Link="三轴云台激光系统标定初始值-v4.png" />
     <None Include="..\..\doc\库文件\zauxdll.dll" Link="zauxdll.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
     <None Include="..\..\doc\库文件\zmotion.dll" Link="zmotion.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

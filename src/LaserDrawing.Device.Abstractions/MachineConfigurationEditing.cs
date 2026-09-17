@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using LaserDrawing.Domain;
 
 namespace LaserDrawing.Device;
@@ -35,20 +36,18 @@ public sealed class KinematicCalibrationDraft
     public double LaserBaselineOffsetMm { get; set; }
     public double AZeroDegrees { get; set; }
     public double BZeroDegrees { get; set; }
-    public double XLeadMmPerRevolution { get; set; } = 11.5;
-    public double AReductionRatio { get; set; } = 100;
-    public double BReductionRatio { get; set; } = 100;
+    public double PaperDistanceCorrectionMm { get; set; }
 
     public KinematicCalibration ToCalibration() => new(
         Version, SchemaVersion, LaserOffsetX, LaserOffsetY, LaserOffsetZ,
         LaserYawDegrees, LaserPitchDegrees, LaserRollDegrees,
         AxisOffsetX, AxisOffsetY, AxisOffsetZ, AxisOrthogonalityErrorDegrees,
-        LaserBaselineOffsetMm, AZeroDegrees, BZeroDegrees,
-        XLeadMmPerRevolution, AReductionRatio, BReductionRatio);
+        LaserBaselineOffsetMm, AZeroDegrees, BZeroDegrees, PaperDistanceCorrectionMm);
 }
 
-public sealed class MachineAxisSettingsDraft
+public sealed class MachineAxisSettingsDraft : INotifyPropertyChanged
 {
+    private bool _useDriveHoming;
     public string AxisName { get; init; } = "";
     public float Units { get; set; }
     public float Speed { get; set; }
@@ -66,9 +65,20 @@ public sealed class MachineAxisSettingsDraft
     public float HomingSpeed { get; set; }
     public float HomingCreep { get; set; }
     public float HomingOffset { get; set; }
-    public bool UseDriveHoming { get; set; }
+    public bool UseDriveHoming
+    {
+        get => _useDriveHoming;
+        set
+        {
+            if (_useDriveHoming == value) return;
+            _useDriveHoming = value;
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(UseDriveHoming)));
+        }
+    }
     public float JogSpeed { get; set; }
     public int JogStopMode { get; set; }
+
+    public event PropertyChangedEventHandler? PropertyChanged;
 }
 
 public interface IMachineConfigurationCodec : IMachineConfigurationValidator

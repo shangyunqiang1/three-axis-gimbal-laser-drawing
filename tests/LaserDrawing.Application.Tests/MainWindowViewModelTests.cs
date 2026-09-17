@@ -14,6 +14,21 @@ namespace LaserDrawing.Application.Tests;
 public sealed class MainWindowViewModelTests
 {
     [Fact]
+    public async Task Configured_controller_is_shown_as_waiting_for_connection_before_the_first_connect()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var configuration = new MachineConfigurationSummary(
+            "ECI3428", "unverified", 0, 1, 2, 0, true, 512, 0, true);
+        var viewModel = new MainWindowViewModel(
+            coordinator,
+            new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineOptions: configuration);
+
+        Assert.Equal("ECI3428 已配置，等待连接", viewModel.Operator.ControllerText);
+    }
+    [Fact]
     public async Task Password_change_requires_the_current_logged_in_password()
     {
         var path = Path.Combine(Path.GetTempPath(), "LaserDrawingTests", Guid.NewGuid().ToString("N"), "access-control.json");

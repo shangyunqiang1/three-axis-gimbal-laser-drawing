@@ -49,6 +49,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly MachineConfigurationSummary? _machineOptions;
     private readonly SynchronizationContext? _uiContext;
     private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
+    private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
@@ -78,6 +79,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _preparation = preparation;
         _recordAsync = recordAsync;
         _machineOptions = machineOptions;
+        _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;
         _coordinator.StateChanged += (_, _) =>
         {
@@ -137,8 +139,11 @@ public sealed class OperatorViewModel : ObservableViewModel
     internal void UpdateKinematics(KinematicCalibration? calibration)
     {
         _preparation.UpdateKinematics(calibration);
+        _paperDistanceCorrectionMm = calibration?.PaperDistanceCorrectionMm ?? 0;
         InvalidatePrecheck();
         OnPropertyChanged(nameof(KinematicsModelVersion));
+        OnPropertyChanged(nameof(PaperDistanceCorrectionText));
+        OnPropertyChanged(nameof(CorrectedPaperDistanceText));
         OnPropertyChanged(nameof(MotionPlanText));
     }
 
@@ -159,7 +164,12 @@ public sealed class OperatorViewModel : ObservableViewModel
         _coordinator.LatestSnapshot?.Connection == ConnectionState.Connected;
     public Brush ConnectionBrush => IsConnected ? Brushes.SeaGreen : Brushes.SlateGray;
     public string ConnectionText => IsConnected ? "真实设备已连接" : "未连接真实设备";
-    public string ControllerText => _coordinator.Identity?.ControllerModel ?? "等待 machine.json 配置";
+    public string ControllerText => _coordinator.Identity?.ControllerModel ?? _machineOptions switch
+    {
+        { IsConnectionConfigured: true } configuration => $"{configuration.ControllerModel} 已配置，等待连接",
+        not null => "machine.json 未配置有效控制器 IP",
+        _ => "未加载 machine.json"
+    };
     public string CoordinateText => _coordinator.LatestSnapshot is { } snapshot
         ? $"X {snapshot.X.Position.X.Value:F2} mm · A {snapshot.A.Position.A.Value:F2}° · B {snapshot.B.Position.B.Value:F2}°"
         : "状态未知";
@@ -171,6 +181,18 @@ public sealed class OperatorViewModel : ObservableViewModel
         OutputState.Off => "输出已确认关闭",
         OutputState.On => "输出开启",
         _ => "状态未知"
+    };
+    public string LaserStatusTitle => _coordinator.LatestSnapshot?.Laser switch
+    {
+        OutputState.Off => "激光当前关闭（已由控制器确认）",
+        OutputState.On => "激光当前开启（已由控制器确认）",
+        _ => "未连接，无法读取激光状态"
+    };
+    public Brush LaserStatusBrush => _coordinator.LatestSnapshot?.Laser switch
+    {
+        OutputState.Off => Brushes.SeaGreen,
+        OutputState.On => Brushes.Firebrick,
+        _ => Brushes.DarkOrange
     };
     public string BufferText => _coordinator.LatestSnapshot is { } snapshot
         ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" :
@@ -224,7 +246,11 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string Message { get => _message; private set => Set(ref _message, value); }
     public int CurrentStep { get => _currentStep; private set => Set(ref _currentStep, value); }
     public bool HasPrechecked { get => _hasPrechecked; private set => Set(ref _hasPrechecked, value); }
-    public string PaperDistance { get => _paperDistance; set { if (Set(ref _paperDistance, value)) AdvanceToPaperStep(); } }
+    public string PaperDistance { get => _paperDistance; set { if (Set(ref _paperDistance, value)) { AdvanceToPaperStep(); OnPropertyChanged(nameof(CorrectedPaperDistanceText)); } } }
+    public string PaperDistanceCorrectionText => _paperDistanceCorrectionMm.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture);
+    public string CorrectedPaperDistanceText => double.TryParse(PaperDistance, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var distance) && double.IsFinite(distance)
+        ? (distance + _paperDistanceCorrectionMm).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
+        : "输入无效";
     public string Width { get => _width; set { if (Set(ref _width, value)) AdvanceToPaperStep(); } }
     public string Height { get => _height; set { if (Set(ref _height, value)) AdvanceToPaperStep(); } }
     public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) AdvanceToPaperStep(); } }
@@ -563,7 +589,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     {
         CommitCurrentRecipeEdits();
         var recipe = Recipes.FirstOrDefault(candidate => candidate.Name == name) ?? Recipes[0];
-        Set(ref _selectedRecipeName, recipe.Name);
+        Set(ref _selectedRecipeName, recipe.Name, nameof(SelectedRecipeName));
         DrawingSpeed = recipe.DrawingSpeed;
         SegmentTolerance = recipe.SegmentTolerance;
         CornerAcceleration = recipe.CornerAcceleration;
@@ -700,7 +726,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(MotionPlanText));
     }
 
-    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(1000), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), KinematicsModelVersion ?? "preview");
+    private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(_paperDistanceCorrectionMm), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), KinematicsModelVersion ?? "preview");
     private Recipe Recipe() => CurrentRecipe;
     private static double Parse(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
         System.Globalization.CultureInfo.InvariantCulture, out var number) && double.IsFinite(number)
@@ -732,6 +758,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(CoordinateText));
         OnPropertyChanged(nameof(HomeText));
         OnPropertyChanged(nameof(LaserText));
+        OnPropertyChanged(nameof(LaserStatusTitle));
+        OnPropertyChanged(nameof(LaserStatusBrush));
         OnPropertyChanged(nameof(BufferText));
         OnPropertyChanged(nameof(XAxisPosition));
         OnPropertyChanged(nameof(AAxisPosition));
