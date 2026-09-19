@@ -15,6 +15,7 @@ public partial class App : System.Windows.Application
 {
     private DeviceMonitor? _deviceMonitor;
     private JobExecutionRunner? _jobRunner;
+    private AutoConnectRunner? _autoConnect;
     private JobCoordinator? _coordinator;
     private IMotionController? _controller;
 
@@ -33,9 +34,13 @@ public partial class App : System.Windows.Application
         var coordinator = _coordinator = new JobCoordinator(_controller, new PreflightService());
         var dataDirectory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "LaserDrawing");
         var accessControl = new AccessControlService(Path.Combine(dataDirectory, "access-control.json"));
+        // Saved artwork is user content, so it lives with the per-user account and history files rather
+        // than beside the machine configuration, which may sit in a read-only install directory.
+        var customPatternStore = new CustomPatternStore(Path.Combine(dataDirectory, "custom-patterns.json"), startupFileStore);
+        var batchPlaylistStore = new BatchPlaylistStore(Path.Combine(dataDirectory, "batch-playlist.json"), startupFileStore);
         var importer = new ArtworkImportService();
         var preparation = new JobPreparationService(new ArtworkPlanningService(importer), coordinator,
-            CreateKinematics(machineOptions.Kinematics));
+            CreateKinematics(machineOptions.Kinematics, coordinator));
         var maintenance = new MaintenanceService(
             new SqliteRunHistoryStore(Path.Combine(dataDirectory, "laser-drawing.db")),
             new DiagnosticBundleWriter(), dataDirectory);
@@ -46,7 +51,8 @@ public partial class App : System.Windows.Application
             machineOptions.BufferCapacity, machineOptions.HomedStatusMask,
             machineOptions.IsConnectionConfigured,
             machineOptions.Kinematics);
-        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.AllowRestrictedWorkspaceNavigation, recipeConfigurationStore);
+        var autoConnect = new AutoConnectRunner(coordinator);
+        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.IsRestrictedWorkspaceNavigationAllowed, recipeConfigurationStore, customPatternStore, autoConnect, batchPlaylistStore);
         var mainWindow = new MainWindow(viewModel);
         mainWindow.Show();
         if (machineConfiguration.CreatedTemplate)
@@ -78,15 +84,19 @@ public partial class App : System.Windows.Application
         _deviceMonitor.Start();
         _jobRunner = new JobExecutionRunner(coordinator);
         _jobRunner.Start();
+        // Started only after the window is up: the operator never connects by hand, but a failed attempt
+        // must not delay startup or block the UI thread (ZAux_OpenEth is a blocking, uncancellable call).
+        _autoConnect = autoConnect;
+        _autoConnect.Start();
     }
 
-    private static IKinematicsModel? CreateKinematics(KinematicCalibration? calibration)
+    private static IKinematicsModel? CreateKinematics(KinematicCalibration? calibration, JobCoordinator coordinator)
     {
         if (calibration is null) return null;
         try
         {
             calibration.Validate();
-            return new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+            return new CalibratedKinematicsModel(calibration, () => coordinator.AxisSoftLimits);
         }
         catch (InvalidOperationException error)
         {
@@ -101,6 +111,8 @@ public partial class App : System.Windows.Application
         // submitted after the runner stops, and connected devices receive a software stop.
         Task.Run(async () =>
         {
+            // Stop automatic attempts first so nothing reopens the session while we are shutting down.
+            if (_autoConnect is not null) await _autoConnect.DisposeAsync();
             if (_jobRunner is not null) await _jobRunner.DisposeAsync();
             if (_deviceMonitor is not null) await _deviceMonitor.DisposeAsync();
             try

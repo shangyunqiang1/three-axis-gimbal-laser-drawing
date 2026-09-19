@@ -1,4 +1,4 @@
-using LaserDrawing.Application;
+﻿using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
 using LaserDrawing.Domain;
@@ -15,12 +15,76 @@ public class JobCoordinatorTests
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
-        var offline = await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        var offline = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
         Assert.False(offline.Passed);
         await coordinator.ConnectAsync(CancellationToken.None);
-        var started = await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        var started = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
         Assert.True(started.Passed);
         Assert.Equal(JobState.Running, coordinator.State);
+    }
+
+    [Fact]
+    public async Task A_demo_plan_reaches_the_controller_with_laser_off_and_the_standby_legs()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+
+        var started = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
+
+        Assert.True(started.Passed, string.Join(" ", started.Failures));
+        var sent = Assert.Single(controller.PreloadedBlocks).Commands;
+        // 演示动作序列：先关激光回到待机位（X0 A0 B0），而且计划结束时同样回到待机位。
+        Assert.Equal(AxisPoint.Standby, sent[0].Target);
+        Assert.Equal(LaserGate.Off, sent[0].Laser);
+        Assert.Equal(AxisPoint.Standby, sent[^1].Target);
+        Assert.Equal(LaserGate.Off, sent[^1].Laser);
+    }
+
+    [Fact]
+    public async Task Soft_limits_come_from_the_controller_and_reject_a_plan_a_wide_config_would_allow()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+
+        // 控制器把 X 限位收紧到 ±1 mm：计划是按更宽的限位算出来的，启动前必须按控制器现值拒绝。
+        controller.SoftLimits[EngineeringAxis.X] = (1, -1);
+
+        var started = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
+
+        Assert.False(started.Passed);
+        Assert.Contains(started.Failures, failure => failure.Contains("软限位") && failure.Contains("1.00"));
+        Assert.True(coordinator.AxisSoftLimitsFromController);
+        Assert.Equal(1, coordinator.AxisSoftLimits.XMax.Value, 6);
+    }
+
+    [Fact]
+    public async Task Positioning_uses_the_controller_limits_not_the_local_configuration()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        // 控制器上报 X ±5 mm，本地没有任何配置可提供这个值：能拒绝 10 mm 就证明限位来自控制器。
+        controller.SoftLimits[EngineeringAxis.X] = (5, -5);
+        var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None));
+        Assert.Contains("软限位", rejected.Message);
+        Assert.Contains("5", rejected.Message);
+        Assert.True(controller.SoftLimitReads > 0);   // 定位前重新读取过控制器限位
+
+        controller.SoftLimits[EngineeringAxis.X] = (75, -75);
+        var unsupported = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None));
+        // 限位放行后才会走到「模拟控制器不支持工程动作」这一步：证明拒绝来自控制器限位本身。
+        Assert.DoesNotContain("软限位", unsupported.Message);
     }
 
     [Fact]
@@ -30,7 +94,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
-        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1), Block(2)), true, CancellationToken.None);
+        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1), Block(2)), CancellationToken.None);
 
         Assert.True(result.Passed);
         Assert.Equal([0], controller.StartedBlocks);
@@ -62,7 +126,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         controller.CompleteCurrentBlock(laser: OutputState.On);
         await coordinator.AdvanceExecutionAsync(CancellationToken.None);
@@ -79,7 +143,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         controller.SetLaser(OutputState.On);
         await coordinator.RefreshAsync(CancellationToken.None);
@@ -100,7 +164,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         controller.Alarm = true;
         await coordinator.RefreshAsync(CancellationToken.None);
@@ -124,7 +188,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         controller.CompleteCurrentBlock();
         controller.AcceptedItemsOverride = 1;
@@ -141,7 +205,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         controller.ThrowOnRead = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.AdvanceExecutionAsync(CancellationToken.None));
@@ -159,7 +223,7 @@ public class JobCoordinatorTests
         await using var controller = new SequencedController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
         controller.SetLaser(OutputState.On);
         controller.ThrowOnRead = true;
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.RefreshAsync(CancellationToken.None));
@@ -170,7 +234,7 @@ public class JobCoordinatorTests
         Assert.Equal(JobState.Unknown, coordinator.State);
         Assert.Equal([0], controller.StartedBlocks);
         controller.ThrowOnRead = false;
-        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None)).Passed);
+        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), CancellationToken.None)).Passed);
     }
 
     [Fact]
@@ -188,10 +252,10 @@ public class JobCoordinatorTests
         controller.ThrowOnRead = false;
         await coordinator.RefreshAsync(CancellationToken.None);
         Assert.Equal(JobState.Unknown, coordinator.State);
-        var rejectedStart = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None);
+        var rejectedStart = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), CancellationToken.None);
         Assert.False(rejectedStart.Passed);
         Assert.Contains(rejectedStart.Failures, failure => failure.Contains("重新连接"));
-        var rejectedCheck = await coordinator.CheckAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None);
+        var rejectedCheck = await coordinator.CheckAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), CancellationToken.None);
         Assert.False(rejectedCheck.Passed);
         Assert.Contains(rejectedCheck.Failures, failure => failure.Contains("重新连接"));
 
@@ -205,7 +269,7 @@ public class JobCoordinatorTests
         await using var stopController = new SequencedController();
         var stopped = new JobCoordinator(stopController, new PreflightService());
         await stopped.ConnectAsync(CancellationToken.None);
-        Assert.True((await stopped.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await stopped.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
         await stopped.StopAsync(CancellationToken.None);
         await stopped.AdvanceExecutionAsync(CancellationToken.None);
         Assert.Equal(JobState.Ready, stopped.State);
@@ -214,7 +278,7 @@ public class JobCoordinatorTests
         await using var pauseController = new SequencedController();
         var paused = new JobCoordinator(pauseController, new PreflightService());
         await paused.ConnectAsync(CancellationToken.None);
-        Assert.True((await paused.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await paused.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
         await paused.PauseAsync(CancellationToken.None);
         await paused.AdvanceExecutionAsync(CancellationToken.None);
         Assert.Equal(JobState.Paused, paused.State);
@@ -229,7 +293,7 @@ public class JobCoordinatorTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var sourceBlocks = new List<BufferBlock> { Block(0), Block(1) };
         var mutablePlan = new PlanSnapshot("test", "hash", sourceBlocks, TimeSpan.Zero);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), mutablePlan, true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), mutablePlan, CancellationToken.None)).Passed);
         sourceBlocks.Clear();
 
         controller.CompleteCurrentBlock();
@@ -237,7 +301,7 @@ public class JobCoordinatorTests
         Assert.Equal([0, 1], controller.StartedBlocks);
 
         await coordinator.StopAsync(CancellationToken.None);
-        var invalid = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(2)), true, CancellationToken.None);
+        var invalid = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(2)), CancellationToken.None);
         Assert.False(invalid.Passed);
         Assert.Contains(invalid.Failures, failure => failure.Contains("索引"));
     }
@@ -250,8 +314,8 @@ public class JobCoordinatorTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var plan = Plan(Block(0));
 
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, true, CancellationToken.None)).Passed);
-        var duplicate = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, true, CancellationToken.None);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, CancellationToken.None)).Passed);
+        var duplicate = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, CancellationToken.None);
 
         Assert.False(duplicate.Passed);
         Assert.Contains(duplicate.Failures, failure => failure.Contains("重复启动"));
@@ -265,7 +329,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var plan = Plan(Block(0));
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), plan, CancellationToken.None)).Passed);
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ConnectAsync(CancellationToken.None));
 
@@ -294,7 +358,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
-        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)), true, CancellationToken.None);
+        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)), CancellationToken.None);
 
         Assert.False(result.Passed);
         Assert.Equal(JobState.FaultLocked, coordinator.State);
@@ -303,13 +367,43 @@ public class JobCoordinatorTests
     }
 
     [Fact]
+    public async Task Stop_reaches_ready_on_an_unverified_buffer_instead_of_declaring_unknown()
+    {
+        var controller = new FlakyMotionController { BufferUnverified = true };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.Equal(JobState.Ready, coordinator.State);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        // The laser-off and idle readbacks are the facts a stop can verify; an unverified queue is a
+        // configuration gap and must not cost a reconnect.
+        Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.False(coordinator.LatestSnapshot!.Buffer.Verified);
+    }
+
+    [Fact]
+    public void Preflight_reports_an_unverified_buffer_instead_of_claiming_it_is_full()
+    {
+        var service = new PreflightService();
+        var axis = new AxisSnapshot(new AxisPoint(new(0), new(0), new(0)), Homed: true, Alarm: false, Moving: false);
+        var unverified = new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis,
+            OutputState.Off, new BufferSnapshot(512, 0, false, Verified: false));
+
+        var result = service.Validate(unverified, Setup(), new Recipe("test", 120, .2), Plan(Block(0)));
+
+        Assert.Contains(result.Failures, failure => failure.Contains("未核验"));
+        Assert.DoesNotContain("运动缓冲不为空。", result.Failures);
+    }
+
+    [Fact]
     public void Preflight_rejects_motion_and_a_recipe_larger_than_the_actual_controller_buffer()
     {
         var service = new PreflightService();
 
-        var moving = service.Validate(Snapshot(moving: true), Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)), true);
-        var oversized = service.Validate(Snapshot(capacity: 2), Setup(), new Recipe("test", 120, .2, 3), Plan(Block(0)), true, identifiedControllerBufferCapacity: 2);
-        var invalidReportedCapacity = service.Validate(Snapshot(capacity: 0), Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)), true, identifiedControllerBufferCapacity: 512);
+        var moving = service.Validate(Snapshot(moving: true), Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)));
+        var oversized = service.Validate(Snapshot(capacity: 2), Setup(), new Recipe("test", 120, .2, 3), Plan(Block(0)), identifiedControllerBufferCapacity: 2);
+        var invalidReportedCapacity = service.Validate(Snapshot(capacity: 0), Setup(), new Recipe("test", 120, .2, 2), Plan(Block(0)), identifiedControllerBufferCapacity: 512);
 
         Assert.Contains(moving.Failures, failure => failure.Contains("轴正在运动"));
         Assert.Contains(oversized.Failures, failure => failure.Contains("超过实际控制器容量"));
@@ -353,7 +447,7 @@ public class JobCoordinatorTests
         var recipe = new Recipe("test", 120, .2);
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
-        await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 
         await coordinator.RefreshAsync(CancellationToken.None);
         Assert.Equal(JobState.Running, coordinator.State);
@@ -375,7 +469,7 @@ public class JobCoordinatorTests
         var recipe = new Recipe("test", 120, .2);
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
-        await coordinator.StartAsync(setup, recipe, plan, true, CancellationToken.None);
+        await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 
         await coordinator.PauseAsync(CancellationToken.None);
 
@@ -394,7 +488,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
-        var rejected = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), new PlanSnapshot("empty", "hash", [], TimeSpan.Zero), true, CancellationToken.None);
+        var rejected = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), new PlanSnapshot("empty", "hash", [], TimeSpan.Zero), CancellationToken.None);
         Assert.False(rejected.Passed);
         Assert.Equal(JobState.FaultLocked, coordinator.State);
 
@@ -452,8 +546,8 @@ public class JobCoordinatorTests
         Assert.True(coordinator.IsManualLaserTestActive);
         Assert.True(controller.ManualLaserOnRequested);
         Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
-        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
-        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), true, CancellationToken.None)).Passed);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
+        Assert.False((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), CancellationToken.None)).Passed);
 
         await coordinator.StopManualLaserTestAsync("手动关闭", CancellationToken.None);
 
@@ -499,7 +593,7 @@ public class JobCoordinatorTests
         Assert.False(coordinator.IsManualLaserTestActive);
         Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            coordinator.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
+            coordinator.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
     }
 
     [Fact]
@@ -567,7 +661,7 @@ public class JobCoordinatorTests
         public Task CancelAndClearAsync(CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken)
         {
@@ -590,7 +684,7 @@ public class JobCoordinatorTests
         public Task CancelAndClearAsync(CancellationToken cancellationToken) { QueueCleared = true; return Task.CompletedTask; }
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }
@@ -652,7 +746,7 @@ public class JobCoordinatorTests
         public Task CancelAndClearAsync(CancellationToken cancellationToken) { QueueCleared = true; _block = null; _moving = false; _laser = OutputState.Off; return Task.CompletedTask; }
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
-        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => Task.CompletedTask;
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
         public void SetLaser(OutputState laser) => _laser = laser;
         public void CompleteCurrentBlock(OutputState laser = OutputState.Off) { _block = null; _moving = false; _laser = laser; }

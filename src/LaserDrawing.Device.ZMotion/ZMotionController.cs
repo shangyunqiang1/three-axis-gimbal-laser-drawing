@@ -1,4 +1,4 @@
-using LaserDrawing.Device;
+﻿using LaserDrawing.Device;
 using LaserDrawing.Domain;
 using System.Globalization;
 using System.Text;
@@ -19,6 +19,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     private int _preloadedSemanticCommands;
     private int? _preloadedBlockIndex;
     private int _preloadedControllerInstructions;
+    private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
     {
@@ -253,6 +254,42 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Switches the TTL output channel/active level in place. Both the previous and the new output are
+    /// forced OFF, and the new mapping is read back, so a stale ON level cannot leak across the change.
+    /// </summary>
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    {
+        if (output < 0) throw new InvalidOperationException("TTL 输出号必须为非负整数。");
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var previous = _options;
+            if (!_connected)
+            {
+                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh };
+                return;
+            }
+
+            try
+            {
+                SetLaserImmediately(false);
+                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh };
+                SetLaserImmediately(false);
+                EnsureLaserOutputOff(output, activeHigh);
+            }
+            catch
+            {
+                // Best effort: de-energize the attempted mapping, then the previous one, before rolling back.
+                try { SetLaserImmediately(false); } catch { }
+                _options = previous;
+                try { SetLaserImmediately(false); } catch { }
+                throw;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task CancelAndClearAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -309,9 +346,17 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         finally { _gate.Release(); }
     }
 
-    public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
+    /// <summary>
+    /// Runs one hold-to-run jog as a relative move: the axis accelerates to the commissioning speed, travels the
+    /// commanded offset and decelerates into it, so the travel budget is enforced by the move itself rather than by
+    /// whoever watches the position readback. The caller still owns the release, which stops the move through
+    /// <see cref="StopAxisAsync"/>.
+    /// </summary>
+    public async Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken)
     {
-        if (direction is not -1 and not 1) throw new ArgumentOutOfRangeException(nameof(direction), "点动方向必须为 -1 或 1。");
+        var offset = (float)distance;
+        if (!float.IsFinite(offset)) throw new ArgumentOutOfRangeException(nameof(distance), "点动距离必须是有效的有限数值。");
+        if (offset == 0) throw new ArgumentOutOfRangeException(nameof(distance), "点动距离不能为 0：请先在界面上输入大于 0 的点动最大步进。");
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -320,10 +365,99 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             EnsureEngineeringIdle();
             var axisNumber = AxisNumber(axis);
             Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
-            Check("ZAux_Direct_Single_Vmove", _native.SingleVmove(_handle, axisNumber, direction));
+            Check("ZAux_Direct_Single_Move", _native.SingleMove(_handle, axisNumber, offset));
         }
         finally { _gate.Release(); }
     }
+
+    /// <summary>
+    /// Moves one axis to an absolute position at the commissioning (jog) speed. This is the positioning half of
+    /// hold-to-run: the caller owns the release, so the move must be stopped by <see cref="StopAxisAsync"/>.
+    /// A homing status bit is required and must report homed, so positioning can never start on an unhomed axis.
+    /// </summary>
+    public async Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken)
+    {
+        var target = (float)position;
+        if (!float.IsFinite(target)) throw new ArgumentOutOfRangeException(nameof(position), "目标坐标必须是有效的有限数值。");
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var profile = _options.RequireJogProfile(axis);
+            EnsureHomedForPositioning(axis);
+            EnsureEngineeringIdle();
+            var axisNumber = AxisNumber(axis);
+            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+            Check("ZAux_Direct_Single_MoveAbs", _native.SingleMoveAbs(_handle, axisNumber, target));
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Reports the configuration's starting travel budget (0 when it carries none) and the soft limits in force.
+    /// The enforced budget always comes from the operator input, and the move itself stops at the offset it was
+    /// given, so a missing configuration value cannot turn into unbounded motion.
+    /// </summary>
+    public AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis)
+    {
+        var profile = _options.Engineering?.ForAxis(axis);
+        if (profile?.Jog is not { } jog) return null;
+        double? forward = null, reverse = null;
+        var fromController = false;
+        // The controller is the authority for soft limits; the configuration below is only the offline fallback.
+        if (_controllerSoftLimits.TryGetValue(axis, out var controller) && controller.Forward > controller.Reverse)
+        {
+            forward = controller.Forward;
+            reverse = controller.Reverse;
+            fromController = true;
+        }
+        else if (profile.Drive is { ForwardSoftLimit: not 0, ReverseSoftLimit: not 0 } drive && drive.ForwardSoftLimit > drive.ReverseSoftLimit)
+        {
+            forward = drive.ForwardSoftLimit;
+            reverse = drive.ReverseSoftLimit;
+        }
+        return new AxisMotionLimits(jog.MaxDistance, forward, reverse, fromController);
+    }
+
+    /// <summary>
+    /// Reads FS_LIMIT / RS_LIMIT for the three axes. A read that does not answer leaves the previous values
+    /// (or the configuration) in force instead of inventing a limit.
+    /// </summary>
+    public async Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            return ReadSoftLimitsCore();
+        }
+        finally { _gate.Release(); }
+    }
+
+    private bool ReadSoftLimitsCore()
+    {
+        var read = new Dictionary<EngineeringAxis, (double Forward, double Reverse)>();
+        foreach (var axis in ConfiguredMotionAxes())
+        {
+            var number = AxisNumber(axis);
+            if (!TryQueryAxisValue($"?FS_LIMIT({number})", out var forward) ||
+                !TryQueryAxisValue($"?RS_LIMIT({number})", out var reverse)) return false;
+            read[axis] = (forward, reverse);
+        }
+        _controllerSoftLimits.Clear();
+        foreach (var (axis, limits) in read) _controllerSoftLimits[axis] = limits;
+        return true;
+    }
+
+    private bool TryQueryAxisValue(string command, out double value)
+    {
+        value = 0;
+        var response = new StringBuilder(64);
+        if (_native.DirectCommand(_handle, command, response, response.Capacity) != 0) return false;
+        return double.TryParse(response.ToString().Trim(), NumberStyles.Float, CultureInfo.InvariantCulture, out value) && double.IsFinite(value);
+    }
+
+    private EngineeringAxis[] ConfiguredMotionAxes() => [EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B];
 
     public async Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
@@ -382,6 +516,9 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         try
         {
             SetLaserImmediately(false);
+            // Soft limits are read from the controller on every connect: RTSys owns them there, and the
+            // configuration file only carries the offline fallback.
+            ReadSoftLimitsCore();
             return Identity();
         }
         catch
@@ -444,7 +581,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     private BufferSnapshot TranslateBuffer(int reportedValue, int? movesBuffered = null, double? remainingVectorDistance = null)
     {
         if (!_options.BufferStateVerified)
-            return new BufferSnapshot(_options.BufferCapacity, 1, false, movesBuffered, remainingVectorDistance);
+            return new BufferSnapshot(_options.BufferCapacity, 0, false, movesBuffered, remainingVectorDistance, Verified: false);
         var accepted = _options.ReportedLineBufferIsFreeSlots
             ? Math.Clamp(_options.BufferCapacity - reportedValue, 0, _options.BufferCapacity)
             : Math.Clamp(reportedValue, 0, _options.BufferCapacity);
@@ -462,16 +599,38 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         _ => throw new ArgumentOutOfRangeException(nameof(axis))
     };
     private void EnsureEngineeringIdle()
-    {
-        SetLaserImmediately(false);
+    {        SetLaserImmediately(false);
         var x = ReadAxisTelemetry(_options.XAxis);
         var a = ReadAxisTelemetry(_options.AAxis);
         var b = ReadAxisTelemetry(_options.BAxis);
         var buffer = 0;
         Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref buffer));
-        if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1 || !TranslateBuffer(buffer).IsEmpty)
-            throw new InvalidOperationException("存在运动或非空缓冲，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。" );
+        if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1)
+            throw new InvalidOperationException("三轴仍在运动，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。");
+        // Only a queue known to be non-empty may refuse a commissioning move. An unverified buffer must not:
+        // this path cannot have queued anything itself (drawing is refused by ValidateForMotion until the
+        // semantics are frozen), and treating it as busy would leave the machine impossible to home or jog
+        // exactly while it is being commissioned. Drawing keeps the conservative reading.
+        var queue = TranslateBuffer(buffer);
+        if (queue.Verified && !queue.IsEmpty)
+            throw new InvalidOperationException("运动缓冲不为空，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。");
     }
+
+    /// <summary>
+    /// Positioning is the one commissioning action that needs a reference point, so it is refused unless the
+    /// configuration can report homed and the axis reports homed. An unconfigured status bit cannot prove homing,
+    /// which must fail closed rather than let an absolute move start from an unknown datum.
+    /// </summary>
+    private void EnsureHomedForPositioning(EngineeringAxis axis)
+    {
+        if (_options.HomedStatusMask == 0)
+            throw new InvalidOperationException($"未配置回零状态位，拒绝 {axis} 轴定位。请在 machine.json 中确认 homedStatusMask。");
+        var status = 0;
+        Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, AxisNumber(axis), ref status));
+        if ((status & _options.HomedStatusMask) != _options.HomedStatusMask)
+            throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
+    }
+
     private void EnsureConfigurationIdle()
     {
         var x = ReadAxisTelemetry(_options.XAxis);

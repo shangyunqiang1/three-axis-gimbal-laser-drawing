@@ -11,6 +11,35 @@ public sealed class SimulatedMotionController : IMotionController
     private BufferBlock? _block;
     private bool _moving;
 
+    /// <summary>
+    /// The soft limits this simulated controller reports, as the real one would after RTSys wrote them.
+    /// Defaults match <see cref="SoftLimits.Default"/> so existing tests keep their expectations; the
+    /// app must follow these values rather than its own configuration.
+    /// </summary>
+    public Dictionary<EngineeringAxis, (double Forward, double Reverse)> SoftLimits { get; } = new()
+    {
+        [EngineeringAxis.X] = (75, -75),
+        [EngineeringAxis.A] = (38, -38),
+        [EngineeringAxis.B] = (25, -25)
+    };
+
+    /// <summary>How often the app re-read the limits from this controller; used to prove the read happens.</summary>
+    public int SoftLimitReads { get; private set; }
+
+    /// <summary>Preloaded blocks in order, so tests can inspect what was actually sent to the controller.</summary>
+    public List<BufferBlock> PreloadedBlocks { get; } = [];
+
+    public AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) =>
+        SoftLimits.TryGetValue(axis, out var limits)
+            ? new AxisMotionLimits(MaxJogDistance: 1.0, limits.Forward, limits.Reverse, SoftLimitsFromController: true)
+            : null;
+
+    public Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken)
+    {
+        SoftLimitReads++;
+        return Task.FromResult(true);
+    }
+
     public async Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -36,6 +65,7 @@ public sealed class SimulatedMotionController : IMotionController
 
     public async Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken)
     {
+        PreloadedBlocks.Add(block);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -69,6 +99,14 @@ public sealed class SimulatedMotionController : IMotionController
     public Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持手动真实激光开光；不会伪造物理输出。"));
 
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    {
+        if (output < 0) throw new InvalidOperationException("TTL 输出号必须为非负整数。");
+        await _gate.WaitAsync(cancellationToken);
+        try { _laser = OutputState.Off; }
+        finally { _gate.Release(); }
+    }
+
     public async Task CancelAndClearAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -82,10 +120,13 @@ public sealed class SimulatedMotionController : IMotionController
     public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
 
-    public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) =>
+    public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
 
     public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) =>
+        Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
+
+    public Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持工程动作；请使用真实 ECI3428 控制器。"));
 
     /// <summary>Test seam that models a controller-completed preloaded block; the production app never invokes it.</summary>

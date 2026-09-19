@@ -22,14 +22,14 @@ public sealed class JobPreparationService(
             return;
         }
         calibration.Validate();
-        _kinematics = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
+        // 软限位取自协调器（优先控制器读取值，配置值兜底）；每次求解都重读，所以 RTSys 改限位后无需重建模型。
+        _kinematics = new CalibratedKinematicsModel(calibration, () => coordinator.AxisSoftLimits);
     }
 
     public async Task<JobPreparationResult> PrepareAndCheckAsync(
         ArtworkDocument artwork,
         PaperSetup setup,
         Recipe recipe,
-        bool operatorConfirmed,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -41,7 +41,7 @@ public sealed class JobPreparationService(
         cancellationToken.ThrowIfCancellationRequested();
         // Let an issued device read finish: cancelling RefreshAsync would mark the connection
         // uncertain. User edits cancel preparation and discard its result, not device communication.
-        var preflight = await coordinator.CheckAsync(setup, recipe, prepared.Plan, operatorConfirmed, CancellationToken.None)
+        var preflight = await coordinator.CheckAsync(setup, recipe, prepared.Plan, CancellationToken.None)
             .ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         return new(prepared, preflight);

@@ -14,12 +14,19 @@ public sealed record AxisSnapshot(
     AxisInputs? Inputs = null,
     double? CommandPosition = null,
     double? PlannedSpeed = null);
+/// <summary>
+/// Controller queue state. When <paramref name="Verified"/> is false the controller's buffer semantics have
+/// not been confirmed yet, so <paramref name="AcceptedItems"/> is not meaningful and <paramref name="IsEmpty"/>
+/// is conservatively false: motion gates must keep refusing until the semantics are frozen. Messages and
+/// navigation may use <paramref name="Verified"/> to say "not confirmed" instead of claiming a full buffer.
+/// </summary>
 public sealed record BufferSnapshot(
     int Capacity,
     int AcceptedItems,
     bool IsEmpty,
     int? MovesBuffered = null,
-    double? RemainingVectorDistance = null);
+    double? RemainingVectorDistance = null,
+    bool Verified = true);
 public sealed record DeviceSnapshot(
     DateTimeOffset CapturedAt,
     ConnectionState Connection,
@@ -33,6 +40,18 @@ public sealed record DeviceIdentity(string ControllerModel, string Firmware, int
 public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
 public sealed record MachineConfigurationApplyResult(bool Reconnected, int AppliedAxisProfiles);
 public enum EngineeringAxis { X, A, B }
+
+/// <summary>
+/// Limits a manual (hold-to-run) move must respect, in the axis's own engineering unit. The jog distance is the
+/// travel budget of one press and may be zero when the configuration does not carry one — the operator sets the
+/// budget per press; the soft limits are null when the configuration does not carry them, which means "cannot be
+/// checked here" — the controller still enforces its own limits.
+/// </summary>
+public sealed record AxisMotionLimits(
+    double MaxJogDistance,
+    double? ForwardSoftLimit = null,
+    double? ReverseSoftLimit = null,
+    bool SoftLimitsFromController = false);
 
 /// <summary>Applies a validated machine configuration to an already-connected controller.</summary>
 public interface IMachineConfigurationApplier
@@ -52,10 +71,43 @@ public interface IMotionController : IAsyncDisposable
     /// </summary>
     Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
         Task.FromException(new NotSupportedException("当前控制器不支持手动真实激光测试。"));
+    /// <summary>
+    /// Updates the TTL output channel and active level at runtime without restarting the application.
+    /// Implementations must leave the output de-energized and verify the new mapping before reporting success.
+    /// </summary>
+    Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken) =>
+        Task.FromException(new NotSupportedException("当前控制器不支持在线更新 TTL 配置。"));
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
     Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken);
     Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken);
-    Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken);
+    /// <summary>
+    /// Starts the bounded half of a hold-to-run jog: a relative move of <paramref name="distance"/> (negative
+    /// moves the other way) at the commissioning (jog) speed. The controller decelerates into the offset and stops
+    /// there by itself, so one press can never travel further than the operator's budget however long the button
+    /// is held — the budget does not depend on when the caller notices the axis has arrived. The caller still owns
+    /// the early release, which stops the move with <see cref="StopAxisAsync"/>.
+    /// </summary>
+    Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken);
     Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken);
+    /// <summary>
+    /// Starts a single-axis absolute move at the commissioning (jog) speed. The caller owns the hold-to-run
+    /// semantics: it must stop the axis when the operator releases. Implementations refuse the move when the
+    /// configuration carries a homing status bit and the axis is not homed.
+    /// </summary>
+    Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken) =>
+        Task.FromException(new NotSupportedException("当前控制器不支持单轴定位。"));
+    /// <summary>
+    /// Reports the travel limit a hold-to-run move must respect, in the axis's own engineering unit.
+    /// Null means the controller cannot report it, and hold-to-run motion must then be refused rather than
+    /// run unbounded; the soft limits are null when the configuration does not carry them.
+    /// </summary>
+    AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) => null;
+
+    /// <summary>
+    /// Re-reads the axis soft limits from the controller itself (RTSys owns them there; the local
+    /// configuration only carries the last known values for offline operation). Returns false when the
+    /// controller does not answer, in which case the configured values stay in force.
+    /// </summary>
+    Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 }

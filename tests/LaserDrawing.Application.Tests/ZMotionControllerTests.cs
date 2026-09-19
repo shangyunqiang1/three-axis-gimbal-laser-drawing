@@ -1,6 +1,7 @@
-using LaserDrawing.Device;
+﻿using LaserDrawing.Device;
 using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Domain;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -8,6 +9,42 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class ZMotionControllerTests
 {
+    [Fact]
+    public async Task Soft_limits_are_read_from_the_controller_and_outrank_the_configuration()
+    {
+        var options = Options();
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var limits = controller.TryGetAxisMotionLimits(EngineeringAxis.X);
+
+        Assert.NotNull(limits);
+        Assert.True(limits!.SoftLimitsFromController);
+        Assert.Equal(60, limits.ForwardSoftLimit);
+        Assert.Equal(-60, limits.ReverseSoftLimit);
+        Assert.Contains(native.DirectCommands, command => command == "?FS_LIMIT(0)");
+        Assert.Contains(native.DirectCommands, command => command == "?RS_LIMIT(0)");
+    }
+
+    [Fact]
+    public async Task A_controller_that_does_not_answer_keeps_the_configured_limits_in_force()
+    {
+        var options = Options();
+        var native = new FakeZMotionNative { FailDirectCommand = true };
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var limits = controller.TryGetAxisMotionLimits(EngineeringAxis.X);
+
+        Assert.NotNull(limits);
+        Assert.False(limits!.SoftLimitsFromController);
+        // 读不到就退回配置里的值（本测试的 X 配置是 ±500），不会凭空放宽或收紧。
+        Assert.Equal(500, limits.ForwardSoftLimit);
+        Assert.Equal(-500, limits.ReverseSoftLimit);
+        Assert.False(await controller.RefreshSoftLimitsAsync(CancellationToken.None));
+    }
+
     [Fact]
     public async Task Snapshot_failure_still_releases_native_handle_on_disposal()
     {
@@ -18,6 +55,192 @@ public sealed class ZMotionControllerTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ReadSnapshotAsync(CancellationToken.None));
         await controller.DisposeAsync();
         Assert.Equal(new[] { "open", "close" }, native.ConnectionCalls);
+    }
+
+    [Fact]
+    public async Task Positioning_requires_a_homed_axis_and_dispatches_a_single_axis_move()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, CancellationToken.None);
+
+        Assert.Equal([(0, 12.5f)], native.SingleMoveAbsRequests);
+        Assert.Equal([(0, 10f)], native.SetSpeeds);
+
+        // A status word without the homing bit must refuse the move: positioning has no meaning without a datum.
+        native.AxisStatusValue = 0;
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, CancellationToken.None));
+
+        Assert.Contains("未回零", refusal.Message);
+        Assert.Single(native.SingleMoveAbsRequests);
+    }
+
+    [Fact]
+    public async Task Positioning_is_refused_when_the_homing_status_bit_is_not_configured()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with { HomedStatusMask = 0 }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.MoveAxisToAsync(EngineeringAxis.X, 1, CancellationToken.None));
+
+        Assert.Contains("未配置回零状态位", refusal.Message);
+        Assert.Empty(native.SingleMoveAbsRequests);
+    }
+
+    [Fact]
+    public async Task Jog_uses_the_operator_budget_so_a_missing_configured_one_is_not_a_refusal()
+    {
+        var baseline = VerifiedOptions();
+        var withoutBudget = baseline with
+        {
+            Engineering = baseline.Engineering! with
+            {
+                X = baseline.Engineering!.X! with { Jog = new AxisJogProfile { Speed = 10, StopMode = 2 } }
+            }
+        };
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(withoutBudget, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.StartJogAsync(EngineeringAxis.X, 2.5, CancellationToken.None);
+        await controller.StartJogAsync(EngineeringAxis.X, -0.4, CancellationToken.None);
+
+        Assert.Equal([(0, 10f), (0, 10f)], native.SetSpeeds);
+        Assert.Equal(0, controller.TryGetAxisMotionLimits(EngineeringAxis.X)!.MaxJogDistance, 3);
+
+        // The operator's step is the offset the controller is told to travel, in both directions. It is what bounds
+        // one press: the axis decelerates into it, so no readback timing can extend the move past the step.
+        Assert.Equal([(0, 2.5f), (0, -0.4f)], native.SingleMoveRequests);
+        // The unbounded continuous move is gone: a press that is never noticed by the readback still stops itself.
+        Assert.Equal((-1, 0), native.SingleVmoveRequest);
+    }
+
+    [Fact]
+    public async Task A_negative_configured_max_step_distance_is_refused_before_any_motion()
+    {
+        var baseline = VerifiedOptions();
+        var invalidBudget = baseline with
+        {
+            Engineering = baseline.Engineering! with
+            {
+                X = baseline.Engineering!.X! with { Jog = new AxisJogProfile { Speed = 10, StopMode = 2, MaxDistance = -1 } }
+            }
+        };
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(invalidBudget, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.StartJogAsync(EngineeringAxis.X, 1.0, CancellationToken.None));
+
+        Assert.Contains("不得为负", refusal.Message);
+        Assert.Contains("engineering.x.jog.maxDistance", refusal.Message);
+        Assert.Empty(native.SetSpeeds);
+    }
+
+    [Fact]
+    public async Task Travel_limits_mirror_the_configured_budget_and_treat_zero_soft_limits_as_unconfigured()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+
+        var limits = controller.TryGetAxisMotionLimits(EngineeringAxis.X);
+
+        Assert.NotNull(limits);
+        Assert.Equal(20, limits!.MaxJogDistance, 3);
+        Assert.Equal(500, limits.ForwardSoftLimit);
+        Assert.Equal(-500, limits.ReverseSoftLimit);
+
+        var baseline = VerifiedOptions();
+        var withoutSoftLimits = baseline with
+        {
+            Engineering = baseline.Engineering! with
+            {
+                X = baseline.Engineering!.X! with
+                {
+                    Drive = baseline.Engineering!.X!.Drive! with { ForwardSoftLimit = 0, ReverseSoftLimit = 0 }
+                }
+            }
+        };
+        await using var unconfigured = new ZMotionController(withoutSoftLimits, native);
+        var reported = unconfigured.TryGetAxisMotionLimits(EngineeringAxis.X);
+
+        Assert.NotNull(reported);
+        Assert.Null(reported!.ForwardSoftLimit);
+        Assert.Null(reported.ReverseSoftLimit);
+    }
+
+    [Fact]
+    public void Editing_the_machine_configuration_keeps_the_jog_travel_budget()
+    {
+        var codec = new ZMotionConfigurationValidator();
+        var json = JsonSerializer.Serialize(VerifiedOptions());
+
+        var edited = codec.ApplyDraft(json, codec.ReadDraft(json));
+
+        // The editor does not expose axis parameters, so a save must not drop the budget it never showed.
+        Assert.Equal(20, ZMotionOptions.Parse(edited).Engineering!.X!.Jog!.MaxDistance, 3);
+        Assert.Equal(20, ZMotionOptions.Parse(edited).Engineering!.A!.Jog!.MaxDistance, 3);
+    }
+
+    [Fact]
+    public async Task Homing_and_jog_stay_available_before_the_motion_gates_are_frozen()
+    {
+        // Product decision (2026-09-19): an unfrozen configuration must not block commissioning moves —
+        // homing and jog are how the machine is inspected — while drawing stays refused.
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(Options(bufferStateVerified: false), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None);
+        await controller.StartJogAsync(EngineeringAxis.X, -1.0, CancellationToken.None);
+
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(new AxisPoint(new Millimeters(0), new Degrees(0), new Degrees(0)), LaserGate.Off),
+            new MotionCommand(new AxisPoint(new Millimeters(1), new Degrees(0), new Degrees(0)), LaserGate.Off, true)
+        ], "unfrozen");
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+        Assert.Contains("真实运动配置不完整", refusal.Message);
+    }
+
+    [Fact]
+    public async Task Homing_and_jog_are_still_refused_while_an_axis_moves_or_the_queue_is_known_full()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        native.ReportedLineBuffer = 3;
+        var queued = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
+        Assert.Contains("运动缓冲不为空", queued.Message);
+        Assert.DoesNotContain(native.DirectCommands, command => command.Contains("DATUM_OFFSET"));
+
+        native.ReportedLineBuffer = 0;
+        native.IdleValue = 0;
+        var moving = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1.0, CancellationToken.None));
+        Assert.Contains("三轴仍在运动", moving.Message);
+        Assert.Empty(native.SetSpeeds);
+    }
+
+    [Fact]
+    public async Task Unverified_buffer_semantics_are_reported_as_unverified_without_a_fake_item_count()
+    {
+        var options = Options(bufferStateVerified: false);
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var buffer = (await controller.ReadSnapshotAsync(CancellationToken.None)).Buffer;
+
+        Assert.False(buffer.Verified);
+        Assert.False(buffer.IsEmpty);      // conservative: motion gates must not assume an empty queue
+        Assert.Equal(0, buffer.AcceptedItems);
     }
 
     [Fact]
@@ -242,6 +465,22 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Laser_configuration_switches_output_and_polarity_without_restarting()
+    {
+        var options = VerifiedOptions();
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.ApplyLaserConfigurationAsync(6, activeHigh: false, CancellationToken.None);
+
+        Assert.Contains(native.SetOpWrites, write => write.Output == options.LaserOutput && write.Value == 0u);
+        Assert.Contains(native.SetOpWrites, write => write.Output == 6 && write.Value == 1u);
+        Assert.Equal(OutputState.Off, (await controller.ReadSnapshotAsync(CancellationToken.None)).Laser);
+        Assert.Empty(native.UnitsWrites);
+    }
+
+    [Fact]
     public async Task Connect_and_snapshot_use_real_sdk_boundary_without_simulator_fallback()
     {
         var native = new FakeZMotionNative();
@@ -327,7 +566,7 @@ public sealed class ZMotionControllerTests
 
         await controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None);
         await controller.ApplyAxisProfileAsync(EngineeringAxis.X, CancellationToken.None);
-        await controller.StartJogAsync(EngineeringAxis.A, 1, CancellationToken.None);
+        await controller.StartJogAsync(EngineeringAxis.A, 1.0, CancellationToken.None);
         await controller.StopAxisAsync(EngineeringAxis.A, CancellationToken.None);
 
         Assert.Contains((0, 50f), native.SetSpeeds);
@@ -342,7 +581,7 @@ public sealed class ZMotionControllerTests
         Assert.Contains((0, 4), native.ForwardInputWrites);
         Assert.Contains((0, 5), native.ReverseInputWrites);
         Assert.Contains((0, 6), native.AlarmInputWrites);
-        Assert.Equal((1, 1), native.SingleVmoveRequest);
+        Assert.Equal([(1, 1f)], native.SingleMoveRequests);
         Assert.Contains(1, native.CancelledAxes);
     }
 
@@ -355,15 +594,17 @@ public sealed class ZMotionControllerTests
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.ApplyAxisProfileAsync(EngineeringAxis.X, CancellationToken.None));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1.0, CancellationToken.None));
     }
 
-    private static ZMotionOptions VerifiedOptions() => new()
+    private static ZMotionOptions VerifiedOptions() => Options();
+
+    private static ZMotionOptions Options(bool bufferStateVerified = true) => new()
     {
         ControllerIp = "192.168.10.20",
         Firmware = "10.2.1",
         HomedStatusMask = 1,
-        BufferStateVerified = true,
+        BufferStateVerified = bufferStateVerified,
         ReportedLineBufferIsFreeSlots = false,
         BufferedMoveAbsRequiresResume = true,
         Engineering = new EngineeringConfiguration
@@ -372,19 +613,19 @@ public sealed class ZMotionControllerTests
             {
                 Drive = new AxisDriveProfile { Units = 100, Speed = 50, Accel = 500, Decel = 500, Sramp = 1, FastDecel = 600, ReverseSoftLimit = -500, ForwardSoftLimit = 500, DatumInput = 3, ForwardLimitInput = 4, ReverseLimitInput = 5, AlarmInput = 6 },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 50, Creep = 5, Offset = 1.5f },
-                Jog = new AxisJogProfile { Speed = 10, StopMode = 2 }
+                Jog = new AxisJogProfile { Speed = 10, StopMode = 2, MaxDistance = 20 }
             },
             A = new EngineeringAxisProfile
             {
                 Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -90, ForwardSoftLimit = 90 },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2 },
-                Jog = new AxisJogProfile { Speed = 8, StopMode = 2 }
+                Jog = new AxisJogProfile { Speed = 8, StopMode = 2, MaxDistance = 20 }
             },
             B = new EngineeringAxisProfile
             {
                 Drive = new AxisDriveProfile { Units = 100, Speed = 20, Accel = 200, Decel = 200, Sramp = 1, FastDecel = 300, ReverseSoftLimit = -60, ForwardSoftLimit = 60 },
                 Homing = new AxisHomingProfile { Mode = 4, Speed = 20, Creep = 2 },
-                Jog = new AxisJogProfile { Speed = 8, StopMode = 2 }
+                Jog = new AxisJogProfile { Speed = 8, StopMode = 2, MaxDistance = 20 }
             }
         },
         Kinematics = new KinematicCalibration("p0-test", SchemaVersion: 2)
@@ -397,6 +638,7 @@ public sealed class ZMotionControllerTests
         public int StatusResult { get; set; }
         public uint LastSetOutputValue { get; private set; } = uint.MaxValue;
         public uint CurrentOutputValue { get; private set; }
+        public List<(int Output, uint Value)> SetOpWrites { get; } = [];
         public List<int> MoveOpValues { get; } = [];
         public int MoveAbsCalls { get; private set; }
         public int MoveAbsSpCalls { get; private set; }
@@ -422,18 +664,23 @@ public sealed class ZMotionControllerTests
         public List<string> DirectCommands { get; } = [];
         public (int Axis, int Mode) SingleDatumRequest { get; private set; } = (-1, -1);
         public (int Axis, int Direction) SingleVmoveRequest { get; private set; } = (-1, 0);
+        public List<(int Axis, float Position)> SingleMoveAbsRequests { get; } = [];
+        public List<(int Axis, float Distance)> SingleMoveRequests { get; } = [];
+        public int AxisStatusValue { get; set; } = 1;
+        public int ReportedLineBuffer { get; set; }
+        public int IdleValue { get; set; } = -1;
 
         public int OpenEth(string ipAddress, out IntPtr handle) { ConnectionCalls.Add("open"); OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
         public int Close(IntPtr handle) { ConnectionCalls.Add("close"); return 0; }
         public int GetMpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 124.5f, 1 => 2.25f, _ => -1.5f }; return 0; }
         public int GetDpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 125f, 1 => 2.5f, _ => -1.25f }; return 0; }
         public int GetVpSpeed(IntPtr handle, int axis, ref float value) { value = axis + .5f; return 0; }
-        public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = -1; return 0; }
-        public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = 1; return StatusResult; }
+        public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = IdleValue; return 0; }
+        public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = AxisStatusValue; return StatusResult; }
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = CurrentOutputValue; return 0; }
-        public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; CurrentOutputValue = value; return 0; }
-        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
+        public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; CurrentOutputValue = value; SetOpWrites.Add((output, value)); return 0; }
+        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = ReportedLineBuffer + MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
         public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = 0; return 0; }
         public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = 12.5f; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
@@ -458,9 +705,35 @@ public sealed class ZMotionControllerTests
         public int SetRevIn(IntPtr handle, int axis, int input) { ReverseInputWrites.Add((axis, input)); return 0; }
         public int SetAlmIn(IntPtr handle, int axis, int input) { AlarmInputWrites.Add((axis, input)); return 0; }
         public int SetCreep(IntPtr handle, int axis, float creep) { SetCreeps.Add((axis, creep)); return 0; }
-        public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) { DirectCommands.Add(command); return 0; }
+        /// <summary>Soft limits the fake controller reports for FS_LIMIT / RS_LIMIT queries, per axis number.</summary>
+        public Dictionary<int, (float Forward, float Reverse)> SoftLimits { get; } = new()
+        {
+            [0] = (60, -60),
+            [1] = (30, -30),
+            [2] = (20, -20)
+        };
+
+        public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity)
+        {
+            DirectCommands.Add(command);
+            if (FailDirectCommand) return 1;
+            if (command.StartsWith("?FS_LIMIT(", StringComparison.Ordinal) || command.StartsWith("?RS_LIMIT(", StringComparison.Ordinal))
+            {
+                var forward = command.StartsWith("?FS_LIMIT(", StringComparison.Ordinal);
+                var axis = int.Parse(command[(command.IndexOf('(') + 1)..command.IndexOf(')')], CultureInfo.InvariantCulture);
+                if (!SoftLimits.TryGetValue(axis, out var limits)) return 1;
+                response.Append((forward ? limits.Forward : limits.Reverse).ToString("R", CultureInfo.InvariantCulture));
+                return 0;
+            }
+            return 0;
+        }
+
+        /// <summary>Simulates a controller that does not answer the limit query at all.</summary>
+        public bool FailDirectCommand { get; set; }
         public int SingleDatum(IntPtr handle, int axis, int mode) { SingleDatumRequest = (axis, mode); return 0; }
         public int BusDatum(IntPtr handle, uint axis, uint mode) => 0;
         public int SingleVmove(IntPtr handle, int axis, int direction) { SingleVmoveRequest = (axis, direction); return 0; }
+        public int SingleMoveAbs(IntPtr handle, int axis, float position) { SingleMoveAbsRequests.Add((axis, position)); return 0; }
+        public int SingleMove(IntPtr handle, int axis, float distance) { SingleMoveRequests.Add((axis, distance)); return 0; }
     }
 }

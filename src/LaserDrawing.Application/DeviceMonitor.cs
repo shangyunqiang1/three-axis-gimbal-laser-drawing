@@ -36,7 +36,10 @@ public sealed class DeviceMonitor : IAsyncDisposable
         {
             while (await timer.WaitForNextTickAsync(_stopping.Token))
             {
-                if (_coordinator.State == JobState.Offline) continue;
+                // Poll only while the session is believed established. A failed read marks the connection
+                // uncertain before it throws, so polling Unknown would fire StateChanged (and the whole UI
+                // refresh) on every tick while achieving nothing: only an explicit connect clears that flag.
+                if (_coordinator.State is JobState.Offline or JobState.ConnectedUnverified or JobState.Unknown) continue;
                 try
                 {
                     var snapshot = await _coordinator.RefreshAsync(_stopping.Token);

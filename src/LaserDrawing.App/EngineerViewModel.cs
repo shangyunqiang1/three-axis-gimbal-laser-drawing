@@ -11,13 +11,22 @@ public sealed class EngineerViewModel : ObservableViewModel
 {
     private readonly MainWindowViewModel _owner;
     private readonly JobCoordinator _coordinator;
-    private readonly MachineConfigurationSummary? _configuration;
+    private MachineConfigurationSummary? _configuration;
     private string _engineerTab = "轴状态";
     private bool _manualLaserOn;
     private bool _manualLaserFaultLocked;
     private bool _manualLaserStopInProgress;
     private long _manualLaserStartedTimestamp;
     private string _manualLaserLastResult = "尚未手动控制激光输出。";
+    private string _jogMaxStepX = "1.00";
+    private string _jogMaxStepA = "1.00";
+    private string _jogMaxStepB = "1.00";
+    private string _positionTargetX = "0.00";
+    private string _positionTargetA = "0.00";
+    private string _positionTargetB = "0.00";
+    private string _lastHoldMessage = "尚未执行按住动作。";
+    private long _holdToken;
+    private int _reportedHoldStopSequence;
 
     public EngineerViewModel(
         MainWindowViewModel owner,
@@ -28,25 +37,31 @@ public sealed class EngineerViewModel : ObservableViewModel
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _configuration = configuration;
 
-        EngineerTabs = ["轴状态", "轴设置", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
+        EngineerTabs = ["轴状态", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
+        _jogMaxStepX = InitialJogMaxStep(EngineeringAxis.X);
+        _jogMaxStepA = InitialJogMaxStep(EngineeringAxis.A);
+        _jogMaxStepB = InitialJogMaxStep(EngineeringAxis.B);
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
         HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)));
-        ApplyAxisProfileCommand = new AsyncCommand(value => ApplyAxisProfileAsync(ParseEngineeringAxis(value)));
-        JogAxisCommand = new AsyncCommand(value => StartJogAsync(value as string ?? ""));
         StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
         StartManualLaserCommand = new AsyncCommand(_ => StartManualLaserAsync(), _ => CanTurnManualLaserOn);
         StopManualLaserCommand = new AsyncCommand(_ => StopManualLaserAsync("手动关闭"));
+        BeginHoldMotionCommand = new RelayCommand(value => BeginHoldMotion(value as string ?? ""));
+        EndHoldMotionCommand = new RelayCommand(_ => EndHoldMotion());
+        _coordinator.HoldMotionChanged += OnHoldMotionChanged;
     }
 
     public IReadOnlyList<string> EngineerTabs { get; }
 
     public ICommand SelectEngineerTabCommand { get; }
     public ICommand HomeAxisCommand { get; }
-    public ICommand ApplyAxisProfileCommand { get; }
-    public ICommand JogAxisCommand { get; }
     public ICommand StopEngineeringAxisCommand { get; }
     public ICommand StartManualLaserCommand { get; }
     public ICommand StopManualLaserCommand { get; }
+    /// <summary>Press-and-hold: the parameter is "X+"/"X-"/"A+"/"A-"/"B+"/"B-" for jog and "X"/"A"/"B" for positioning.</summary>
+    public ICommand BeginHoldMotionCommand { get; }
+    /// <summary>Released press. Idempotent: it may arrive after the coordinator already stopped the axis itself.</summary>
+    public ICommand EndHoldMotionCommand { get; }
 
     public string EngineerTab
     {
@@ -67,15 +82,14 @@ public sealed class EngineerViewModel : ObservableViewModel
     public string ConnectionBlockerMessage => _configuration is null
         ? "未找到有效的 machine.json，真实设备状态和工程动作保持锁定。"
         : !_configuration.IsConnectionConfigured
-            ? "请在“轴设置”中填写真实控制器 IP，校验并安全应用配置。"
+            ? "请由设备工程师在外部受控配置中填写控制器 IP；轴参数统一使用 RTSys 配置。"
             : "请连接控制器并读取真实状态；未连接时不会使用演示数据伪造遥测。";
 
     public IReadOnlyList<string> GuidanceItems => EngineerTab switch
     {
         "轴状态" => ["• 只显示真实控制器快照。", "• 未配置或读取失败时保持“状态未知”。", "• 软件停止不等同于急停。"],
-        "轴设置" => ["• 修改前先重新加载当前配置。", "• 在线应用要求三轴静止、缓存为空。", "• 参数格式和行程会在保存前校验。"],
         "伺服回零" => ["• 回零由伺服本身完成。", "• 程序直接使用伺服返回坐标。", "• 下发后等待状态位确认。"],
-        "手动动作" => ["• 当前 JOG 需使用对应“停止轴”结束。", "• 动作前确认行程和软限位。", "• 软件停止不能替代急停。"],
+        "手动动作" => ["• 按住 JOG 或定位按钮动作，松开立即停止。", "• 一次按住最多移动“点动最大步进”。", "• 定位需要该轴已回零；软件停止不能替代急停。"],
         "机构标定" => ["• 修改后先校验，再保存到 machine.json。", "• 保存后会立即替换后续规划模型。", "• 参数变化会使已有轨迹失效。"],
         "工艺配方" => ["• 配方值实际参与预检和轨迹规划。", "• 修改后必须重新预检。", "• 正式任务仍受控制器容量限制。"],
         "激光控制" => ["• 点击按钮直接打开或关闭输出。", "• 输出状态以控制器读回为准。", "• 软件停止会请求关闭输出。"],
@@ -85,9 +99,8 @@ public sealed class EngineerViewModel : ObservableViewModel
     public string EngineerTabDescription => EngineerTab switch
     {
         "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
-        "轴设置" => "显示加载的机器配置与实际通信结果；在线写入使用控制器状态和参数校验。",
-        "伺服回零" => "回零状态由伺服状态位读回；尚未确认回零指令与状态位之前不下发动作。",
-        "手动动作" => "点动属于高风险运动。未获设备行程、速度和停止语义批准时保持锁定。",
+        "伺服回零" => "回零由伺服本身完成，程序只下发指令并读回状态。未回零不阻止回零与点动，但会阻止进入预检与开始绘制。",
+        "手动动作" => "点动与定位属于高风险运动，会真实移动轴：按住按钮动作、松开按钮停止，一次按住最多移动 machine.json 配置的点动最大步进距离。未回零不阻止点动，但定位必须已回零；两者都不影响预检与开始绘制的既有拒绝。",
         "机构标定" => "按 X 直线轴、A 方位轴、B 俯仰轴和激光安装位姿建立射线模型；保存后的参数用于后续预检，逆解使用当前 Dp/Xc/ΔZ。",
         "工艺配方" => "此处修改会进入预检与轨迹规划；重新预检后才可用于真实任务。",
         "激光控制" => "TTL 状态从控制器输出读回；软件停止始终优先请求关闭 TTL。",
@@ -127,27 +140,16 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("B 轴", $"{_owner.Operator.BAxisPosition} · {_owner.Operator.BAxisStatus}", _owner.Operator.BAxisInputs),
             new("运动缓冲", _owner.Operator.BufferText, "实际控制器快照")
         ],
-        "轴设置" =>
-        [
-            new("控制器", _configuration?.ControllerModel ?? "未加载", "来自 machine.json"),
-            new("轴映射", IsConnectedConfiguration ? $"X={_configuration!.XAxis}，A={_configuration.AAxis}，B={_configuration.BAxis}" : "未配置", "仅展示已加载配置，不伪造驱动参数"),
-            new("固件", _configuration?.Firmware ?? "未配置", "控制器探测记录"),
-            new("参数写入", "锁定", "在线应用时校验控制器状态")
-        ],
         "伺服回零" =>
         [
             new("X 轴回零", _owner.Operator.XAxisStatus, "状态位实时读回"),
             new("A 轴回零", _owner.Operator.AAxisStatus, "状态位实时读回"),
             new("B 轴回零", _owner.Operator.BAxisStatus, "状态位实时读回"),
-            new("回零状态位", _configuration is { HomedStatusMask: not 0 } ? $"0x{_configuration.HomedStatusMask:X}" : "未配置", "未确认时拒绝下发回零")
+            new("回零状态位", _configuration is { HomedStatusMask: not 0 } ? $"0x{_configuration.HomedStatusMask:X}" : "未配置", "未配置时不回报回零完成，预检因此不会通过")
         ],
-        "手动动作" =>
-        [
-            new("设备状态", _owner.Operator.StateText, "实时作业状态"),
-            new("点动", "锁定", "需固定安全速度、行程与松手停止语义"),
-            new("当前坐标", _owner.Operator.CoordinateText, "实际控制器快照"),
-            new("软件停止", "可用", "关闭 TTL 并取消/清空运动缓冲；不替代急停")
-        ],
+        // The manual page shows its state in the axis columns (coordinate, homing light, live press travel),
+        // so it carries no detail rows of its own.
+        "手动动作" => [],
         "机构标定" =>
         [
             new("标定版本", _owner.Operator.KinematicsModelVersion ?? "未加载", Calibration is null ? "在“机构标定”页填写、校验并保存" : $"ray-plane-v{Calibration.SchemaVersion}"),
@@ -177,6 +179,12 @@ public sealed class EngineerViewModel : ObservableViewModel
         _ => []
     };
 
+    public void UpdateConfiguration(MachineConfigurationSummary? configuration)
+    {
+        _configuration = configuration;
+        Refresh();
+    }
+
     public void Refresh()
     {
         if (_coordinator.State == JobState.FaultLocked &&
@@ -190,10 +198,11 @@ public sealed class EngineerViewModel : ObservableViewModel
         OnPropertyChanged(nameof(EngineerConfigurationText));
         OnPropertyChanged(nameof(EngineerDetailRows));
         NotifyManualLaserProperties();
+        NotifyHoldProperties();
     }
 
     public bool IsManualLaserFaultLocked => _manualLaserFaultLocked;
-    public bool CanTurnManualLaserOn => _owner.IsEngineer && _owner.Operator.IsConnected && !_coordinator.IsManualLaserTestActive;
+    public bool CanTurnManualLaserOn => _owner.IsEngineer && _owner.Operator.IsConnected && !_coordinator.IsManualLaserTestActive && !_coordinator.IsBatchDemoActive;
     public string ManualLaserStatus => _manualLaserFaultLocked
         ? "故障锁定：未确认激光已关闭"
         : _manualLaserOn || _coordinator.IsManualLaserTestActive || _coordinator.LatestSnapshot?.Laser == OutputState.On
@@ -207,6 +216,8 @@ public sealed class EngineerViewModel : ObservableViewModel
     {
         if (!_owner.IsEngineer && _coordinator.IsManualLaserTestActive)
             _ = StopManualLaserAsync("退出设备工程师身份");
+        if (!_owner.IsEngineer && _coordinator.HoldMotion.IsActive)
+            _ = ReleaseHoldMotionAsync("退出设备工程师身份");
         Refresh();
     }
 
@@ -232,47 +243,366 @@ public sealed class EngineerViewModel : ObservableViewModel
         finally { _owner.NotifyDeviceProperties(); Refresh(); }
     }
 
-    private async Task ApplyAxisProfileAsync(EngineeringAxis axis)
+    /// <summary>
+    /// One press may travel at most this far, in the axis's own unit. The operator sets it per axis; the value the
+    /// press actually uses is this one, so a missing configuration value can never mean unbounded motion.
+    /// </summary>
+    public string JogMaxStepX
+    {
+        get => _jogMaxStepX;
+        set { if (Set(ref _jogMaxStepX, value)) NotifyHoldProperties(); }
+    }
+
+    public string JogMaxStepA
+    {
+        get => _jogMaxStepA;
+        set { if (Set(ref _jogMaxStepA, value)) NotifyHoldProperties(); }
+    }
+
+    public string JogMaxStepB
+    {
+        get => _jogMaxStepB;
+        set { if (Set(ref _jogMaxStepB, value)) NotifyHoldProperties(); }
+    }
+
+    public string PositionTargetX
+    {
+        get => _positionTargetX;
+        set { if (Set(ref _positionTargetX, value)) NotifyHoldProperties(); }
+    }
+
+    public string PositionTargetA
+    {
+        get => _positionTargetA;
+        set { if (Set(ref _positionTargetA, value)) NotifyHoldProperties(); }
+    }
+
+    public string PositionTargetB
+    {
+        get => _positionTargetB;
+        set { if (Set(ref _positionTargetB, value)) NotifyHoldProperties(); }
+    }
+
+    public bool IsHoldMotionActive => _coordinator.HoldMotion.IsActive;
+    public bool CanJogX => CanHoldAxis(EngineeringAxis.X) && HasUsableBudget(_jogMaxStepX);
+    public bool CanJogA => CanHoldAxis(EngineeringAxis.A) && HasUsableBudget(_jogMaxStepA);
+    public bool CanJogB => CanHoldAxis(EngineeringAxis.B) && HasUsableBudget(_jogMaxStepB);
+    public bool CanPositionX => CanPosition(EngineeringAxis.X, _positionTargetX, _jogMaxStepX);
+    public bool CanPositionA => CanPosition(EngineeringAxis.A, _positionTargetA, _jogMaxStepA);
+    public bool CanPositionB => CanPosition(EngineeringAxis.B, _positionTargetB, _jogMaxStepB);
+    public string HoldMotionBlocker => HoldBlocker(_jogMaxStepX);
+    public string JogBlockerX => HoldBlocker(_jogMaxStepX);
+    public string JogBlockerA => HoldBlocker(_jogMaxStepA);
+    public string JogBlockerB => HoldBlocker(_jogMaxStepB);
+    public string PositionBlockerX => PositionBlocker(EngineeringAxis.X, _positionTargetX, _jogMaxStepX);
+    public string PositionBlockerA => PositionBlocker(EngineeringAxis.A, _positionTargetA, _jogMaxStepA);
+    public string PositionBlockerB => PositionBlocker(EngineeringAxis.B, _positionTargetB, _jogMaxStepB);
+    public string HoldMotionLastResult => _lastHoldMessage;
+
+    /// <summary>Live travel of the press that is currently down, so the operator can watch the budget shrink.</summary>
+    public string HoldMotionText
+    {
+        get
+        {
+            var hold = _coordinator.HoldMotion;
+            if (!hold.IsActive) return _lastHoldMessage;
+            var unit = hold.Axis == EngineeringAxis.X ? "mm" : "°";
+            var travel = $"已移动 {hold.Traveled:F3} {unit} · 剩余 {hold.Remaining:F3} {unit}";
+            if (hold.Kind != HoldMotionKind.Positioning) return $"{hold.Describe()} · {travel}";
+            var reached = hold.Reached ? " · 已到位" : "";
+            return $"{hold.Describe()} · {travel} · 目标 {(hold.Target ?? 0):F3} {unit}{reached}";
+        }
+    }
+
+    public string XAxisCoordinate => CoordinateText(EngineeringAxis.X);
+    public string AAxisCoordinate => CoordinateText(EngineeringAxis.A);
+    public string BAxisCoordinate => CoordinateText(EngineeringAxis.B);
+    public string XAxisHomingText => HomingText(EngineeringAxis.X);
+    public string AAxisHomingText => HomingText(EngineeringAxis.A);
+    public string BAxisHomingText => HomingText(EngineeringAxis.B);
+    public Brush XAxisHomingBrush => HomingBrush(EngineeringAxis.X);
+    public Brush AAxisHomingBrush => HomingBrush(EngineeringAxis.A);
+    public Brush BAxisHomingBrush => HomingBrush(EngineeringAxis.B);
+
+    private string CoordinateText(EngineeringAxis axis)
+    {
+        if (_coordinator.LatestSnapshot is not { } snapshot) return "状态未知";
+        var unit = axis == EngineeringAxis.X ? "mm" : "°";
+        var value = axis switch
+        {
+            EngineeringAxis.X => snapshot.X.Position.X.Value,
+            EngineeringAxis.A => snapshot.A.Position.A.Value,
+            EngineeringAxis.B => snapshot.B.Position.B.Value,
+            _ => double.NaN
+        };
+        return double.IsFinite(value) ? $"{value:F2} {unit}" : "状态未知";
+    }
+
+    private string HomingText(EngineeringAxis axis)
+    {
+        if (_coordinator.LatestSnapshot is not { } snapshot) return "回零未确认";
+        var state = axis switch
+        {
+            EngineeringAxis.X => snapshot.X,
+            EngineeringAxis.A => snapshot.A,
+            EngineeringAxis.B => snapshot.B,
+            _ => null
+        };
+        if (state is null) return "回零未确认";
+        if (state.Alarm) return "报警";
+        return state.Homed ? "已回零" : "未回零";
+    }
+
+    private Brush HomingBrush(EngineeringAxis axis) => HomingText(axis) switch
+    {
+        "已回零" => Brushes.SeaGreen,
+        "报警" => Brushes.Firebrick,
+        _ => Brushes.SlateGray
+    };
+
+    private string InitialJogMaxStep(EngineeringAxis axis)
+    {
+        var configured = _coordinator.TryGetMotionLimits(axis)?.MaxJogDistance ?? 0;
+        return configured > 0
+            ? configured.ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
+            : "1.00";
+    }
+
+    private bool CanHoldAxis(EngineeringAxis axis) =>
+        _owner.IsEngineer && _owner.Operator.IsConnected && !_coordinator.IsBatchDemoActive &&
+        (_coordinator.HoldMotion is { IsActive: false } || _coordinator.HoldMotion.Axis == axis);
+
+    private bool CanPosition(EngineeringAxis axis, string targetText, string budgetText) =>
+        CanHoldAxis(axis) && AxisHomed(axis) && TryParseTarget(targetText, out _) && HasUsableBudget(budgetText);
+
+    /// <summary>A budget of zero is legal but means the axis may not move, so a press is pointless and stays disabled.</summary>
+    private static bool HasUsableBudget(string text) => TryParseBudget(text, out var budget) && budget > 0;
+
+    internal static bool TryParseBudget(string value, out double budget) =>
+        double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out budget) &&
+        double.IsFinite(budget) &&
+        budget >= 0;
+
+    private bool AxisHomed(EngineeringAxis axis) => _coordinator.LatestSnapshot is { } snapshot && (axis switch
+    {
+        EngineeringAxis.X => snapshot.X.Homed,
+        EngineeringAxis.A => snapshot.A.Homed,
+        EngineeringAxis.B => snapshot.B.Homed,
+        _ => false
+    });
+
+    private static bool TryParseTarget(string value, out double target) =>
+        double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out target) &&
+        double.IsFinite(target);
+
+    private string HoldBlocker(string budgetText)
+    {
+        if (!_owner.IsEngineer) return "需要设备工程师登录后才能执行工程轴动作。";
+        if (!_owner.Operator.IsConnected) return "控制器未连接，无法执行工程轴动作。";
+        if (_coordinator.IsBatchDemoActive) return "批量演示进行中，拒绝工程动作。请先停止批量演示。";
+        if (_coordinator.HoldMotion is { IsActive: true } hold) return $"已有按住动作未结束（{hold.Describe()}）。";
+        if (!TryParseBudget(budgetText, out var budget)) return "请先输入点动最大步进（本轴单位，使用小数点，例如 1.00，不得小于 0）。";
+        if (budget <= 0) return "点动最大步进为 0，按住动作不会移动。请先输入大于 0 的步进距离。";
+        return "";
+    }
+
+    private string PositionBlocker(EngineeringAxis axis, string targetText, string budgetText)
+    {
+        if (HoldBlocker(budgetText) is { Length: > 0 } blocker) return blocker;
+        if (!AxisHomed(axis)) return $"{axis} 轴未回零，不允许定位。请先在“伺服回零”页执行 {axis} 轴回零。";
+        if (!TryParseTarget(targetText, out _)) return "请先输入有效的目标坐标（本轴单位，使用小数点，例如 12.50）。";
+        return "";
+    }
+
+    private void BeginHoldMotion(string parameter)
+    {
+        // The press and its release can both arrive before the async begin finishes; the token lets the release
+        // invalidate an in-flight begin so a quick tap can never leave an axis running.
+        var token = Interlocked.Increment(ref _holdToken);
+        _ = PressHoldMotionAsync(parameter, token);
+    }
+
+    private void EndHoldMotion()
+    {
+        Interlocked.Increment(ref _holdToken);
+        _ = ReleaseHoldMotionAsync("已松开按钮");
+    }
+
+    /// <summary>
+    /// Press entry point for the hold buttons. The token ties the press to its release: passing null (tests only)
+    /// skips the "was it already released?" check, products always pass the token taken at press time.
+    /// </summary>
+    public async Task PressHoldMotionAsync(string parameter, long? token = null)
     {
         try
         {
             _owner.RequireEngineerAccess();
-            await _coordinator.ApplyAxisProfileAsync(axis, CancellationToken.None);
-            var message = $"已将 {axis} 轴驱动参数和软限位写入真实控制器。";
-            _owner.ReportMessage(message);
-            await RecordAsync("AxisProfileApplied", message);
+            if (!TryParseHoldParameter(parameter, out var axis, out var direction))
+                throw new InvalidOperationException("按住动作参数无效。");
+            var unit = axis == EngineeringAxis.X ? "mm" : "°";
+            string message;
+            var budgetText = BudgetFor(axis);
+            if (!TryParseBudget(budgetText, out var budget))
+                throw new InvalidOperationException("请先输入点动最大步进（本轴单位，使用小数点，例如 1.00，不得小于 0）。");
+            if (direction is { } sign)
+            {
+                await _coordinator.BeginJogHoldAsync(axis, sign, budget, CancellationToken.None);
+                message = $"已向真实控制器下发 {axis} 轴 JOG{(sign > 0 ? "+" : "−")}（按住动作）：按相对定位移动 {budget:F2} {unit}，到位自动停止；中途松开立即停止。";
+                _owner.ReportMessage(message);
+                await RecordAsync("JogStarted", message);
+            }
+            else
+            {
+                // Same order as the button's blocker text, so the message the operator reads matches the tooltip
+                // that kept the button disabled: homing first, then the target.
+                if (!AxisHomed(axis))
+                    throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
+                if (!TryParseTarget(TargetFor(axis), out var target))
+                    throw new InvalidOperationException("请先输入有效的目标坐标（本轴单位，使用小数点，例如 12.50）。");
+                await _coordinator.BeginPositioningHoldAsync(axis, target, budget, CancellationToken.None);
+                message = $"已向真实控制器下发 {axis} 轴定位 → {target:F2} {unit}（按住动作）：松开按钮立即停止，到达目标或超出点动最大步进会自动停止。";
+                _owner.ReportMessage(message);
+                await RecordAsync("PositioningStarted", message);
+            }
+
+            if (token is { } pressed && Volatile.Read(ref _holdToken) != pressed)
+                await ReleaseHoldMotionAsync("已松开按钮");
         }
         catch (Exception ex)
         {
-            var message = $"{axis} 轴参数写入被拒绝：{ex.Message}";
+            var message = $"按住动作被拒绝：{ex.Message}";
+            _lastHoldMessage = message;
             _owner.ReportMessage(message);
-            await RecordAsync("AxisProfileRejected", message);
+            await RecordAsync("HoldMotionRejected", message);
         }
         finally { _owner.NotifyDeviceProperties(); Refresh(); }
     }
 
-    private async Task StartJogAsync(string parameter)
+    /// <summary>
+    /// Ends the press. Deliberately does not require engineer access: leaving the role, a fault or an operator
+    /// reaching for the stop must all be able to stop the axis that a press started.
+    /// </summary>
+    /// <summary>Release entry point; the click-to-stop path and role changes also call it, hence internal.</summary>
+    public async Task ReleaseHoldMotionAsync(string reason)
     {
         try
         {
-            _owner.RequireEngineerAccess();
-            if (parameter.Length != 2 || parameter[1] is not ('+' or '-'))
-                throw new InvalidOperationException("点动参数无效。");
-
-            var axis = ParseEngineeringAxis(parameter[..1]);
-            var direction = parameter[1] == '+' ? 1 : -1;
-            await _coordinator.StartJogAsync(axis, direction, CancellationToken.None);
-            var message = $"已向真实控制器下发 {axis} 轴 JOG{parameter[1]}；必须使用“停止该轴”结束点动。";
-            _owner.ReportMessage(message);
-            await RecordAsync("JogStarted", message);
+            if (!_coordinator.HoldMotion.IsActive) return;
+            await _coordinator.EndHoldMotionAsync(reason, CancellationToken.None);
         }
         catch (Exception ex)
         {
-            var message = $"点动被拒绝：{ex.Message}";
+            var message = $"按住动作停止失败：{ex.Message}";
+            _lastHoldMessage = message;
             _owner.ReportMessage(message);
-            await RecordAsync("JogRejected", message);
+            await RecordAsync("HoldMotionStopFailed", message);
         }
         finally { _owner.NotifyDeviceProperties(); Refresh(); }
+    }
+
+    private static bool TryParseHoldParameter(string parameter, out EngineeringAxis axis, out int? direction)
+    {
+        direction = null;
+        axis = EngineeringAxis.X;
+        if (parameter.Length is not (1 or 2)) return false;
+        var parsed = parameter[0] switch
+        {
+            'X' => EngineeringAxis.X,
+            'A' => EngineeringAxis.A,
+            'B' => EngineeringAxis.B,
+            _ => (EngineeringAxis)(-1)
+        };
+        if (!Enum.IsDefined(parsed)) return false;
+        axis = parsed;
+        if (parameter.Length == 1) return true;
+        if (parameter[1] is not ('+' or '-')) return false;
+        direction = parameter[1] == '+' ? 1 : -1;
+        return true;
+    }
+
+    private string TargetFor(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => _positionTargetX,
+        EngineeringAxis.A => _positionTargetA,
+        EngineeringAxis.B => _positionTargetB,
+        _ => ""
+    };
+
+    private string BudgetFor(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => _jogMaxStepX,
+        EngineeringAxis.A => _jogMaxStepA,
+        EngineeringAxis.B => _jogMaxStepB,
+        _ => ""
+    };
+
+    private void OnHoldMotionChanged(object? sender, EventArgs e) => _owner.RunOnUiThread(() =>
+    {
+        var stop = _coordinator.LastHoldStop;
+        if (stop is not null && stop.Sequence != _reportedHoldStopSequence)
+        {
+            _reportedHoldStopSequence = stop.Sequence;
+            var (eventType, message) = DescribeHoldStop(stop);
+            _lastHoldMessage = message;
+            _owner.ReportMessage(message);
+            _ = RecordAsync(eventType, message);
+        }
+        Refresh();
+    });
+
+    private static (string EventType, string Message) DescribeHoldStop(HoldMotionStop stop)
+    {
+        var unit = stop.Axis == EngineeringAxis.X ? "mm" : "°";
+        // A jog that came to rest inside its step stopped for a reason other than using the step up — a soft limit,
+        // or a stop from outside the press — and the record must not claim the axis travelled the full step.
+        var usedUpTheStep = stop.Traveled >= stop.MaxDistance - HoldMotionState.Tolerance;
+        if (stop.AutoStopped && stop.Kind == HoldMotionKind.Jog && usedUpTheStep)
+            return ("JogLimitReached",
+                $"{stop.Axis} 轴已达点动最大步进距离 {stop.MaxDistance:F3} {unit}（本次实际移动 {stop.Traveled:F3} {unit}）：按住动作已自动停止；松开按钮后可重新按住继续。");
+        if (stop.AutoStopped && stop.Kind == HoldMotionKind.Jog)
+            return ("JogStopped",
+                $"{stop.Axis} 轴点动提前停止：本次实际移动 {stop.Traveled:F3} {unit}，未走满点动最大步进 {stop.MaxDistance:F3} {unit}。请确认该轴软限位与轴状态。");
+        if (stop.AutoStopped && stop.Kind == HoldMotionKind.Positioning)
+            return ("PositioningReached", $"{stop.Axis} 轴定位结束：{stop.Reason}；本次移动 {stop.Traveled:F3} {unit}。");
+        return stop.Kind == HoldMotionKind.Positioning
+            ? ("PositioningStopped", $"{stop.Axis} 轴定位已停止（{stop.Reason}）：本次移动 {stop.Traveled:F3} {unit}。")
+            : ("JogStopped", $"{stop.Axis} 轴点动已停止（{stop.Reason}）：本次移动 {stop.Traveled:F3} {unit}。");
+    }
+
+    private void NotifyHoldProperties()
+    {
+        OnPropertyChanged(nameof(JogMaxStepX));
+        OnPropertyChanged(nameof(JogMaxStepA));
+        OnPropertyChanged(nameof(JogMaxStepB));
+        OnPropertyChanged(nameof(PositionTargetX));
+        OnPropertyChanged(nameof(PositionTargetA));
+        OnPropertyChanged(nameof(PositionTargetB));
+        OnPropertyChanged(nameof(IsHoldMotionActive));
+        OnPropertyChanged(nameof(CanJogX));
+        OnPropertyChanged(nameof(CanJogA));
+        OnPropertyChanged(nameof(CanJogB));
+        OnPropertyChanged(nameof(CanPositionX));
+        OnPropertyChanged(nameof(CanPositionA));
+        OnPropertyChanged(nameof(CanPositionB));
+        OnPropertyChanged(nameof(HoldMotionBlocker));
+        OnPropertyChanged(nameof(JogBlockerX));
+        OnPropertyChanged(nameof(JogBlockerA));
+        OnPropertyChanged(nameof(JogBlockerB));
+        OnPropertyChanged(nameof(PositionBlockerX));
+        OnPropertyChanged(nameof(PositionBlockerA));
+        OnPropertyChanged(nameof(PositionBlockerB));
+        OnPropertyChanged(nameof(HoldMotionText));
+        OnPropertyChanged(nameof(HoldMotionLastResult));
+        OnPropertyChanged(nameof(XAxisCoordinate));
+        OnPropertyChanged(nameof(AAxisCoordinate));
+        OnPropertyChanged(nameof(BAxisCoordinate));
+        OnPropertyChanged(nameof(XAxisHomingText));
+        OnPropertyChanged(nameof(AAxisHomingText));
+        OnPropertyChanged(nameof(BAxisHomingText));
+        OnPropertyChanged(nameof(XAxisHomingBrush));
+        OnPropertyChanged(nameof(AAxisHomingBrush));
+        OnPropertyChanged(nameof(BAxisHomingBrush));
+        OnPropertyChanged(nameof(EngineerDetailRows));
     }
 
     private async Task StopEngineeringAxisAsync(EngineeringAxis axis)

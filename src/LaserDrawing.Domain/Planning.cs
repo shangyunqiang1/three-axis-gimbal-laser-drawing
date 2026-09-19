@@ -126,10 +126,19 @@ public sealed record KinematicCalibration(
     }
 }
 
-public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : IPaperSetupKinematicsModel
+public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, Func<SoftLimits> limitsProvider) : IPaperSetupKinematicsModel
 {
+    /// <summary>Fixed-limit construction for tests and single-shot tooling.</summary>
+    public CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : this(calibration, () => limits) { }
+
     public string ModelVersion => calibration.Version;
     private static readonly PaperSetup NominalSetup = new(new(1000), new(0), new(800), new(600), new(0), new(0), "nominal");
+
+    /// <summary>Limits are read per solve: they come from the controller and may change between plans.</summary>
+    private SoftLimits Limits => limitsProvider();
+
+    private static string DescribeLimits(SoftLimits limits) =>
+        $"X {limits.XMin.Value:F2}~{limits.XMax.Value:F2} mm、A {limits.AMin.Value:F2}~{limits.AMax.Value:F2}°、B {limits.BMin.Value:F2}~{limits.BMax.Value:F2}°";
 
     public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous) => Inverse(point, NominalSetup, previous);
 
@@ -155,9 +164,12 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
                 var eu = projected.Value!.U.Value - point.U.Value;
                 var ev = projected.Value.V.Value - point.V.Value;
                 if (Math.Sqrt(eu * eu + ev * ev) <= 1e-5)
+                {
+                    var limits = Limits;
                     return limits.Contains(currentAxes)
                         ? KinematicsResult<AxisPoint>.Success(currentAxes)
-                        : KinematicsResult<AxisPoint>.Failure("纸面点结构逆解后超出 X ±75 mm、A ±38° 或 B ±25° 软限位。" );
+                        : KinematicsResult<AxisPoint>.Failure($"纸面点结构逆解后超出软限位（{DescribeLimits(limits)}）。");
+                }
 
                 var pa = Project(new(new(x), new(a + derivativeStep), new(b)), setup);
                 var pb = Project(new(new(x), new(a), new(b + derivativeStep)), setup);
@@ -185,7 +197,8 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
         try
         {
             calibration.Validate();
-            if (!limits.Contains(axes)) return KinematicsResult<PaperPoint>.Failure("轴坐标超出已批准的 X/A/B 软限位。" );
+            var limits = Limits;
+            if (!limits.Contains(axes)) return KinematicsResult<PaperPoint>.Failure($"轴坐标超出软限位（{DescribeLimits(limits)}）。");
             if (setup.Validate().Count != 0) return KinematicsResult<PaperPoint>.Failure("纸面参数无效，无法执行结构正解。" );
             return Project(axes, setup);
         }
@@ -268,6 +281,9 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
 
         var commands = new List<MotionCommand>();
+        // 演示动作序列：先关激光（本命令为 TTL 关闭状态）并回到待机位，再开始绘制；绘制结束后按同一规则回到待机位。
+        // 空移腿与绘制命令同属一份计划，所以预检会按控制器软限位一并校验待机点，而不是只在演示中途才发现不可达。
+        commands.Add(new MotionCommand(AxisPoint.Standby, LaserGate.Off));
         AxisPoint? previous = null;
         var drawingSeconds = 0.0;
         foreach (var contour in contours)
@@ -330,6 +346,10 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 AppendSegment(middle, end, commands[^1].Target, final.Value!, depth + 1);
             }
         }
+        // 收尾空移并入最后一块：保留轮廓的关闭命令，再补一条回待机的空移，由它承担块边界。缓冲块必须以
+        // TTL 关闭开始和结束，且不允许只剩一个命令的尾块，所以边界标记随空移腿一起后移。
+        commands[^1] = commands[^1] with { IsContourBoundary = false };
+        commands.Add(new MotionCommand(AxisPoint.Standby, LaserGate.Off, IsContourBoundary: true));
         cancellationToken.ThrowIfCancellationRequested();
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);

@@ -1,0 +1,104 @@
+﻿using LaserDrawing.Device;
+using LaserDrawing.Domain;
+
+namespace LaserDrawing.Application.Tests;
+
+/// <summary>
+/// Controller double whose connect and read outcomes can be switched per test. Reads succeed with a
+/// healthy snapshot so the coordinator reaches Ready, and fail on demand so it reaches Unknown.
+/// </summary>
+internal sealed class FlakyMotionController : IMotionController
+{
+    private bool _connected;
+    private readonly Dictionary<EngineeringAxis, double> _positions = new()
+    {
+        [EngineeringAxis.X] = 0,
+        [EngineeringAxis.A] = 0,
+        [EngineeringAxis.B] = 0
+    };
+    private readonly HashSet<EngineeringAxis> _moving = [];
+
+    public bool FailConnect { get; set; }
+    /// <summary>Mirrors a machine.json whose buffer semantics are still unconfirmed.</summary>
+    public bool BufferUnverified { get; set; }
+    public bool FailRead { get; set; }
+    /// <summary>Mirrors machine.json engineering.<axis>.jog.maxDistance; 0 models an unconfigured limit.</summary>
+    public double MaxJogDistance { get; set; } = 20;
+    /// <summary>False models a controller that cannot report travel limits at all.</summary>
+    public bool ReportMotionLimits { get; set; } = true;
+    public double? ForwardSoftLimit { get; set; } = 75;
+    public double? ReverseSoftLimit { get; set; } = -75;
+    public bool Homed { get; set; } = true;
+    /// <summary>Signed offsets a press asked the controller to travel, in press order.</summary>
+    public List<(EngineeringAxis Axis, double Distance)> Jogs { get; } = [];
+    public List<(EngineeringAxis Axis, double Target)> Moves { get; } = [];
+    public List<EngineeringAxis> AxisStops { get; } = [];
+
+    /// <summary>Simulates the axis travelling while a press is down.</summary>
+    public void Advance(EngineeringAxis axis, double delta, bool moving = true)
+    {
+        _positions[axis] += delta;
+        if (moving) _moving.Add(axis);
+        else _moving.Remove(axis);
+    }
+    public int Connects { get; private set; }
+    public int Reads { get; private set; }
+
+    public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken)
+    {
+        Connects++;
+        if (FailConnect) throw new InvalidOperationException("控制器未应答。");
+        _connected = true;
+        return Task.FromResult(new DeviceIdentity("ECI3428", "test", 512));
+    }
+
+    public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
+    {
+        Reads++;
+        if (FailRead || !_connected) throw new InvalidOperationException("控制器读取失败。");
+        var axis = new AxisSnapshot(new AxisPoint(new(_positions[EngineeringAxis.X]), new(_positions[EngineeringAxis.A]), new(_positions[EngineeringAxis.B])),
+            Homed: Homed, Alarm: false, Moving: false);
+        var x = axis with { Homed = Homed, Moving = _moving.Contains(EngineeringAxis.X) };
+        var a = axis with { Homed = Homed, Moving = _moving.Contains(EngineeringAxis.A) };
+        var b = axis with { Homed = Homed, Moving = _moving.Contains(EngineeringAxis.B) };
+        var buffer = BufferUnverified
+            ? new BufferSnapshot(512, 0, false, Verified: false)
+            : new BufferSnapshot(512, 0, true);
+        return Task.FromResult(new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, x, a, b,
+            OutputState.Off, buffer));
+    }
+
+    public Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) =>
+        Task.FromResult(new AcceptedBlock(block.Index, block.Commands.Count));
+    public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task CancelAndClearAsync(CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken)
+    {
+        Jogs.Add((axis, distance));
+        _moving.Add(axis);
+        return Task.CompletedTask;
+    }
+
+    public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
+    {
+        AxisStops.Add(axis);
+        _moving.Remove(axis);
+        return Task.CompletedTask;
+    }
+
+    public Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken)
+    {
+        Moves.Add((axis, position));
+        _moving.Add(axis);
+        return Task.CompletedTask;
+    }
+
+    public AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) => ReportMotionLimits
+        ? new AxisMotionLimits(MaxJogDistance, ForwardSoftLimit, ReverseSoftLimit)
+        : null;
+    public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+}

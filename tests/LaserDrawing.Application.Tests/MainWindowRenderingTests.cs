@@ -1,5 +1,6 @@
 using LaserDrawing.Import;
 using System.IO;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -8,6 +9,8 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using LaserDrawing.App;
 using LaserDrawing.Device.Simulator;
+using LaserDrawing.Domain;
+using LaserDrawing.Persistence;
 
 namespace LaserDrawing.Application.Tests;
 
@@ -220,12 +223,36 @@ public sealed class MainWindowRenderingTests
                 }
                 if (role == "演示操作员")
                 {
-                    var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.StartsWith("理论绘制时长"));
+                    // The preview caption and the duration share one line since the single-job controls moved
+                    // under the preview; that line must still clear the fixed stop footer.
+                    var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.Contains("理论绘制时长"));
                     var durationBounds = duration.TransformToAncestor(root).TransformBounds(new Rect(duration.RenderSize));
                     Assert.True(durationBounds.Bottom < bounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
                         "The duration must remain visible above the fixed stop footer.");
                     Assert.All(Descendants(root).OfType<Button>().Where(button => button.Content?.ToString() == "刷新"),
                         button => Assert.Same(vm.Operator.RefreshCommand, button.Command));
+
+                    // Role navigation is blocked while offline, so the disabled look and the reachable reason matter:
+                    // the style's own Foreground otherwise outranks the theme's disabled brush and looks clickable.
+                    var engineer = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "设备工程师");
+                    Assert.False(engineer.IsEnabled);
+                    Assert.Equal((Color)ColorConverter.ConvertFromString("#F2F4F7")!, ((SolidColorBrush)engineer.Background).Color);
+                    Assert.Equal((Color)ColorConverter.ConvertFromString("#A9B4C2")!, ((SolidColorBrush)engineer.Foreground).Color);
+                    Assert.True(ToolTipService.GetShowOnDisabled(engineer));
+                    Assert.Contains("连接控制器", ToolTipService.GetToolTip(engineer)?.ToString());
+
+                    // An empty playlist cannot start, and a disabled primary button must not look clickable.
+                    var batchStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
+                    Assert.False(batchStart.IsEnabled);
+                    Assert.Equal((Color)ColorConverter.ConvertFromString("#A9B4C2")!, ((SolidColorBrush)batchStart.Background).Color);
+
+                    // 设备状态带并入页头：控制器型号与“当前身份”不再占位，状态压成一行，页高还给三栏。
+                    // 只检查当前可见的操作员页：未显示的角色页仍在可视树里。
+                    var texts = Descendants(root).OfType<TextBlock>().Where(IsShown).Select(text => text.Text).ToArray();
+                    Assert.DoesNotContain(texts, text => text.StartsWith("●"));            // 原状态带六格的「●  控制器」等标签
+                    Assert.DoesNotContain(texts, text => text.Contains("当前身份"));
+                    Assert.Equal(1, texts.Count(text => text.Contains("作业状态")));
+                    Assert.Contains(texts, text => text.StartsWith("未连接真实设备，状态未知"));   // 离线时的精简状态行
                 }
                 else if (role == "设备工程师")
                 {
@@ -277,15 +304,295 @@ public sealed class MainWindowRenderingTests
         await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
+    [Fact]
+    public async Task Saved_custom_patterns_render_as_selectable_cards_in_the_custom_source()
+    {
+        var libraryPath = Path.Combine(Path.GetTempPath(), $"custom-patterns-{Guid.NewGuid():N}.json");
+        const string dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n";
+        try
+        {
+            // Seed the library so the view model loads it during construction; no cross-thread awaits needed.
+            File.WriteAllText(libraryPath, JsonSerializer.Serialize(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion,
+            [
+                new SavedPattern("saved-1", "cat.dxf", dxf, [new SavedContour([0, 0, 50, 25])], [], 0.05, 10_000, DateTimeOffset.UtcNow)
+            ])));
+
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    var controller = new SimulatedMotionController();
+                    var coordinator = new JobCoordinator(controller, new PreflightService());
+                    var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                        new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                        customPatternStore: new CustomPatternStore(libraryPath, new FileTextStore()));
+                    var card = Assert.Single(vm.Operator.CustomPatterns);
+                    vm.Operator.SelectPatternSourceCommand.Execute("自定义图案");
+                    vm.Operator.SelectCustomPatternCommand.Execute(card);
+
+                    var window = new MainWindow(vm);
+                    var root = (FrameworkElement)window.Content;
+                    root.Measure(new Size(1440, 920));
+                    root.Arrange(new Rect(0, 0, 1440, 920));
+                    root.UpdateLayout();
+
+                    var thumbnail = Assert.Single(Descendants(root).OfType<System.Windows.Shapes.Path>(),
+                        path => BindingOperations.GetBindingExpression(path, System.Windows.Shapes.Path.DataProperty)
+                            ?.ParentBinding.Path?.Path == "PreviewGeometry");
+                    var rendered = Assert.IsType<SavedPatternCard>(thumbnail.DataContext);
+                    Assert.Equal("cat.dxf", rendered.Name);
+                    Assert.Same(rendered.PreviewGeometry, thumbnail.Data);
+
+                    // Selecting the saved card drives the shared preview exactly like a built-in pattern.
+                    var preview = Descendants(root).OfType<System.Windows.Shapes.Path>()
+                        .Single(path => BindingOperations.GetBindingExpression(path, System.Windows.Shapes.Path.DataProperty)
+                            ?.ParentBinding.Path?.Path == "Operator.PreviewGeometry");
+                    Assert.Same(vm.Operator.PreviewGeometry, preview.Data);
+                    Assert.Equal("cat.dxf", vm.Operator.DrawingName);
+
+                    Assert.True(Descendants(root).OfType<Button>()
+                        .Single(button => button.Content?.ToString() == "删除所选图案").IsEnabled);
+                    Assert.False(Descendants(root).OfType<Button>()
+                        .Single(button => button.Content?.ToString() == "保存到图案库").IsEnabled);
+
+                    var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                    if (!string.IsNullOrWhiteSpace(directory))
+                    {
+                        Directory.CreateDirectory(directory);
+                        foreach (var (width, height) in new[] { (1440, 920), (1160, 720) })
+                        {
+                            root.Measure(new Size(width, height));
+                            root.Arrange(new Rect(0, 0, width, height));
+                            root.UpdateLayout();
+                            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                            bitmap.Render(root);
+                            var encoder = new PngBitmapEncoder();
+                            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                            using var stream = File.Create(Path.Combine(directory, $"操作员-自定义图案库-{width}x{height}.png"));
+                            encoder.Save(stream);
+                        }
+                    }
+
+                    window.Close();
+                    controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    result.SetResult();
+                }
+                catch (Exception error) { result.SetException(error); }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { if (File.Exists(libraryPath)) File.Delete(libraryPath); }
+    }
+
+    [Fact]
+    public async Task Batch_playlist_renders_as_a_full_width_banner_above_the_columns()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"batch-playlist-{Guid.NewGuid():N}.json");
+        try
+        {
+            File.WriteAllText(path, JsonSerializer.Serialize(new BatchPlaylist(BatchPlaylist.CurrentSchemaVersion, Loop: true, DwellSeconds: 7,
+                [new("内置图案", "star"), new("内置图案", "snowflake")])));
+
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                try
+                {
+                    var controller = new SimulatedMotionController();
+                    var coordinator = new JobCoordinator(controller, new PreflightService());
+                    var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                        new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                        batchPlaylistStore: new BatchPlaylistStore(path, new FileTextStore()));
+                    Assert.Equal(2, vm.Operator.BatchPlaylistCards.Count);
+
+                    var window = new MainWindow(vm);
+                    var root = (FrameworkElement)window.Content;
+                    var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+
+                    foreach (var (width, height) in new[] { (1440, 920), (1160, 720) })
+                    {
+                        root.Measure(new Size(width, height));
+                        root.Arrange(new Rect(0, 0, width, height));
+                        root.UpdateLayout();
+
+                        var slots = Descendants(root).OfType<System.Windows.Shapes.Path>()
+                            .Where(item => BindingOperations.GetBindingExpression(item, System.Windows.Shapes.Path.DataProperty)
+                                ?.ParentBinding.Path?.Path == "PreviewGeometry")
+                            .ToArray();
+                        Assert.Equal(vm.Operator.BatchPlaylistCards.Count, slots.Length);
+                        foreach (var slot in slots) Assert.IsType<BatchPlaylistCard>(slot.DataContext);
+
+                        var buttons = Descendants(root).OfType<Button>().Select(button => button.Content?.ToString()).ToArray();
+                        foreach (var caption in new[] { "加入当前图形", "删除所选", "上移", "下移", "清空" })
+                            Assert.Contains(caption, buttons);
+
+                        var loop = Descendants(root).OfType<CheckBox>().Single(box => box.Content?.ToString() == "循环演示");
+                        Assert.True(loop.IsChecked);
+
+                        // The playlist is a full-width banner in the strip the three-step indicator used to occupy.
+                        Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "选择图案");
+                        Assert.DoesNotContain(Descendants(root).OfType<Expander>(),
+                            expander => expander.Header?.ToString() == "批量演示 · 播放清单");
+
+                        var batch = Named(root, "BatchDemoPanel");
+                        var single = Named(root, "SingleDemoPanel");
+                        var preview = Named(root, "PreviewSurface");
+                        var batchAt = batch.TranslatePoint(new Point(0, 0), root);
+                        var singleAt = single.TranslatePoint(new Point(0, 0), root);
+                        var previewAt = preview.TranslatePoint(new Point(0, 0), root);
+                        Assert.True(batchAt.Y + batch.ActualHeight <= previewAt.Y + 1, $"批量横幅应在三栏之上（{width}x{height}）");
+                        Assert.True(batch.ActualWidth >= width - 80, $"批量横幅应横跨整页，实际 {batch.ActualWidth:F0}（{width}x{height}）");
+                        Assert.True(batch.ActualHeight <= 150, $"批量横幅应保持单行高度，实际 {batch.ActualHeight:F0}（{width}x{height}）");
+
+                        // The run actions left the banner for the paper column, enlarged and gated by the
+                        // batch precheck: an un-prechecked list cannot start.
+                        foreach (var caption in new[] { "批量预检", "开始批量演示", "停止批量演示" })
+                        {
+                            var action = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
+                            var actionAt = action.TranslatePoint(new Point(0, 0), root);
+                            Assert.True(actionAt.Y >= batchAt.Y + batch.ActualHeight - 1, $"{caption} 应在横幅之下（{width}x{height}）");
+                            Assert.True(actionAt.X > previewAt.X, $"{caption} 应在右栏（{width}x{height}）");
+                            Assert.True(action.ActualWidth >= 100, $"{caption} 应放大为整栏宽，实际 {action.ActualWidth:F0}（{width}x{height}）");
+                            Assert.True(action.ActualHeight >= 44, $"{caption} 应放大，实际 {action.ActualHeight:F0}（{width}x{height}）");
+                            // The 330px paper column scrolls at the minimum viewport; at the design viewport the
+                            // enlarged run actions must be on screen without scrolling the column.
+                            if (width >= 1440)
+                                Assert.True(actionAt.Y + action.ActualHeight <= height, $"{caption} 应在首屏内（{width}x{height}）");
+                        }
+                        var batchStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
+                        Assert.False(batchStart.IsEnabled);
+                        Assert.Contains("请先批量预检", ToolTipService.GetToolTip(batchStart)?.ToString());
+                        Assert.False(Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "停止批量演示").IsEnabled);
+
+                        // The single-job controls fold away: collapsed by default so the preview keeps its height.
+                        Assert.True(singleAt.Y >= previewAt.Y + preview.ActualHeight - 1, $"单张图演示区应在预览下方（{width}x{height}）");
+                        // 220px is the floor at the 1160x720 minimum viewport with the single-job controls folded.
+                        Assert.True(preview.ActualHeight >= 220, $"预览画布在中栏应保留可读高度，实际 {preview.ActualHeight:F0}（{width}x{height}）");
+                        var singleExpander = Assert.IsType<Expander>(single);
+                        Assert.False(singleExpander.IsExpanded);
+                        singleExpander.IsExpanded = true;
+                        root.UpdateLayout();
+                        foreach (var caption in new[] { "进入预检", "开始本次演示", "暂停当前作业" })
+                        {
+                            var folded = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
+                            Assert.True(folded.ActualHeight <= 34, $"{caption} 应缩小，实际 {folded.ActualHeight:F0}（{width}x{height}）");
+                        }
+                        singleExpander.IsExpanded = false;
+                        root.UpdateLayout();
+
+                        if (!string.IsNullOrWhiteSpace(directory))
+                        {
+                            Directory.CreateDirectory(directory);
+                            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                            bitmap.Render(root);
+                            var encoder = new PngBitmapEncoder();
+                            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                            using var stream = File.Create(Path.Combine(directory, $"操作员-批量演示-{width}x{height}.png"));
+                            encoder.Save(stream);
+                        }
+                    }
+
+                    window.Close();
+                    controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                    result.SetResult();
+                }
+                catch (Exception error) { result.SetException(error); }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Selected_cards_and_the_active_pattern_source_are_visually_marked()
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+                vm.Operator.AddCurrentArtworkToBatchCommand.Execute(null);
+
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(1440, 920));
+                root.Arrange(new Rect(0, 0, 1440, 920));
+                root.UpdateLayout();
+
+                var selectedTint = (Color)ColorConverter.ConvertFromString("#EAF3FF")!;
+                static bool IsMarked(Button button) =>
+                    ((SolidColorBrush)button.Background).Color == (Color)ColorConverter.ConvertFromString("#EAF3FF")!;
+
+                // 内置图案：只有选中的那张带选中色，切一张后标记跟着走。
+                var patternCards = Descendants(root).OfType<Button>().Where(button => button.DataContext is PatternCard).ToArray();
+                Assert.Equal(vm.Operator.Patterns.Count, patternCards.Length);
+                Assert.Single(patternCards, IsMarked);
+                Assert.True(IsMarked(patternCards.Single(button => ReferenceEquals(button.DataContext, vm.Operator.SelectedPattern))));
+                Assert.Equal(vm.Operator.Patterns[0].Name, ((PatternCard)patternCards.Single(IsMarked).DataContext).Name);
+
+                // 播放清单：选中的槽位带选中色，其余不带。
+                var slotCards = Descendants(root).OfType<Button>().Where(button => button.DataContext is BatchPlaylistCard).ToArray();
+                Assert.Single(slotCards, IsMarked);
+                Assert.Same(vm.Operator.SelectedBatchItem, slotCards.Single(IsMarked).DataContext);
+
+                // 图案来源开关：当前来源带选中色。
+                var builtIn = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "内置图案");
+                var custom = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "自定义图案");
+                Assert.True(IsMarked(builtIn));
+                Assert.False(IsMarked(custom));
+
+                vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns[3]);
+                vm.Operator.SelectBatchItemCommand.Execute(vm.Operator.BatchPlaylistCards[0]);
+                root.UpdateLayout();
+
+                var movedCards = Descendants(root).OfType<Button>().Where(button => button.DataContext is PatternCard).ToArray();
+                Assert.Single(movedCards, IsMarked);
+                Assert.Equal(vm.Operator.Patterns[3].Name, ((PatternCard)movedCards.Single(IsMarked).DataContext).Name);
+                Assert.True(IsMarked(slotCards.Single(button => ReferenceEquals(button.DataContext, vm.Operator.SelectedBatchItem))));
+                Assert.Equal(selectedTint, ((SolidColorBrush)builtIn.Background).Color);
+
+                var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                    var bitmap = new RenderTargetBitmap(1440, 920, 96, 96, PixelFormats.Pbgra32);
+                    bitmap.Render(root);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(directory, "操作员-选中态-1440x920.png"));
+                    encoder.Save(stream);
+                }
+
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    private static FrameworkElement Named(DependencyObject root, string automationId) =>
+        Descendants(root).OfType<FrameworkElement>().Single(element => AutomationProperties.GetAutomationId(element) == automationId);
+
     [Theory]
     [InlineData("轴状态", "真实控制器快照", 1440, 920)]
     [InlineData("轴状态", "真实控制器快照", 1160, 720)]
-    [InlineData("轴设置", "机器连接与轴映射", 1440, 920)]
-    [InlineData("轴设置", "机器连接与轴映射", 1160, 720)]
     [InlineData("伺服回零", "伺服本身回零", 1440, 920)]
     [InlineData("伺服回零", "伺服本身回零", 1160, 720)]
-    [InlineData("手动动作", "受控点动", 1440, 920)]
-    [InlineData("手动动作", "受控点动", 1160, 720)]
+    [InlineData("手动动作", "按住式点动与定位", 1440, 920)]
+    [InlineData("手动动作", "按住式点动与定位", 1160, 720)]
     [InlineData("机构标定", "保存机构标定", 1440, 920)]
     [InlineData("机构标定", "保存机构标定", 1160, 720)]
     [InlineData("工艺配方", "实际参与预检与规划的配方", 1440, 920)]
@@ -345,6 +652,96 @@ public sealed class MainWindowRenderingTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task Manual_motion_page_renders_hold_buttons_targets_and_travel_limits()
+    {
+        var result = new TaskCompletionSource();
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                const int width = 1440;
+                const int height = 920;
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                coordinator.ConnectAsync(CancellationToken.None).GetAwaiter().GetResult();
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+                vm.Engineer.EngineerTab = "手动动作";
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+
+                var tab = Descendants(root).OfType<TabItem>().Single(item => item.IsSelected && item.Header?.ToString() == "手动动作");
+                Assert.Equal("手动动作", tab.Header);
+
+                // The selected tab's content is hosted by the TabControl, not inside the TabItem, so scope the
+                // search to the engineer workspace (other pages are collapsed or not realized).
+                var workspace = Descendants(root).OfType<EngineerWorkspace>().Single();
+                var buttons = Descendants(workspace).OfType<Button>().ToArray();
+                var holdButtons = buttons
+                    .Where(button => button.Content?.ToString() is "JOG+" or "JOG−" or "按住定位")
+                    .ToArray();
+
+                Assert.Equal(6, holdButtons.Count(button => button.Content?.ToString() is "JOG+" or "JOG−"));
+                Assert.Equal(3, holdButtons.Count(button => button.Content?.ToString() == "按住定位"));
+                Assert.Equal(3, buttons.Count(button => button.Content?.ToString() == "停止"));
+
+                // Each axis carries its travel budget and its positioning target; both are two-decimal inputs.
+                var inputs = Descendants(workspace).OfType<TextBox>().ToArray();
+                Assert.Equal(6, inputs.Length);
+                Assert.All(inputs, input => Assert.Equal(2, DecimalField.GetDecimals(input)));
+
+                // The budget input sits above the JOG buttons, and the coordinate plus homing light are on the page.
+                var xColumn = holdButtons.Where(button => HoldAction.GetParameter(button).StartsWith('X')).First();
+                var xBudget = inputs.OrderBy(input => input.TransformToAncestor(workspace).Transform(new Point()).Y).First();
+                var xBudgetBottom = xBudget.TransformToAncestor(workspace).TransformBounds(new Rect(xBudget.RenderSize)).Bottom;
+                var jogTop = xColumn.TransformToAncestor(workspace).TransformBounds(new Rect(xColumn.RenderSize)).Top;
+                Assert.True(xBudgetBottom <= jogTop, $"budget input must sit above the jog buttons ({xBudgetBottom} > {jogTop})");
+                Assert.Equal(3, Descendants(workspace).OfType<System.Windows.Shapes.Ellipse>().Count());
+                Assert.Contains(Descendants(workspace).OfType<TextBlock>(), block => block.Text is "未回零" or "已回零");
+
+                // Every hold button is a press-and-hold control, not a click command.
+                Assert.All(holdButtons, button =>
+                {
+                    Assert.NotNull(HoldAction.GetBeginCommand(button));
+                    Assert.NotNull(HoldAction.GetEndCommand(button));
+                    Assert.False(string.IsNullOrWhiteSpace(HoldAction.GetParameter(button)));
+                });
+                Assert.Equal(["X-", "X+", "A-", "A+", "B-", "B+"], holdButtons
+                    .Where(button => button.Content?.ToString() is "JOG+" or "JOG−")
+                    .Select(HoldAction.GetParameter));
+
+                // The simulated controller reports every axis homed and both inputs have usable defaults, so the
+                // positioning buttons are ready to press (the disabled case is covered by the view-model tests).
+                var positioning = holdButtons.Where(button => button.Content?.ToString() == "按住定位").ToArray();
+                Assert.All(positioning, button => Assert.True(button.IsEnabled));
+                Assert.All(positioning, button => Assert.True(string.IsNullOrEmpty(button.ToolTip?.ToString())));
+
+                // The travel budget is on the page, so the operator sees the limit the press will honour.
+                Assert.Contains(Descendants(workspace).OfType<TextBlock>(), text => text.Text.Contains("点动最大步进"));
+
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    /// <summary>True when the element and every ancestor are visible; the window is never shown in these tests.</summary>
+    private static bool IsShown(DependencyObject element)
+    {
+        for (var current = element; current is not null; current = VisualTreeHelper.GetParent(current))
+            if (current is UIElement { Visibility: not Visibility.Visible }) return false;
+        return true;
     }
 
     private static IEnumerable<DependencyObject> Descendants(DependencyObject parent)

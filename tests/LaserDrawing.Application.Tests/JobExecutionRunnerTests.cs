@@ -12,7 +12,7 @@ public sealed class JobExecutionRunnerTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
         Assert.Equal(2, coordinator.TotalBlockCount);
         Assert.Equal(0, coordinator.CompletedBlockCount);
 
@@ -33,7 +33,7 @@ public sealed class JobExecutionRunnerTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), true, CancellationToken.None)).Passed);
+        Assert.True((await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0), Block(1)), CancellationToken.None)).Passed);
 
         var runner = new JobExecutionRunner(coordinator, TimeSpan.FromSeconds(1));
         runner.Start();

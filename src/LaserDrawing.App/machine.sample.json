@@ -40,7 +40,8 @@
       },
       "jog": {
         "speed": 100,
-        "stopMode": 2
+        "stopMode": 2,
+        "maxDistance": 1.0
       }
     },
     "a": {
@@ -67,7 +68,8 @@
       },
       "jog": {
         "speed": 20,
-        "stopMode": 2
+        "stopMode": 2,
+        "maxDistance": 1.0
       }
     },
     "b": {
@@ -94,7 +96,8 @@
       },
       "jog": {
         "speed": 20,
-        "stopMode": 2
+        "stopMode": 2,
+        "maxDistance": 1.0
       }
     }
   },

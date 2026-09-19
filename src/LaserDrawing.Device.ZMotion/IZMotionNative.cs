@@ -1,4 +1,4 @@
-using System.Text;
+﻿using System.Text;
 
 namespace LaserDrawing.Device.ZMotion;
 
@@ -44,4 +44,6 @@ public interface IZMotionNative
     int SingleDatum(IntPtr handle, int axis, int mode);
     int BusDatum(IntPtr handle, uint axis, uint mode);
     int SingleVmove(IntPtr handle, int axis, int direction);
+    int SingleMoveAbs(IntPtr handle, int axis, float position);
+    int SingleMove(IntPtr handle, int axis, float distance);
 }

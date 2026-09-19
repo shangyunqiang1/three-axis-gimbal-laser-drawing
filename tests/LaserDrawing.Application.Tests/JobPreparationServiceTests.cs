@@ -1,6 +1,8 @@
-using LaserDrawing.Application;
+﻿using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Domain;
+using LaserDrawing.Device.Simulator;
+using LaserDrawing.Import;
 
 namespace LaserDrawing.Application.Tests;
 
@@ -20,7 +22,7 @@ public sealed class JobPreparationServiceTests
         var planner = new RecordingPlanner(prepared);
         var service = new JobPreparationService(planner, coordinator, Model);
 
-        var result = await service.PrepareAndCheckAsync(prepared.Artwork, Setup, Recipe, true, CancellationToken.None);
+        var result = await service.PrepareAndCheckAsync(prepared.Artwork, Setup, Recipe, CancellationToken.None);
 
         Assert.Same(prepared, result.Prepared);
         Assert.True(result.Preflight.Passed);
@@ -38,7 +40,7 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, coordinator, Model);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, CancellationToken.None));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, CancellationToken.None));
 
         Assert.Equal("规划失败", exception.Message);
         Assert.Equal(1, planner.Calls);
@@ -56,7 +58,7 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, coordinator, Model);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, cancellation.Token));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token));
 
         Assert.Equal(1, planner.Calls);
         Assert.Equal(1, controller.ReadCount);
@@ -72,7 +74,7 @@ public sealed class JobPreparationServiceTests
         var planner = new BlockingPlanner();
         var service = new JobPreparationService(planner, coordinator, Model);
 
-        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, cancellation.Token);
+        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token);
         await planner.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(operation.IsCompleted);
 
@@ -93,7 +95,7 @@ public sealed class JobPreparationServiceTests
         using var cancellation = new CancellationTokenSource();
         var service = new JobPreparationService(new RecordingPlanner(Prepared()), coordinator, Model);
 
-        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, cancellation.Token);
+        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token);
         await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(controller.LastReadToken.CanBeCanceled);
 
@@ -113,12 +115,35 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, new JobCoordinator(controller, new PreflightService()), null);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, true, CancellationToken.None));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, CancellationToken.None));
 
         Assert.Contains("未加载有效的机构标定", exception.Message);
         Assert.Null(service.KinematicsModelVersion);
         Assert.Equal(0, planner.Calls);
         Assert.Equal(0, controller.ReadCount);
+    }
+
+    [Fact]
+    public async Task Structural_inverse_uses_the_controller_limits()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        // 控制器把 A/B 限位收紧到 ±1°：同一张图在默认限位下可解，现在必须按控制器现值失败，
+        // 且失败信息要报出控制器给出的数值，而不是本地默认的 ±38°/±25°。
+        controller.SoftLimits[EngineeringAxis.A] = (1, -1);
+        controller.SoftLimits[EngineeringAxis.B] = (1, -1);
+        var service = new JobPreparationService(new ArtworkPlanningService(), coordinator, null);
+        service.UpdateKinematics(new KinematicCalibration("p0-structure-v1", SchemaVersion: 2));
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "dh-v1");
+        var artwork = new ArtworkDocument("test", [[new(new(-100), new(0)), new(new(100), new(0))]], []);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            service.PrepareAndCheckAsync(artwork, setup, new Recipe("test", 120, .2), CancellationToken.None));
+
+        Assert.Contains("软限位", error.Message);
+        Assert.Contains("1.00", error.Message);
+        Assert.DoesNotContain("38", error.Message);
     }
 
     private static PreparedArtworkPlan Prepared()
@@ -193,7 +218,7 @@ public sealed class JobPreparationServiceTests
         public Task CancelAndClearAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
     }

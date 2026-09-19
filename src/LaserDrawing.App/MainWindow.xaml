@@ -7,6 +7,7 @@
         Background="#F6F8FC" FontFamily="Microsoft YaHei UI">
     <Window.Resources>
         <BooleanToVisibilityConverter x:Key="BoolToVisibility"/>
+        <local:SelectionMarkConverter x:Key="SelectionMark"/>
         <SolidColorBrush x:Key="Blue" Color="#0B63D9"/>
         <SolidColorBrush x:Key="Text" Color="#1B2B41"/>
         <SolidColorBrush x:Key="Muted" Color="#6C7C91"/>
@@ -34,6 +35,9 @@
             <Setter Property="MinHeight" Value="42"/>
             <Style.Triggers>
                 <Trigger Property="IsMouseOver" Value="True"><Setter Property="Background" Value="#0757C2"/></Trigger>
+                <!-- The explicit blue above outranks the theme's disabled setter, so a disabled primary button
+                     (empty playlist, batch owning the device) would otherwise still look clickable. -->
+                <Trigger Property="IsEnabled" Value="False"><Setter Property="Background" Value="#A9B4C2"/><Setter Property="BorderBrush" Value="#9AA6B5"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
             </Style.Triggers>
         </Style>
         <Style x:Key="FieldBox" TargetType="TextBox">
@@ -51,6 +55,15 @@
             <Setter Property="BorderThickness" Value="0"/>
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="Foreground" Value="#65778D"/>
+            <!-- The explicit Foreground above outranks the theme's disabled setter, so a disabled role button
+                 would otherwise look clickable. Show the reason too: disabled elements drop tooltips by default. -->
+            <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+            <Style.Triggers>
+                <Trigger Property="IsEnabled" Value="False">
+                    <Setter Property="Background" Value="#F2F4F7"/>
+                    <Setter Property="Foreground" Value="#A9B4C2"/>
+                </Trigger>
+            </Style.Triggers>
         </Style>
         <Style x:Key="SelectedRoleButton" TargetType="Button" BasedOn="{StaticResource RoleButton}">
             <Setter Property="Background" Value="#EAF3FF"/>
@@ -61,12 +74,15 @@
             <Setter Property="FontSize" Value="16"/>
             <Setter Property="Foreground" Value="{StaticResource Text}"/>
         </Style>
+        <!-- Hover only tints a card faintly, so it cannot answer "which one is selected?". Every selectable
+             control derives from this style and adds its own trigger carrying the app's selected treatment.
+             To copy that treatment onto another control, reuse these three setters. -->
+        <Style x:Key="SelectableCardButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}"/>
     </Window.Resources>
 
     <Grid>
         <Grid.RowDefinitions>
             <RowDefinition Height="64"/>
-            <RowDefinition Height="62"/>
             <RowDefinition Height="*"/>
             <RowDefinition Height="68"/>
         </Grid.RowDefinitions>
@@ -106,49 +122,70 @@
                     </Button>
                 </StackPanel>
                 <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
-                    <Ellipse Width="9" Height="9" Fill="{Binding Operator.ConnectionBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
-                    <TextBlock Text="{Binding Operator.ConnectionText}" Foreground="{Binding Operator.ConnectionBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,10,0"/>
-                    <TextBlock Text="{Binding CurrentIdentityText}" Foreground="#60738A" FontSize="11" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <!-- The six-cell status band moved here, folded into one wrapped line: the band cost 62px
+                         of page height and repeated the connection and controller facts shown at the left. -->
+                    <StackPanel VerticalAlignment="Center" Margin="0,0,12,0">
+                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                            <Ellipse Width="9" Height="9" Fill="{Binding Operator.ConnectionBrush}" VerticalAlignment="Center" Margin="0,0,7,0"/>
+                            <TextBlock Text="{Binding Operator.ConnectionText}" Foreground="{Binding Operator.ConnectionBrush}" FontWeight="SemiBold" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                            <TextBlock Foreground="#0B63D9" FontWeight="Bold" FontSize="11" VerticalAlignment="Center"><Run Text="作业状态 "/><Run Text="{Binding Operator.StateText, Mode=OneWay}"/></TextBlock>
+                        </StackPanel>
+                        <TextBlock Text="{Binding Operator.DeviceStatusCompact}" ToolTip="{Binding Operator.DeviceStatusSummary}" FontSize="10" Foreground="{StaticResource Muted}" TextWrapping="Wrap" MaxWidth="560" TextAlignment="Right" HorizontalAlignment="Right" Margin="0,3,0,0"/>
+                    </StackPanel>
                     <Button Content="连接" Padding="10,5" MinHeight="30" Command="{Binding Operator.ConnectCommand}"/>
                     <Button Content="刷新" Padding="10,5" MinHeight="30" Command="{Binding Operator.RefreshCommand}" Margin="5,0,0,0"/>
                 </StackPanel>
             </Grid>
         </Border>
 
-        <Border Grid.Row="1" Background="#FBFCFE" BorderBrush="#DCE4EE" BorderThickness="0,0,0,1" Padding="28,8">
-            <UniformGrid Columns="6">
-                <StackPanel><TextBlock Text="●  控制器" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.ControllerText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  X / A / B 坐标" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.CoordinateText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  伺服零点" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.HomeText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  激光控制" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.LaserText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  运动缓冲区" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.BufferText}" Foreground="{StaticResource Muted}" FontSize="11" Margin="16,2,0,0"/></StackPanel>
-                <StackPanel><TextBlock Text="●  作业状态" Foreground="{StaticResource Muted}"/><TextBlock Text="{Binding Operator.StateText}" Foreground="#0B63D9" FontWeight="Bold" FontSize="11" Margin="16,2,0,0"/><TextBlock Text="{Binding Operator.ExecutionProgressText}" Foreground="{StaticResource Muted}" FontSize="10" Margin="16,0,0,0"/></StackPanel>
-            </UniformGrid>
-        </Border>
-
-        <Grid Grid.Row="2">
+        <Grid Grid.Row="1">
             <ScrollViewer VerticalScrollBarVisibility="Disabled" HorizontalScrollBarVisibility="Disabled" Visibility="{Binding IsOperator, Converter={StaticResource BoolToVisibility}}">
                 <Grid Margin="28,22,28,18">
-                    <Grid.RowDefinitions><RowDefinition Height="68"/><RowDefinition Height="*"/></Grid.RowDefinitions>
-                    <Grid Grid.Row="0" Margin="90,0">
-                        <Grid.ColumnDefinitions><ColumnDefinition Width="1*"/><ColumnDefinition Width="55"/><ColumnDefinition Width="1*"/><ColumnDefinition Width="55"/><ColumnDefinition Width="1*"/></Grid.ColumnDefinitions>
-                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Border Width="38" Height="38" CornerRadius="19" Background="#0B63D9"><TextBlock Text="1" Foreground="White" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-                            <TextBlock Text="选择图案" Foreground="#0B63D9" FontSize="19" FontWeight="Bold" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                        </StackPanel>
-                        <Border Grid.Column="1" Height="1" Background="#CCD8E7" VerticalAlignment="Center"/>
-                        <StackPanel Grid.Column="2" Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Border Width="38" Height="38" CornerRadius="19" BorderBrush="#AAB8C8" BorderThickness="1" Background="White"><TextBlock Text="2" Foreground="#68798E" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-                            <TextBlock Text="纸面设置" Foreground="#3E5066" FontSize="19" FontWeight="Bold" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                        </StackPanel>
-                        <Border Grid.Column="3" Height="1" Background="#CCD8E7" VerticalAlignment="Center"/>
-                        <StackPanel Grid.Column="4" Orientation="Horizontal" HorizontalAlignment="Center">
-                            <Border Width="38" Height="38" CornerRadius="19" BorderBrush="#AAB8C8" BorderThickness="1" Background="White"><TextBlock Text="3" Foreground="#68798E" FontSize="20" HorizontalAlignment="Center" VerticalAlignment="Center"/></Border>
-                            <TextBlock Text="预检并开始" Foreground="#3E5066" FontSize="19" FontWeight="Bold" VerticalAlignment="Center" Margin="10,0,0,0"/>
-                        </StackPanel>
-                    </Grid>
+                    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+                    <!-- 批量演示横幅取代了原三步指示条：播放清单横跨整页，清单与开始按钮在两个视口下都常驻首屏。 -->
+                    <Border Grid.Row="0" AutomationProperties.AutomationId="BatchDemoPanel" Background="#F6F9FC" BorderBrush="#D7E7FA" BorderThickness="1" CornerRadius="5" Padding="10,6">
+                        <Grid>
+                            <Grid.ColumnDefinitions><ColumnDefinition Width="210"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0">
+                                <TextBlock Text="批量演示 · 播放清单" Style="{StaticResource CardTitle}"/>
+                                <TextBlock Text="逐张绘制；运行期间纸面输入与单张演示禁用。" Foreground="#718197" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding Operator.BatchPlaylistStatus}" FontSize="10" Foreground="#718197" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                <TextBlock Text="{Binding Operator.BatchProgressText}" FontSize="11" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,2,0,0"><TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+                            </StackPanel>
+                            <ScrollViewer Grid.Column="1" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Disabled" VerticalAlignment="Center" Margin="14,0">
+                                <ItemsControl ItemsSource="{Binding Operator.BatchPlaylistCards}">
+                                    <ItemsControl.ItemsPanel><ItemsPanelTemplate><StackPanel Orientation="Horizontal"/></ItemsPanelTemplate></ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate>
+                                            <Button Command="{Binding DataContext.Operator.SelectBatchItemCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Padding="4" Margin="0,0,6,0" ToolTip="{Binding Name}">
+                                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SelectableCardButton}"><Style.Triggers><DataTrigger Value="True"><DataTrigger.Binding><MultiBinding Converter="{StaticResource SelectionMark}"><Binding/><Binding Path="DataContext.Operator.SelectedBatchItem" RelativeSource="{RelativeSource AncestorType=Window}"/></MultiBinding></DataTrigger.Binding><Setter Property="Background" Value="#EAF3FF"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="BorderThickness" Value="2"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                                                <StackPanel Width="52">
+                                                    <Border Width="46" Height="50" CornerRadius="4" BorderBrush="#D5DFEA" BorderThickness="1" Background="White"><Canvas Width="46" Height="50"><Path Data="{Binding PreviewGeometry}" Stroke="#42617E" StrokeThickness="1.5" Fill="Transparent"/></Canvas></Border>
+                                                    <TextBlock Text="{Binding Position, StringFormat={}{0}}" FontSize="10" Foreground="#0B63D9" HorizontalAlignment="Center"/>
+                                                </StackPanel>
+                                            </Button>
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </ScrollViewer>
+                            <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                <UniformGrid Columns="5" Margin="0,0,0,6">
+                                    <Button Content="加入当前图形" Command="{Binding Operator.AddCurrentArtworkToBatchCommand}" Padding="4,3" FontSize="11" Margin="0,0,4,0"/>
+                                    <Button Content="删除所选" Command="{Binding Operator.RemoveBatchItemCommand}" Padding="4,3" FontSize="11" Margin="0,0,4,0"/>
+                                    <Button Content="上移" Command="{Binding Operator.MoveBatchItemUpCommand}" Padding="4,3" FontSize="11" Margin="0,0,4,0"/>
+                                    <Button Content="下移" Command="{Binding Operator.MoveBatchItemDownCommand}" Padding="4,3" FontSize="11" Margin="0,0,4,0"/>
+                                    <Button Content="清空" Command="{Binding Operator.ClearBatchCommand}" Padding="4,3" FontSize="11"/>
+                                </UniformGrid>
+                                <StackPanel Orientation="Horizontal">
+                                    <CheckBox Content="循环演示" IsChecked="{Binding Operator.BatchLoop}" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                                    <TextBlock Text="图间间隔(秒)" VerticalAlignment="Center" Foreground="#3E566F" FontSize="11" Margin="0,0,4,0"/>
+                                    <TextBox Text="{Binding Operator.BatchDwellSeconds, UpdateSourceTrigger=PropertyChanged}" Width="54" AutomationProperties.Name="图间间隔秒数" VerticalAlignment="Center"/>
+                                </StackPanel>
+                            </StackPanel>
+                        </Grid>
+                    </Border>
 
-                    <Grid Grid.Row="1">
+                    <Grid Grid.Row="1" Margin="0,12,0,0">
                         <Grid.ColumnDefinitions><ColumnDefinition Width="260"/><ColumnDefinition Width="*"/><ColumnDefinition Width="330"/></Grid.ColumnDefinitions>
                         <Border Background="White" BorderBrush="#D9E2ED" BorderThickness="1,1,0,1" Padding="16">
                             <Grid>
@@ -156,8 +193,12 @@
                                 <StackPanel Grid.Row="0">
                                     <TextBlock Text="图案来源" Style="{StaticResource CardTitle}" Margin="0,0,0,12"/>
                                     <Grid Margin="0,0,0,12"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                        <Button Grid.Column="0" Content="内置图案" Command="{Binding Operator.SelectPatternSourceCommand}" CommandParameter="内置图案" Padding="6,6"/>
-                                        <Button Grid.Column="1" Content="自定义图案" Command="{Binding Operator.SelectPatternSourceCommand}" CommandParameter="自定义图案" Padding="6,6"/>
+                                        <Button Grid.Column="0" Content="内置图案" Command="{Binding Operator.SelectPatternSourceCommand}" CommandParameter="内置图案" Padding="6,6">
+                                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SelectableCardButton}"><Style.Triggers><DataTrigger Binding="{Binding Operator.IsBuiltInPatternSource}" Value="True"><Setter Property="Background" Value="#EAF3FF"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="BorderThickness" Value="2"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                                        </Button>
+                                        <Button Grid.Column="1" Content="自定义图案" Command="{Binding Operator.SelectPatternSourceCommand}" CommandParameter="自定义图案" Padding="6,6">
+                                            <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SelectableCardButton}"><Style.Triggers><DataTrigger Binding="{Binding Operator.IsCustomPatternSource}" Value="True"><Setter Property="Background" Value="#EAF3FF"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="BorderThickness" Value="2"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                                        </Button>
                                     </Grid>
                                     <Button Content="导入 CAD 文件（DXF）" Click="ImportCad_Click" Style="{StaticResource PrimaryButton}" Margin="0,0,0,8" Visibility="{Binding Operator.IsCustomPatternSource, Converter={StaticResource BoolToVisibility}}"/>
                                     <TextBlock Text="{Binding Operator.ImportStatus}" Foreground="#718197" FontSize="11" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="{Binding Operator.IsCustomPatternSource, Converter={StaticResource BoolToVisibility}}"/>
@@ -169,6 +210,7 @@
                                         <ItemsControl.ItemTemplate>
                                             <DataTemplate>
                                                 <Button Command="{Binding DataContext.Operator.SelectPatternCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Padding="8" Margin="0,0,0,8" HorizontalContentAlignment="Stretch">
+                                                    <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SelectableCardButton}"><Style.Triggers><DataTrigger Value="True"><DataTrigger.Binding><MultiBinding Converter="{StaticResource SelectionMark}"><Binding/><Binding Path="DataContext.Operator.SelectedPattern" RelativeSource="{RelativeSource AncestorType=Window}"/></MultiBinding></DataTrigger.Binding><Setter Property="Background" Value="#EAF3FF"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="BorderThickness" Value="2"/></DataTrigger></Style.Triggers></Style></Button.Style>
                                                     <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="54"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
                                                         <Border Width="46" Height="50" CornerRadius="5" BorderBrush="#D5DFEA" BorderThickness="1" Background="#FAFCFF"><Canvas Width="46" Height="50"><Path Data="{Binding ThumbnailGeometry}" Stroke="#42617E" StrokeThickness="1.5" Fill="Transparent"/></Canvas></Border>
                                                         <StackPanel Grid.Column="1" Margin="8,1,0,1"><TextBlock Text="{Binding Name}" FontWeight="Bold" Foreground="#24364C"/><TextBlock Text="{Binding Points.Count, StringFormat={}{0} 个轨迹点}" FontSize="10" Foreground="#77889B" Margin="0,3,0,0"/><TextBlock Text="{Binding Recipe, StringFormat=推荐：{0}}" FontSize="10" Foreground="#0B63D9"/></StackPanel>
@@ -179,7 +221,25 @@
                                     </ItemsControl>
                                 </ScrollViewer>
                                 <Border Grid.Row="1" Background="#F1F7FF" BorderBrush="#D7E7FA" BorderThickness="1" Padding="12" VerticalAlignment="Top" Visibility="{Binding Operator.IsCustomPatternSource, Converter={StaticResource BoolToVisibility}}">
-                                    <TextBlock Text="请导入 ASCII DXF 图案。导入成功后，预览将显示解析后的轨迹；再核对纸面参数并进入预检。" TextWrapping="Wrap" Foreground="#536A83"/>
+                                    <StackPanel>
+                                        <TextBlock Text="请导入 ASCII DXF 图案。导入成功后，预览将显示解析后的轨迹；再核对纸面参数并进入预检。" TextWrapping="Wrap" Foreground="#536A83"/>
+                                        <Button Content="保存到图案库" Command="{Binding Operator.SaveCustomPatternCommand}" Margin="0,10,0,10"/>
+                                        <ItemsControl ItemsSource="{Binding Operator.CustomPatterns}">
+                                            <ItemsControl.ItemTemplate>
+                                                <DataTemplate>
+                                                    <Button Command="{Binding DataContext.Operator.SelectCustomPatternCommand, RelativeSource={RelativeSource AncestorType=Window}}" CommandParameter="{Binding}" Padding="8" Margin="0,0,0,8" HorizontalContentAlignment="Stretch">
+                                                        <Button.Style><Style TargetType="Button" BasedOn="{StaticResource SelectableCardButton}"><Style.Triggers><DataTrigger Value="True"><DataTrigger.Binding><MultiBinding Converter="{StaticResource SelectionMark}"><Binding/><Binding Path="DataContext.Operator.SelectedCustomPattern" RelativeSource="{RelativeSource AncestorType=Window}"/></MultiBinding></DataTrigger.Binding><Setter Property="Background" Value="#EAF3FF"/><Setter Property="BorderBrush" Value="#0B63D9"/><Setter Property="BorderThickness" Value="2"/></DataTrigger></Style.Triggers></Style></Button.Style>
+                                                        <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="54"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                                                            <Border Width="46" Height="50" CornerRadius="5" BorderBrush="#D5DFEA" BorderThickness="1" Background="#FAFCFF"><Canvas Width="46" Height="50"><Path Data="{Binding PreviewGeometry}" Stroke="#42617E" StrokeThickness="1.5" Fill="Transparent"/></Canvas></Border>
+                                                            <StackPanel Grid.Column="1" Margin="8,1,0,1"><TextBlock Text="{Binding Name}" FontWeight="Bold" Foreground="#24364C" TextTrimming="CharacterEllipsis"/><TextBlock Text="{Binding Detail}" FontSize="10" Foreground="#77889B" Margin="0,3,0,0" TextWrapping="Wrap"/></StackPanel>
+                                                        </Grid>
+                                                    </Button>
+                                                </DataTemplate>
+                                            </ItemsControl.ItemTemplate>
+                                        </ItemsControl>
+                                        <TextBlock Text="{Binding Operator.CustomPatternLibraryStatus}" FontSize="10" Foreground="#718197" TextWrapping="Wrap" Margin="0,4,0,0"/>
+                                        <Button Content="删除所选图案" Command="{Binding Operator.DeleteCustomPatternCommand}" HorizontalAlignment="Left" Margin="0,6,0,0"/>
+                                    </StackPanel>
                                 </Border>
                             </Grid>
                         </Border>
@@ -190,11 +250,22 @@
                                     <TextBlock FontSize="14" Foreground="#566A82"><Run Text="当前图形："/><Run Text="{Binding Operator.DrawingName, Mode=OneWay}" FontWeight="Bold" Foreground="#172C44"/></TextBlock>
                                     <TextBlock Text="{Binding Operator.DrawingSize}" Foreground="#74869B" FontSize="11" TextWrapping="Wrap" Margin="0,4,0,0"/>
                                 </StackPanel>
-                                <StackPanel DockPanel.Dock="Bottom" Margin="0,11,0,0">
-                                    <TextBlock Text="绘制轨迹 · 等比预览" Foreground="#3E566F" FontSize="11"/>
-                                    <TextBlock Text="{Binding Operator.TheoreticalDrawingDuration}" TextWrapping="Wrap" Foreground="#3E566F" FontSize="11" Margin="0,4,0,0"/>
+                                <StackPanel DockPanel.Dock="Bottom" Margin="0,9,0,0">
+                                    <TextBlock Foreground="#3E566F" FontSize="11" TextWrapping="Wrap"><Run Text="绘制轨迹 · 等比预览　"/><Run Text="{Binding Operator.TheoreticalDrawingDuration, Mode=OneWay}"/></TextBlock>
+                                    <Expander AutomationProperties.AutomationId="SingleDemoPanel" Header="单张图演示" Margin="0,6,0,0">
+                                        <Grid Margin="0,6,0,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" Content="进入预检" Command="{Binding Operator.PrecheckCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" Style="{StaticResource PrimaryButton}" MinHeight="32" FontSize="12" Margin="0,0,6,0"/>
+                                            <Button Grid.Column="1" Content="开始本次演示" Command="{Binding Operator.StartCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" Style="{StaticResource PrimaryButton}" MinHeight="32" FontSize="12" Margin="0,0,6,0"/>
+                                            <Button Grid.Column="2" Content="暂停当前作业" Command="{Binding Operator.PauseCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" MinHeight="32" FontSize="12"/>
+                                        </Grid>
+                                    </Expander>
+                                    <ItemsControl ItemsSource="{Binding Operator.Failures}" Margin="0,6,0,0"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Foreground="#C13D3D" TextWrapping="Wrap" Margin="0,2"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
+                                    <Border Background="#F1F7FF" BorderBrush="#D7E7FA" BorderThickness="1" Padding="10" Margin="0,6,0,0" Visibility="{Binding Operator.HasPrechecked, Converter={StaticResource BoolToVisibility}}">
+                                        <StackPanel><TextBlock Text="预检结果" FontWeight="Bold" Foreground="#0B63D9"/><TextBlock Text="{Binding Operator.Message}" TextWrapping="Wrap" Foreground="#536A83" FontSize="11" Margin="0,4,0,0"/></StackPanel>
+                                    </Border>
                                 </StackPanel>
-                                <Grid Background="#FCFDFF" ClipToBounds="True">
+                                <Grid AutomationProperties.AutomationId="PreviewSurface" Background="#FCFDFF" ClipToBounds="True">
                                     <Viewbox Stretch="Uniform" Margin="8">
                                         <Canvas Width="620" Height="500">
                                             <Rectangle Width="620" Height="500" Fill="White" Stroke="#D9E3EF"/>
@@ -214,21 +285,19 @@
                                 <StackPanel>
                                     <TextBlock Text="纸面设置" Style="{StaticResource CardTitle}"/>
                                     <TextBlock Text="请确认感光纸端正、正对设备基准方向。" Foreground="#718197" FontSize="11" Margin="0,6,0,15"/>
-                                    <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="纸面距离" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.PaperDistance, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="纸面距离" AutomationProperties.AutomationId="PaperDistanceInput"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
+                                    <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="纸面距离" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.PaperDistance, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="纸面距离" AutomationProperties.AutomationId="PaperDistanceInput" IsEnabled="{Binding Operator.IsManualControlEnabled}"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
                                     <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="ΔD（基座边至 X=0）" VerticalAlignment="Center" Foreground="#718197"/><TextBlock Grid.Column="1" Text="{Binding Operator.PaperDistanceCorrectionText}" VerticalAlignment="Center" FontWeight="SemiBold"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
                                     <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="有效距离 Dcorr" VerticalAlignment="Center" Foreground="#31506F"/><TextBlock Grid.Column="1" Text="{Binding Operator.CorrectedPaperDistanceText}" VerticalAlignment="Center" FontWeight="Bold" Foreground="#0B63D9"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
-                                    <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="W（宽度）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.Width, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="W（宽度）" AutomationProperties.AutomationId="PaperWidthInput"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
-                                    <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="H（高度）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.Height, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="H（高度）" AutomationProperties.AutomationId="PaperHeightInput"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
-                                    <Grid Margin="0,0,0,9"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="Xc（中心 X）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.CenterX, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="Xc（中心 X）" AutomationProperties.AutomationId="PaperCenterXInput"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
-                                    <Grid Margin="0,0,0,15"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="ΔZ（上下偏移）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.VerticalOffset, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="ΔZ（上下偏移）" AutomationProperties.AutomationId="PaperVerticalOffsetInput"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
-                                    <CheckBox Content="我已完成现场安全确认" IsChecked="{Binding Operator.OperatorConfirmed, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,12"/>
-                                    <Button Content="进入预检" Command="{Binding Operator.PrecheckCommand}" Style="{StaticResource PrimaryButton}"/>
-                                    <Button Content="开始本次演示" Command="{Binding Operator.StartCommand}" IsEnabled="{Binding Operator.CanStart}" Style="{StaticResource PrimaryButton}" Margin="0,8,0,0"/>
-                                    <Button Content="暂停当前作业" Command="{Binding Operator.PauseCommand}" IsEnabled="{Binding Operator.CanPause}" Margin="0,8,0,0"/>
-                                    <ItemsControl ItemsSource="{Binding Operator.Failures}" Margin="0,10,0,0"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Foreground="#C13D3D" TextWrapping="Wrap" Margin="0,2"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
-                                    <Border Background="#F1F7FF" BorderBrush="#D7E7FA" BorderThickness="1" Padding="10" Margin="0,12,0,0" Visibility="{Binding Operator.HasPrechecked, Converter={StaticResource BoolToVisibility}}">
-                                        <StackPanel><TextBlock Text="预检结果" FontWeight="Bold" Foreground="#0B63D9"/><TextBlock Text="{Binding Operator.Message}" TextWrapping="Wrap" Foreground="#536A83" FontSize="11" Margin="0,4,0,0"/></StackPanel>
-                                    </Border>
+                                    <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="W（宽度）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.Width, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="W（宽度）" AutomationProperties.AutomationId="PaperWidthInput" IsEnabled="{Binding Operator.IsManualControlEnabled}"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
+                                    <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="H（高度）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.Height, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="H（高度）" AutomationProperties.AutomationId="PaperHeightInput" IsEnabled="{Binding Operator.IsManualControlEnabled}"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
+                                    <Grid Margin="0,0,0,6"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="Xc（中心 X）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.CenterX, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="Xc（中心 X）" AutomationProperties.AutomationId="PaperCenterXInput" IsEnabled="{Binding Operator.IsManualControlEnabled}"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
+                                    <Grid Margin="0,0,0,10"><Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="110"/><ColumnDefinition Width="36"/></Grid.ColumnDefinitions><TextBlock Text="ΔZ（上下偏移）" VerticalAlignment="Center"/><TextBox Grid.Column="1" Text="{Binding Operator.VerticalOffset, UpdateSourceTrigger=PropertyChanged}" Style="{StaticResource FieldBox}" AutomationProperties.Name="ΔZ（上下偏移）" AutomationProperties.AutomationId="PaperVerticalOffsetInput" IsEnabled="{Binding Operator.IsManualControlEnabled}"/><TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="8,0,0,0"/></Grid>
+                                    <Border Height="1" Background="#DCE4EE" Margin="0,4,0,12"/>
+                                    <TextBlock Text="批量演示" Style="{StaticResource CardTitle}"/>
+                                    <TextBlock Text="{Binding Operator.BatchPrecheckMessage}" TextWrapping="Wrap" Foreground="#718197" FontSize="11" Margin="0,6,0,0"><TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
+                                    <Button Content="批量预检" Command="{Binding Operator.PrecheckBatchCommand}" MinHeight="46" Margin="0,8,0,0"/>
+                                    <Button Content="开始批量演示" Command="{Binding Operator.StartBatchCommand}" Style="{StaticResource PrimaryButton}" MinHeight="46" FontSize="15" ToolTip="{Binding Operator.StartBatchBlocker}" ToolTipService.ShowOnDisabled="True" Margin="0,8,0,0"/>
+                                    <Button Content="停止批量演示" Command="{Binding Operator.StopBatchCommand}" MinHeight="46" FontSize="15" Margin="0,8,0,0"/>
                                     <Button Content="工程设置" Command="{Binding EngineerCommand}" Foreground="#0B63D9" BorderThickness="0" Background="Transparent" Margin="0,12,0,0"/>
                                 </StackPanel>
                             </ScrollViewer>
@@ -286,7 +355,7 @@
             </ScrollViewer>
         </Grid>
 
-        <Border Grid.Row="3" Background="#FFFDF8" BorderBrush="#E7C66C" BorderThickness="0,1,0,0" Padding="28,12">
+        <Border Grid.Row="2" Background="#FFFDF8" BorderBrush="#E7C66C" BorderThickness="0,1,0,0" Padding="28,12">
             <Grid><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <StackPanel VerticalAlignment="Center" Margin="0,0,16,0"><TextBlock Text="软件停止依赖通信与控制器执行，不能替代急停或安全停止。" Foreground="#71531A" TextWrapping="Wrap"/><TextBlock Text="{Binding Operator.Message}" ToolTip="{Binding Operator.Message}" TextTrimming="CharacterEllipsis" Foreground="#0B63D9" FontSize="12" Margin="0,3,0,0"/></StackPanel>
                 <Button Grid.Column="1" Content="软件停止（非急停）" Command="{Binding Operator.StopCommand}" Foreground="#B33C3C" BorderBrush="#D45B5B" Padding="18,7"/>

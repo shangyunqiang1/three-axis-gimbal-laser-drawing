@@ -123,7 +123,7 @@ public sealed record ZMotionOptions
         var profile = Engineering?.ForAxis(axis).Jog;
         if (profile is null)
             throw new InvalidOperationException($"{axis} 轴缺少点动参数。请在 machine.json 中填写 engineering.{AxisPropertyName(axis)}.jog。");
-        profile.Validate(axis);
+        profile.Validate(axis, AxisPropertyName(axis));
         return profile;
     }
 
@@ -200,10 +200,20 @@ public sealed record AxisJogProfile
 {
     public float Speed { get; init; }
     public int StopMode { get; init; } = 2;
+    /// <summary>
+    /// Initial travel budget of one hold-to-run press, in the axis's engineering unit (mm for X, degrees for A/B).
+    /// It bounds both JOG and positioning and is offered to the operator as the starting value of the per-axis
+    /// input; zero or negative means "not configured" and the operator input falls back to its own default.
+    /// The value actually enforced always comes from the operator input, so the axis can never run unbounded.
+    /// </summary>
+    public float MaxDistance { get; init; }
 
-    public void Validate(EngineeringAxis axis)
+    public void Validate(EngineeringAxis axis, string axisPropertyName = "x")
     {
         if (!float.IsFinite(Speed) || Speed <= 0 || StopMode < 0)
             throw new InvalidOperationException($"{axis} 轴点动参数无效。速度必须为正，停止模式必须非负。" );
+        if (!float.IsFinite(MaxDistance) || MaxDistance < 0)
+            throw new InvalidOperationException(
+                $"{axis} 轴点动最大步进距离无效：machine.json 的 engineering.{axisPropertyName}.jog.maxDistance 不得为负（本轴单位；0 或不配置表示由界面输入决定）。" );
     }
 }

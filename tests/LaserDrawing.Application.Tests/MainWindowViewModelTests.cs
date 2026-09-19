@@ -1,4 +1,4 @@
-using LaserDrawing.Import;
+﻿using LaserDrawing.Import;
 using System.IO;
 using System.Text.Json;
 using LaserDrawing.App;
@@ -70,8 +70,7 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
-        { Operator = { OperatorConfirmed = true } };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
 
         typeof(OperatorViewModel).GetProperty(property)!.SetValue(viewModel.Operator, "1,2");
 
@@ -89,7 +88,7 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
-        { Operator = { OperatorConfirmed = true, Width = "400", Height = "400", SegmentTolerance = "0.2" } };
+        { Operator = { Width = "400", Height = "400", SegmentTolerance = "0.2" } };
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
         try
         {
@@ -116,7 +115,7 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         using var model = new BlockingModel();
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, model)) { Operator = { OperatorConfirmed = true } };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, model));
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         try
         {
@@ -155,7 +154,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { DrawingSpeed = value, OperatorConfirmed = true } };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { DrawingSpeed = value } };
         Assert.Contains("参数有效", viewModel.Operator.TheoreticalDrawingDuration);
         Assert.NotEmpty(viewModel.Operator.CurrentRecipe.Validate());
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -169,7 +168,7 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { OperatorConfirmed = true } };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
         var notifications = 0;
         viewModel.Operator.StartCommand.CanExecuteChanged += (_, _) => notifications++;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -197,9 +196,9 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(viewModel.IsOperator);
         Assert.Equal(5, viewModel.Operator.Patterns.Count);
-        Assert.Equal(7, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Equal(6, viewModel.Engineer.EngineerTabs.Count);
+        Assert.DoesNotContain("轴设置", viewModel.Engineer.EngineerTabs);
         Assert.Equal(3, viewModel.Operator.Recipes.Count);
-        Assert.False(viewModel.Operator.OperatorConfirmed);
         Assert.Equal(11, viewModel.Operator.Patterns[0].Points.Count);
         Assert.Equal(viewModel.Operator.Patterns[0].Points.Max(point => point.V.Value), viewModel.Operator.Patterns[0].Points[0].V.Value);
         Assert.Contains("理论绘制时长", viewModel.Operator.TheoreticalDrawingDuration);
@@ -215,11 +214,13 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.IsEngineer);
         Assert.Equal("机构标定", viewModel.Engineer.EngineerTab);
         Assert.Contains("保存", viewModel.Engineer.EngineerTabDescription);
-        Assert.Equal(10, viewModel.Engineer.EngineerDetailRows.Count);
+        Assert.Equal(9, viewModel.Engineer.EngineerDetailRows.Count);
         foreach (var tab in viewModel.Engineer.EngineerTabs)
         {
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
-            Assert.Equal(tab == "机构标定" ? 10 : 4, viewModel.Engineer.EngineerDetailRows.Count);
+            // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none.
+            var expected = tab switch { "机构标定" => 9, "手动动作" => 0, _ => 4 };
+            Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
         viewModel.Operator.SelectRecipeCommand.Execute("精细");
@@ -241,7 +242,179 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Engineering_and_maintenance_workspaces_require_idle_axes_and_an_empty_buffer()
+    public async Task Hold_buttons_need_a_connected_engineer_and_positioning_needs_homing()
+    {
+        var controller = new FlakyMotionController { Homed = false };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+
+        // Jog is available without homing; positioning is not, and the reason is readable.
+        Assert.True(viewModel.Engineer.CanJogX);
+        Assert.False(viewModel.Engineer.CanPositionX);
+        Assert.Contains("未回零", viewModel.Engineer.PositionBlockerX);
+        Assert.Equal("未回零", viewModel.Engineer.XAxisHomingText);
+        // The budget input starts from the configuration value, and the target from zero, both with two decimals.
+        Assert.Equal("20.00", viewModel.Engineer.JogMaxStepX);
+        Assert.Equal("0.00", viewModel.Engineer.PositionTargetX);
+
+        controller.Homed = true;
+        await coordinator.RefreshAsync(CancellationToken.None);
+        viewModel.Engineer.PositionTargetX = "12.5";
+        Assert.True(viewModel.Engineer.CanPositionX);
+        Assert.Equal("", viewModel.Engineer.PositionBlockerX);
+        Assert.Equal("已回零", viewModel.Engineer.XAxisHomingText);
+
+        // An unusable target keeps the button disabled with an actionable reason.
+        viewModel.Engineer.PositionTargetX = "1,5";
+        Assert.False(viewModel.Engineer.CanPositionX);
+        Assert.Contains("目标坐标", viewModel.Engineer.PositionBlockerX);
+
+        // Leaving the engineer role takes the whole manual page away.
+        viewModel.CurrentRole = "演示操作员";
+        Assert.False(viewModel.Engineer.CanJogX);
+        Assert.Contains("设备工程师", viewModel.Engineer.HoldMotionBlocker);
+    }
+
+    [Fact]
+    public async Task Pressing_and_releasing_a_jog_button_moves_and_stops_the_axis()
+    {
+        var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+
+        await viewModel.Engineer.PressHoldMotionAsync("X+");
+
+        // The press asks the controller for exactly the step the input shows — here the configured 20.00.
+        Assert.Equal([(EngineeringAxis.X, 20d)], controller.Jogs);
+        Assert.True(viewModel.Engineer.IsHoldMotionActive);
+        Assert.Contains("按住动作", viewModel.Operator.Message);
+        Assert.Contains("按相对定位移动 20.00 mm", viewModel.Operator.Message);
+        // The held axis keeps its own button usable so its release is never swallowed; the others lock out.
+        Assert.True(viewModel.Engineer.CanJogX);
+        Assert.False(viewModel.Engineer.CanJogA);
+        Assert.Contains("已有按住动作未结束", viewModel.Engineer.HoldMotionBlocker);
+
+        controller.Advance(EngineeringAxis.X, 3);
+        await coordinator.RefreshAsync(CancellationToken.None);
+        viewModel.Engineer.Refresh();
+        Assert.Contains("已移动 3.000 mm", viewModel.Engineer.HoldMotionText);
+
+        await viewModel.Engineer.ReleaseHoldMotionAsync("已松开按钮");
+
+        Assert.False(viewModel.Engineer.IsHoldMotionActive);
+        Assert.Equal([EngineeringAxis.X], controller.AxisStops);
+        await WaitUntilAsync(() => viewModel.Engineer.HoldMotionLastResult.Contains("点动已停止"), "hold stop must be reported");
+        Assert.True(viewModel.Engineer.CanJogA);
+    }
+
+    [Fact]
+    public async Task A_zero_or_missing_budget_keeps_the_press_disabled_or_refused()
+    {
+        var controller = new FlakyMotionController { MaxJogDistance = 0 };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+
+        // No configured value: the input offers the default 1.00 rather than refusing the press.
+        Assert.Equal("1.00", viewModel.Engineer.JogMaxStepX);
+
+        viewModel.Engineer.JogMaxStepX = "0";
+        Assert.False(viewModel.Engineer.CanJogX);
+        Assert.Contains("不会移动", viewModel.Engineer.JogBlockerX);
+
+        await viewModel.Engineer.PressHoldMotionAsync("X+");
+
+        Assert.Empty(controller.Jogs);
+        Assert.False(viewModel.Engineer.IsHoldMotionActive);
+        await WaitUntilAsync(() => viewModel.Operator.Message.Contains("不会移动"), "the zero budget must be reported");
+
+        // A budget the operator types replaces the configuration value for this press.
+        viewModel.Engineer.JogMaxStepX = "2.5";
+        await viewModel.Engineer.PressHoldMotionAsync("X+");
+        Assert.Single(controller.Jogs);
+        Assert.Equal(2.5, coordinator.HoldMotion.MaxDistance, 3);
+    }
+
+    [Fact]
+    public async Task Reaching_the_max_step_distance_stops_the_press_and_reports_it()
+    {
+        var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+
+        await viewModel.Engineer.PressHoldMotionAsync("X+");
+        // The controller runs the axis to the offset the press was given and stops there by itself.
+        controller.Advance(EngineeringAxis.X, 20, moving: false);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        // The step is used up: the press is over, the axis is stopped, and the operator is told why.
+        Assert.False(viewModel.Engineer.IsHoldMotionActive);
+        Assert.Equal([EngineeringAxis.X], controller.AxisStops);
+        await WaitUntilAsync(() => viewModel.Engineer.HoldMotionLastResult.Contains("已达点动最大步进距离"), "limit stop must be reported");
+        Assert.Contains("松开按钮后可重新按住继续", viewModel.Engineer.HoldMotionLastResult);
+    }
+
+    [Fact]
+    public async Task Positioning_press_is_refused_on_an_unhomed_axis_and_accepted_once_homed()
+    {
+        var controller = new FlakyMotionController { Homed = false };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+
+        await viewModel.Engineer.PressHoldMotionAsync("X");
+
+        Assert.Empty(controller.Moves);
+        await WaitUntilAsync(() => viewModel.Operator.Message.Contains("未回零，拒绝定位"), "unhomed positioning must be refused");
+
+        controller.Homed = true;
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        // The target input defaults to 0.00, which is where the axis already is: the press says so instead of moving.
+        await viewModel.Engineer.PressHoldMotionAsync("X");
+        Assert.Empty(controller.Moves);
+        await WaitUntilAsync(() => viewModel.Engineer.HoldMotionLastResult.Contains("已在目标位置"), "an at-target press must be reported");
+
+        // An unusable target keeps the button disabled with an actionable reason.
+        viewModel.Engineer.PositionTargetX = "abc";
+        Assert.False(viewModel.Engineer.CanPositionX);
+        Assert.Contains("目标坐标", viewModel.Engineer.PositionBlockerX);
+
+        viewModel.Engineer.PositionTargetX = "12.5";
+        await viewModel.Engineer.PressHoldMotionAsync("X");
+
+        Assert.Equal([(EngineeringAxis.X, 12.5d)], controller.Moves);
+        Assert.True(viewModel.Engineer.IsHoldMotionActive);
+        Assert.Contains("定位 → 12.50 mm", viewModel.Operator.Message);
+
+        controller.Advance(EngineeringAxis.X, 12.5);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.False(viewModel.Engineer.IsHoldMotionActive);
+        await WaitUntilAsync(() => viewModel.Engineer.HoldMotionLastResult.Contains("已到达目标"), "arrival must be reported");
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition, string because)
+    {
+        var deadline = DateTime.UtcNow + TimeSpan.FromSeconds(5);
+        while (DateTime.UtcNow < deadline)
+        {
+            if (condition()) return;
+            await Task.Delay(10);
+        }
+        Assert.True(condition(), because);
+    }
+
+    [Fact]
+    public async Task Engineering_and_maintenance_workspaces_require_a_connected_idle_controller()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -269,10 +442,17 @@ public sealed class MainWindowViewModelTests
         await controller.PreloadAsync(block, CancellationToken.None);
         await coordinator.RefreshAsync(CancellationToken.None);
 
-        Assert.False(viewModel.CanEnterRestrictedWorkspace);
+        // A queued block must not lock the pages out: the engineer has to get in to clear it, and every
+        // engineering action stays gated by the coordinator instead.
+        Assert.True(viewModel.CanEnterRestrictedWorkspace);
         viewModel.SelectRoleCommand.Execute("维护管理员");
-        Assert.True(viewModel.IsOperator);
-        Assert.Contains("运动缓冲不为空", viewModel.Operator.Message);
+        Assert.True(viewModel.IsAdministrator);
+
+        // Moving axes still block navigation.
+        await controller.StartPreloadedAsync(0, CancellationToken.None);
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.False(viewModel.CanEnterRestrictedWorkspace);
+        Assert.Contains("正在运动", viewModel.RestrictedWorkspaceSwitchBlocker);
     }
 
     [Fact]
@@ -298,6 +478,76 @@ public sealed class MainWindowViewModelTests
         {
             if (File.Exists(settingsPath)) File.Delete(settingsPath);
         }
+    }
+
+    [Fact]
+    public async Task Debug_override_switches_a_restricted_role_without_requesting_a_password()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "LaserDrawingTests", Guid.NewGuid().ToString("N"), "access-control.json");
+        try
+        {
+            await using var controller = new SimulatedMotionController();
+            var coordinator = new JobCoordinator(controller, new PreflightService());
+            var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                accessControl: new AccessControlService(path),
+                allowRestrictedWorkspaceNavigation: true);
+
+            var passwordRequests = 0;
+            viewModel.PasswordRequired += _ => passwordRequests++;
+
+            viewModel.SelectRoleCommand.Execute("设备工程师");
+
+            Assert.True(viewModel.IsEngineer);
+            Assert.Equal(0, passwordRequests);
+            Assert.Contains("调试放行", viewModel.Operator.Message);
+        }
+        finally
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public async Task Restricted_roles_still_request_a_password_when_the_debug_override_is_off()
+    {
+        var path = Path.Combine(Path.GetTempPath(), "LaserDrawingTests", Guid.NewGuid().ToString("N"), "access-control.json");
+        try
+        {
+            await using var controller = new SimulatedMotionController();
+            var coordinator = new JobCoordinator(controller, new PreflightService());
+            await coordinator.ConnectAsync(CancellationToken.None);
+            var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                accessControl: new AccessControlService(path));
+
+            string? requested = null;
+            viewModel.PasswordRequired += role => requested = role;
+
+            viewModel.SelectRoleCommand.Execute("设备工程师");
+
+            Assert.False(viewModel.IsEngineer);
+            Assert.Equal(UserRoles.Engineer, requested);
+        }
+        finally
+        {
+            var directory = Path.GetDirectoryName(path)!;
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
+    }
+
+    [Fact]
+    public void Debug_override_file_is_parsed_but_applied_only_in_debug_builds()
+    {
+        var settings = DebugSettings.Parse("{ \"allowRestrictedWorkspaceNavigation\": true }");
+
+        Assert.True(settings.AllowRestrictedWorkspaceNavigation);
+#if DEBUG
+        Assert.True(settings.IsRestrictedWorkspaceNavigationAllowed);
+#else
+        Assert.False(settings.IsRestrictedWorkspaceNavigationAllowed);
+#endif
     }
 
     [Fact]
@@ -327,23 +577,116 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Saving_machine_configuration_persists_the_ip_when_online_apply_is_unavailable()
+    public async Task Saving_laser_configuration_does_not_change_axis_configuration()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
-        var source = JsonSerializer.Serialize(new ZMotionOptions { ControllerIp = "192.168.0.9" });
-        var store = new InMemoryTextFileStore("machine.json", source);
+        var sourceOptions = new ZMotionOptions
+        {
+            ControllerIp = "192.168.0.9",
+            XAxis = 0,
+            AAxis = 1,
+            BAxis = 2,
+            LaserOutput = 3,
+            LaserActiveHigh = true
+        };
+        var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(sourceOptions));
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
             machineConfigurationPath: "machine.json", textFileStore: store,
             machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
-        viewModel.ConfigurationEditor.Draft.ControllerIp = "192.168.0.1";
+        viewModel.ConfigurationEditor.Draft.ControllerIp = "10.0.0.88";
+        viewModel.ConfigurationEditor.Draft.XAxis = 2;
+        viewModel.ConfigurationEditor.Draft.LaserOutput = 7;
+        viewModel.ConfigurationEditor.Draft.LaserActiveHigh = false;
 
-        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveCommand).ExecuteAsync(null);
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
 
-        Assert.Equal("192.168.0.1", ZMotionOptions.Parse(store.Contents).ControllerIp);
-        Assert.Contains("已保存到 machine.json", viewModel.ConfigurationEditor.Status);
-        Assert.Contains("未在线应用", viewModel.ConfigurationEditor.Status);
+        var saved = ZMotionOptions.Parse(store.Contents);
+        Assert.Equal("192.168.0.9", saved.ControllerIp);
+        Assert.Equal(0, saved.XAxis);
+        Assert.Equal(1, saved.AAxis);
+        Assert.Equal(2, saved.BAxis);
+        Assert.Equal(7, saved.LaserOutput);
+        Assert.False(saved.LaserActiveHigh);
+        Assert.Contains("未向控制器写入任何轴参数", viewModel.ConfigurationEditor.Status);
+    }
+
+    [Fact]
+    public async Task Saving_laser_configuration_applies_immediately_and_refreshes_the_summary()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var source = JsonSerializer.Serialize(new ZMotionOptions
+        {
+            ControllerIp = "192.168.0.9",
+            LaserOutput = 0,
+            LaserActiveHigh = true
+        });
+        var store = new InMemoryTextFileStore("machine.json", source);
+        var configuration = new MachineConfigurationSummary(
+            "ECI3428", "test", 0, 1, 2, 0, true, 512, 0, true);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineOptions: configuration,
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.LaserOutput = 7;
+        viewModel.ConfigurationEditor.Draft.LaserActiveHigh = false;
+        viewModel.Engineer.EngineerTab = "激光控制";
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
+
+        Assert.Contains("即时生效", viewModel.ConfigurationEditor.Status);
+        Assert.NotNull(viewModel.MachineConfiguration);
+        Assert.Equal(7, viewModel.MachineConfiguration.LaserOutput);
+        Assert.False(viewModel.MachineConfiguration.LaserActiveHigh);
+        Assert.Contains("输出 7", viewModel.Engineer.EngineerConfigurationText);
+        Assert.Equal(7, ZMotionOptions.Parse(store.Contents).LaserOutput);
+    }
+
+    [Fact]
+    public async Task Ttl_save_never_claims_a_controller_side_effect_without_a_session()
+    {
+        // Never connected: only the local running configuration can have been updated.
+        var offlineController = new FlakyMotionController();
+        var offlineCoordinator = new JobCoordinator(offlineController, new PreflightService());
+        var offlineStore = new InMemoryTextFileStore("machine.json",
+            JsonSerializer.Serialize(new ZMotionOptions { ControllerIp = "192.168.0.9", LaserOutput = 0, LaserActiveHigh = true }));
+        var offline = new MainWindowViewModel(offlineCoordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), offlineCoordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: offlineStore,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        offline.ConfigurationEditor.Draft.LaserOutput = 7;
+
+        await ((AsyncCommand)offline.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
+
+        Assert.Contains("连接后按新配置输出", offline.ConfigurationEditor.Status);
+        Assert.DoesNotContain("已在控制器上即时生效", offline.ConfigurationEditor.Status);
+        Assert.Equal(7, ZMotionOptions.Parse(offlineStore.Contents).LaserOutput);
+
+        // Session lost after a successful connection: engineering actions are refused, and the report
+        // must say so rather than claim the new mapping reached the controller.
+        var lostController = new FlakyMotionController();
+        var lostCoordinator = new JobCoordinator(lostController, new PreflightService());
+        await lostCoordinator.ConnectAsync(CancellationToken.None);
+        lostController.FailRead = true;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => lostCoordinator.RefreshAsync(CancellationToken.None));
+        Assert.Equal(JobState.Unknown, lostCoordinator.State);
+        var lostStore = new InMemoryTextFileStore("machine.json",
+            JsonSerializer.Serialize(new ZMotionOptions { ControllerIp = "192.168.0.9", LaserOutput = 0, LaserActiveHigh = true }));
+        var lost = new MainWindowViewModel(lostCoordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), lostCoordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: lostStore,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        lost.ConfigurationEditor.Draft.LaserOutput = 7;
+
+        await ((AsyncCommand)lost.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
+
+        Assert.Contains("即时生效被拒绝", lost.ConfigurationEditor.Status);
+        Assert.DoesNotContain("已在控制器上即时生效", lost.ConfigurationEditor.Status);
+        Assert.Equal(7, ZMotionOptions.Parse(lostStore.Contents).LaserOutput);
     }
 
     [Fact]
@@ -428,21 +771,19 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Changed_confirmation_cannot_restore_an_outdated_precheck_result()
+    public async Task Paper_edit_during_the_device_read_cannot_restore_an_outdated_precheck_result()
     {
         await using var controller = new BlockingSnapshotController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.BlockReads = true;
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
-        {
-            Operator = { OperatorConfirmed = true }
-        };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
 
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
-        viewModel.Operator.OperatorConfirmed = false;
+        // 任何纸面编辑都必须让在途预检结果作废（设备读回期间同样成立）。
+        viewModel.Operator.Width = "300";
         controller.ReleaseRead();
         await precheck;
 
@@ -473,6 +814,375 @@ public sealed class MainWindowViewModelTests
         Assert.False(command.IsExecuting);
     }
 
+    [Fact]
+    public async Task Builtin_patterns_all_recommend_the_demo_recipe()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+
+        Assert.Equal(5, viewModel.Operator.Patterns.Count);
+        Assert.All(viewModel.Operator.Patterns, pattern => Assert.Equal("演示", pattern.Recipe));
+
+        // Selecting any built-in pattern must land on the demo recipe, whatever was selected before.
+        foreach (var pattern in viewModel.Operator.Patterns)
+        {
+            viewModel.Operator.SelectRecipeCommand.Execute("精细");
+            viewModel.Operator.SelectPatternCommand.Execute(pattern);
+            Assert.Equal("演示", viewModel.Operator.SelectedRecipeName);
+        }
+    }
+
+    [Fact]
+    public async Task Saved_custom_pattern_survives_a_restart_and_still_re_tessellates()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var store = CreateEmptyLibrary();
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n");
+            var first = CreateOperator(coordinator, store);
+            await first.ImportCadAsync(path);
+            var importedPoints = first.PreviewPoints.Count;
+            Assert.True(first.CanSaveCustomPattern, first.Message);
+
+            await ((AsyncCommand)first.SaveCustomPatternCommand).ExecuteAsync();
+
+            var card = Assert.Single(first.CustomPatterns);
+            Assert.Equal(Path.GetFileName(path), card.Name);
+
+            // The source file is gone; only the stored DXF text can drive planning from here on.
+            File.Delete(path);
+
+            var second = CreateOperator(coordinator, store);
+            var restored = Assert.Single(second.CustomPatterns);
+            second.SelectCustomPatternCommand.Execute(restored);
+            Assert.Equal("自定义图案", second.PatternSource);
+            Assert.Equal(Path.GetFileName(path), second.DrawingName);
+            Assert.Equal(importedPoints, second.PreviewPoints.Count);
+
+            // 精细 halves the budget, so the coarse first-pass tessellation has to be recomputed from
+            // the stored text: that only works when the text round-tripped byte for byte.
+            second.SelectRecipeCommand.Execute("精细");
+            second.Width = "400";
+            second.Height = "400";
+            await ((AsyncCommand)second.PrecheckCommand).ExecuteAsync();
+
+            Assert.True(second.CanStart, string.Join(" ", second.Failures));
+            Assert.True(second.PreviewPoints.Count > importedPoints);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Selecting_a_saved_pattern_keeps_the_current_recipe()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = CreateEmptyLibrary();
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n");
+            var viewModel = CreateOperator(coordinator, store);
+            await viewModel.ImportCadAsync(path);
+            await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
+
+            viewModel.SelectRecipeCommand.Execute("精细");
+            viewModel.SelectCustomPatternCommand.Execute(Assert.Single(viewModel.CustomPatterns));
+
+            Assert.Equal("精细", viewModel.SelectedRecipeName);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Saving_the_same_import_twice_adds_one_entry()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = CreateEmptyLibrary();
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n");
+            var viewModel = CreateOperator(coordinator, store);
+            await viewModel.ImportCadAsync(path);
+
+            await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
+            Assert.Single(viewModel.CustomPatterns);
+            Assert.False(viewModel.CanSaveCustomPattern);
+
+            // The same content is already stored, so the command is refused rather than duplicated.
+            Assert.False(((AsyncCommand)viewModel.SaveCustomPatternCommand).CanExecute(null));
+            await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
+
+            Assert.Single(viewModel.CustomPatterns);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Deleting_a_saved_pattern_persists_and_clears_the_current_artwork()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = CreateEmptyLibrary();
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n");
+            var viewModel = CreateOperator(coordinator, store);
+            await viewModel.ImportCadAsync(path);
+            await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
+            viewModel.SelectCustomPatternCommand.Execute(Assert.Single(viewModel.CustomPatterns));
+            Assert.Equal(Path.GetFileName(path), viewModel.DrawingName);
+
+            await ((AsyncCommand)viewModel.DeleteCustomPatternCommand).ExecuteAsync();
+
+            Assert.Empty(viewModel.CustomPatterns);
+            Assert.Null(viewModel.SelectedCustomPattern);
+            Assert.Equal("尚未导入", viewModel.DrawingName);
+            Assert.Empty(CreateOperator(coordinator, store).CustomPatterns);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Pattern_library_problems_are_reported_without_disabling_the_operator_page()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+
+        var unconfigured = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null)).Operator;
+        Assert.Empty(unconfigured.CustomPatterns);
+        Assert.False(unconfigured.CanSaveCustomPattern);
+        Assert.Contains("未配置图案库", unconfigured.CustomPatternLibraryStatus);
+
+        foreach (var contents in new[] { "{ not json", "{\"SchemaVersion\":99,\"Patterns\":[]}" })
+        {
+            var viewModel = CreateOperator(coordinator, CreateLibrary(contents));
+            Assert.Empty(viewModel.CustomPatterns);
+            Assert.Contains("图案库读取失败", viewModel.CustomPatternLibraryStatus);
+            Assert.True(viewModel.ImportStatus.Length > 0);
+        }
+    }
+
+    [Fact]
+    public async Task Batch_playlist_edits_persist_and_reload()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"batch-playlist-{Guid.NewGuid():N}.json");
+        var store = new BatchPlaylistStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(BatchPlaylist.Default)));
+        var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
+        var first = CreateOperatorWithBatch(coordinator, store);
+        Assert.Empty(first.BatchPlaylistCards);
+        Assert.False(first.CanStartBatch);
+
+        first.SelectPatternCommand.Execute(first.Patterns[0]);
+        first.AddCurrentArtworkToBatchCommand.Execute(null);
+        first.SelectPatternCommand.Execute(first.Patterns[3]);
+        first.AddCurrentArtworkToBatchCommand.Execute(null);
+
+        Assert.Equal(2, first.BatchPlaylistCards.Count);
+        Assert.Equal(1, first.BatchPlaylistCards[0].Position);
+        Assert.Equal("内置图案", first.BatchPlaylistCards[0].Kind);
+        // A non-empty list is not enough to start any more: the batch needs its own passing precheck.
+        Assert.False(first.CanStartBatch);
+        Assert.Contains("请先批量预检", first.BatchPrecheckMessage);
+
+        first.BatchLoop = true;
+        first.BatchDwellSeconds = "9";
+        first.SelectedBatchItem = first.BatchPlaylistCards[1];
+        first.MoveBatchItemUpCommand.Execute(null);
+        Assert.Equal(first.Patterns[3].Name, first.BatchPlaylistCards[0].Name);
+
+        var second = CreateOperatorWithBatch(coordinator, store);
+        Assert.Equal(2, second.BatchPlaylistCards.Count);
+        Assert.Equal(first.Patterns[3].Name, second.BatchPlaylistCards[0].Name);
+        Assert.True(second.BatchLoop);
+        Assert.Equal("9", second.BatchDwellSeconds);
+
+        second.SelectedBatchItem = second.BatchPlaylistCards[0];
+        second.RemoveBatchItemCommand.Execute(null);
+        Assert.Single(second.BatchPlaylistCards);
+        second.ClearBatchCommand.Execute(null);
+        Assert.Empty(second.BatchPlaylistCards);
+        Assert.False(second.CanStartBatch);
+
+        Assert.Empty(CreateOperatorWithBatch(coordinator, store).BatchPlaylistCards);
+    }
+
+    [Fact]
+    public async Task Batch_dwell_rejects_values_outside_the_supported_range()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"batch-playlist-{Guid.NewGuid():N}.json");
+        var store = new BatchPlaylistStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(BatchPlaylist.Default)));
+        var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
+        var viewModel = CreateOperatorWithBatch(coordinator, store);
+        viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+
+        foreach (var invalid in new[] { "abc", "-1", "3601", "" })
+        {
+            viewModel.BatchDwellSeconds = invalid;
+            Assert.Contains("0 到 3600 秒", viewModel.BatchPlaylistStatus);
+        }
+
+        viewModel.BatchDwellSeconds = "0";
+        Assert.DoesNotContain("0 到 3600 秒", viewModel.BatchPlaylistStatus);
+    }
+
+    [Fact]
+    public async Task Running_a_batch_disables_the_single_job_controls()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+        var drawing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewModel.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(OperatorViewModel.BatchProgressText) &&
+                viewModel.BatchProgressText.StartsWith("正在绘制")) drawing.TrySetResult();
+        };
+
+        // The simulator never finishes a block on its own, so the batch stays inside the image.
+        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+        Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
+        var running = ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
+        await drawing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(viewModel.IsBatchRunning);
+        Assert.False(viewModel.IsManualControlEnabled);
+
+        await ((AsyncCommand)viewModel.StopBatchCommand).ExecuteAsync();
+        await running;
+
+        Assert.False(viewModel.IsBatchRunning);
+        Assert.True(viewModel.IsManualControlEnabled);
+        Assert.Contains("已停止", viewModel.BatchProgressText);
+    }
+
+    [Fact]
+    public async Task Batch_start_waits_for_a_passing_batch_precheck()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+
+        Assert.False(viewModel.CanStartBatch);
+        Assert.False(viewModel.HasBatchPrechecked);
+        Assert.Contains("请先批量预检", viewModel.BatchPrecheckMessage);
+        Assert.Contains("请先批量预检", viewModel.StartBatchBlocker!);
+
+        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+
+        Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
+        Assert.True(viewModel.HasBatchPrechecked);
+        Assert.Contains("批量预检通过", viewModel.BatchPrecheckMessage);
+        Assert.Null(viewModel.StartBatchBlocker);
+
+        // Editing a frozen input (paper setup or recipe) makes the result stale again.
+        viewModel.Width = "700";
+        Assert.False(viewModel.CanStartBatch);
+        Assert.False(viewModel.HasBatchPrechecked);
+        Assert.Contains("重新批量预检", viewModel.BatchPrecheckMessage);
+
+        // So does editing the playlist itself.
+        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+        Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
+        viewModel.BatchDwellSeconds = "3";
+        Assert.False(viewModel.CanStartBatch);
+        Assert.Contains("重新批量预检", viewModel.BatchPrecheckMessage);
+    }
+
+    [Fact]
+    public async Task Batch_precheck_reports_the_blocker_and_keeps_the_start_disabled()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+        viewModel.Width = "0";   // 纸面无效：规划阶段就会失败
+
+        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+
+        Assert.True(viewModel.HasBatchPrechecked);
+        Assert.False(viewModel.CanStartBatch);
+        Assert.StartsWith("批量预检未通过", viewModel.BatchPrecheckMessage);
+        Assert.Contains("打印区域", viewModel.BatchPrecheckMessage);
+        Assert.Contains("预检未通过", viewModel.StartBatchBlocker!);
+    }
+
+    [Fact]
+    public async Task Device_status_compact_line_is_one_short_line_and_keeps_the_long_wording_as_tooltip()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+
+        Assert.Equal("未连接真实设备，状态未知", viewModel.Operator.DeviceStatusCompact);
+
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        var compact = viewModel.Operator.DeviceStatusCompact;
+        Assert.StartsWith("X: ", compact);
+        Assert.Contains(" mm", compact);
+        Assert.Contains("A: ", compact);
+        Assert.Contains("B: ", compact);
+        Assert.Contains("回零", compact);
+        Assert.Contains("激光", compact);
+        Assert.Contains("缓冲", compact);
+        Assert.DoesNotContain(" · ", compact);          // 精简版不再用长分隔符与「容量 512」这类补充说明
+        Assert.DoesNotContain("容量", compact);
+        Assert.DoesNotContain("输出已确认关闭", compact);
+
+        // 长文案（含安全措辞）保留在悬停提示里，供需要确认细节的操作员查看。
+        var longForm = viewModel.Operator.DeviceStatusSummary;
+        Assert.Contains("输出已确认关闭", longForm);
+        Assert.Contains("容量", longForm);
+    }
+
+    private static OperatorViewModel CreateOperatorWithBatch(JobCoordinator coordinator, IBatchPlaylistStore batchPlaylistStore) =>
+        new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            batchPlaylistStore: batchPlaylistStore).Operator;
+
+    private static IBatchPlaylistStore CreateBatchLibrary()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"batch-playlist-{Guid.NewGuid():N}.json");
+        return new BatchPlaylistStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(BatchPlaylist.Default)));
+    }
+
+    private static OperatorViewModel CreateOperator(JobCoordinator coordinator, ICustomPatternStore customPatternStore) =>
+        new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            customPatternStore: customPatternStore).Operator;
+
+    /// <summary>A store over an in-memory library file; the absolute path is shared so the store's own
+    /// full-path resolution matches what the in-memory file store expects.</summary>
+    private static ICustomPatternStore CreateLibrary(string contents)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"custom-patterns-{Guid.NewGuid():N}.json");
+        return new CustomPatternStore(path, new InMemoryTextFileStore(path, contents));
+    }
+
+    private static ICustomPatternStore CreateEmptyLibrary() => CreateLibrary(JsonSerializer.Serialize(CustomPatternLibrary.Empty));
+
     private sealed class BlockingSnapshotController : IMotionController
     {
         private readonly TaskCompletionSource _release = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -499,18 +1209,8 @@ public sealed class MainWindowViewModelTests
         public Task CancelAndClearAsync(CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
-        public Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken) => throw new NotSupportedException();
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => throw new NotSupportedException();
         public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => throw new NotSupportedException();
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;
-    }
-
-    private sealed class InMemoryTextFileStore(string path, string contents) : ITextFileStore
-    {
-        public string Contents { get; private set; } = contents;
-        public bool Exists(string candidate) => candidate == path;
-        public string ReadAllText(string candidate) => candidate == path ? Contents : throw new FileNotFoundException();
-        public void WriteAllTextAtomically(string candidate, string updated) => Contents = candidate == path
-            ? updated
-            : throw new FileNotFoundException();
     }
 }

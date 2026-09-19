@@ -10,6 +10,61 @@ public sealed record PreflightResult(bool Passed, IReadOnlyList<string> Failures
     public static PreflightResult Success { get; } = new(true, []);
 }
 
+public enum HoldMotionKind { None, Jog, Positioning }
+
+/// <summary>
+/// One hold-to-run session: the axis moves while the operator keeps the button down, towards the endpoint the
+/// press asked for — <paramref name="Target"/>, computed from <paramref name="AnchorPosition"/> before the move
+/// was dispatched. A press can therefore never exceed <paramref name="MaxDistance"/> no matter how long the button
+/// is held: the endpoint belongs to the move, not to whoever watches the readback.
+/// </summary>
+public sealed record HoldMotionState(
+    HoldMotionKind Kind,
+    EngineeringAxis Axis,
+    int Direction,
+    double AnchorPosition,
+    double MaxDistance,
+    double? Target,
+    double? LastPosition,
+    string? StopReason)
+{
+    public const double Tolerance = 0.05;
+
+    /// <summary>
+    /// How close to the endpoint counts as "there". It can never exceed half the press's step: a step smaller than
+    /// the tolerance still has to be travelled, or a 0.01 press would read as "already reached" — and be cancelled
+    /// — the moment it started.
+    /// </summary>
+    public double ArrivalWindow => Math.Min(Tolerance, MaxDistance / 2);
+
+    public static HoldMotionState Idle { get; } = new(HoldMotionKind.None, EngineeringAxis.X, 0, 0, 0, null, null, null);
+
+    public bool IsActive => Kind != HoldMotionKind.None;
+
+    public double Traveled => LastPosition is { } current ? Math.Abs(current - AnchorPosition) : 0;
+
+    public double Remaining => Math.Max(0, MaxDistance - Traveled);
+
+    public bool Reached => Target is { } target && LastPosition is { } current && Math.Abs(target - current) <= ArrivalWindow;
+
+    public string Describe() => Kind switch
+    {
+        HoldMotionKind.Jog => $"{Axis} 轴 JOG{(Direction > 0 ? "+" : "−")}",
+        HoldMotionKind.Positioning => $"{Axis} 轴定位 → {(Target is { } target ? target.ToString("F3") : "?")}",
+        _ => "无"
+    };
+}
+
+/// <summary>How the most recent hold-to-run session ended, for the run records and the operator message.</summary>
+public sealed record HoldMotionStop(
+    int Sequence,
+    EngineeringAxis Axis,
+    HoldMotionKind Kind,
+    string Reason,
+    double Traveled,
+    double MaxDistance,
+    bool AutoStopped);
+
 public interface IJobClock
 {
     DateTimeOffset UtcNow { get; }
@@ -31,15 +86,17 @@ public sealed class PreflightService
         PaperSetup setup,
         Recipe recipe,
         PlanSnapshot? plan,
-        bool operatorConfirmed,
-        int? identifiedControllerBufferCapacity = null)
+        int? identifiedControllerBufferCapacity = null,
+        SoftLimits? enforcedLimits = null)
     {
         var failures = new List<string>();
         if (snapshot.Connection != ConnectionState.Connected) failures.Add("控制器未连接或状态未知。");
         if (!snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed) failures.Add("X/A/B 伺服回零未完成。");
         if (snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm) failures.Add("存在伺服报警。");
         if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving) failures.Add("存在轴正在运动。");
-        if (!snapshot.Buffer.IsEmpty) failures.Add("运动缓冲不为空。");
+        if (!snapshot.Buffer.Verified)
+            failures.Add("运动缓冲状态未核验：请在 machine.json 中确认缓冲语义；核验前软件不会假设缓冲为空。");
+        else if (!snapshot.Buffer.IsEmpty) failures.Add("运动缓冲不为空。");
         if (snapshot.Laser != OutputState.Off) failures.Add("激光 TTL 未确认关闭。");
         failures.AddRange(setup.Validate());
         failures.AddRange(recipe.Validate());
@@ -52,7 +109,11 @@ public sealed class PreflightService
         if (plan is null || plan.Blocks.Count == 0 || plan.Blocks.Any(block =>
                 !block.IsValid(recipe.EffectiveBufferCapacity) || !block.IsValid(controllerCapacity)))
             failures.Add("轨迹计划或缓冲块无效。");
-        if (!operatorConfirmed) failures.Add("尚未完成现场安全确认。");
+        // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
+        if (plan is not null && enforcedLimits is { } limits &&
+            plan.Blocks.SelectMany(block => block.Commands).Any(command => !limits.Contains(command.Target)))
+            failures.Add($"轨迹或空移超出软限位：X {limits.XMin.Value:F2}~{limits.XMax.Value:F2} mm、" +
+                $"A {limits.AMin.Value:F2}~{limits.AMax.Value:F2}°、B {limits.BMin.Value:F2}~{limits.BMax.Value:F2}°。");
         return failures.Count == 0 ? PreflightResult.Success : new(false, failures);
     }
 
@@ -76,14 +137,76 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     private int _activeBlockPosition = -1;
     private bool _connectionUncertain;
     private bool _abortPending;
+    private bool _batchDemoActive;
+    private int _holdStopSequence;
+    private string? _autoStopReason;
     public JobState State { get; private set; } = JobState.Offline;
     public DeviceIdentity? Identity { get; private set; }
     public DeviceSnapshot? LatestSnapshot { get; private set; }
     public int TotalBlockCount { get; private set; }
     public int CompletedBlockCount { get; private set; }
     public bool IsManualLaserTestActive { get; private set; }
+
+    /// <summary>
+    /// Axis limits in force for planning, jogging and positioning: the controller's own FS_LIMIT / RS_LIMIT when
+    /// it reports them (read on connect and before every precheck and hold action), otherwise the configured
+    /// values, otherwise the approved defaults. The fallbacks never widen a limit — they only cover an offline
+    /// controller.
+    /// </summary>
+    public SoftLimits AxisSoftLimits => new(
+        new(ReverseLimitOf(EngineeringAxis.X, SoftLimits.Default.XMin.Value)), new(ForwardLimitOf(EngineeringAxis.X, SoftLimits.Default.XMax.Value)),
+        new(ReverseLimitOf(EngineeringAxis.A, SoftLimits.Default.AMin.Value)), new(ForwardLimitOf(EngineeringAxis.A, SoftLimits.Default.AMax.Value)),
+        new(ReverseLimitOf(EngineeringAxis.B, SoftLimits.Default.BMin.Value)), new(ForwardLimitOf(EngineeringAxis.B, SoftLimits.Default.BMax.Value)));
+
+    /// <summary>True when the axis limits in force came from the controller rather than from configuration.</summary>
+    public bool AxisSoftLimitsFromController =>
+        controller.TryGetAxisMotionLimits(EngineeringAxis.X)?.SoftLimitsFromController == true &&
+        controller.TryGetAxisMotionLimits(EngineeringAxis.A)?.SoftLimitsFromController == true &&
+        controller.TryGetAxisMotionLimits(EngineeringAxis.B)?.SoftLimitsFromController == true;
+
+    private double ForwardLimitOf(EngineeringAxis axis, double fallback) =>
+        controller.TryGetAxisMotionLimits(axis)?.ForwardSoftLimit ?? fallback;
+
+    private double ReverseLimitOf(EngineeringAxis axis, double fallback) =>
+        controller.TryGetAxisMotionLimits(axis)?.ReverseSoftLimit ?? fallback;
+
+    private async Task RefreshAxisLimitsBestEffortAsync(CancellationToken cancellationToken)
+    {
+        try { await controller.RefreshSoftLimitsAsync(cancellationToken); }
+        catch { /* best effort: the limits already in force stay in force, nothing is widened */ }
+    }
     public string? LastManualLaserTestStopReason { get; private set; }
+
+    /// <summary>
+    /// True while a batch demo owns the device. Engineering actions and manual laser output stay rejected
+    /// between images as well: the gap has no active plan, but it is not an idle machine — the next image
+    /// starts on its own, so nobody may jog an axis or fire the laser in that window.
+    /// </summary>
+    public bool IsBatchDemoActive => _batchDemoActive;
+
+    internal void EnterBatchDemo() => _batchDemoActive = true;
+
+    internal void ExitBatchDemo() => _batchDemoActive = false;
     public event EventHandler<JobState>? StateChanged;
+
+    /// <summary>
+    /// The active hold-to-run session, or <see cref="HoldMotionState.Idle"/>. While it is active the axis is
+    /// moving under the operator's finger: other engineering actions are rejected, and the periodic readback
+    /// stops the axis as soon as the press has used up its travel budget.
+    /// </summary>
+    public HoldMotionState HoldMotion { get; private set; } = HoldMotionState.Idle;
+
+    /// <summary>
+    /// Read-only view of the configured travel limit, for display. Null means the controller cannot report it,
+    /// and hold-to-run motion is then refused rather than run unbounded.
+    /// </summary>
+    public AxisMotionLimits? TryGetMotionLimits(EngineeringAxis axis) => controller.TryGetAxisMotionLimits(axis);
+
+    /// <summary>The most recent hold-to-run outcome, so the UI can report why it ended (no event payload bookkeeping).</summary>
+    public HoldMotionStop? LastHoldStop { get; private set; }
+
+    /// <summary>Raised when a hold-to-run session starts, advances or ends; the UI re-reads <see cref="HoldMotion"/>.</summary>
+    public event EventHandler? HoldMotionChanged;
 
     public async Task ConnectAsync(CancellationToken cancellationToken)
     {
@@ -120,7 +243,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
-    public async Task<PreflightResult> StartAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
+    public async Task<PreflightResult> StartAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -129,6 +252,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 return new(false, ["已有作业正在运行或切换状态，拒绝重复启动。"]);
             if (_connectionUncertain)
                 return new(false, ["控制器状态不确定；请显式重新连接并完成预检后再启动。"]);
+            if (HoldMotion.IsActive)
+                return new(false, [$"按住动作未结束（{HoldMotion.Describe()}），拒绝启动。请先松开按钮或按“停止该轴”。"]);
 
             Transition(JobState.Prechecking);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
@@ -139,7 +264,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 Transition(JobState.FaultLocked);
                 return new(false, [planFailure]);
             }
-            var result = preflight.Validate(snapshot, setup, recipe, executionPlan, operatorConfirmed, Identity?.BufferCapacity);
+            var result = preflight.Validate(snapshot, setup, recipe, executionPlan, Identity?.BufferCapacity, AxisSoftLimits);
             if (!result.Passed)
             {
                 ClearExecutionPlan();
@@ -187,12 +312,14 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
-    public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, bool operatorConfirmed, CancellationToken cancellationToken)
+    public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, CancellationToken cancellationToken)
     {
+        // 软限位由控制器给出，预检前重读一次，避免用本地旧值判断轨迹与待机位是否可达。
+        await RefreshAxisLimitsBestEffortAsync(cancellationToken);
         var snapshot = await RefreshAsync(cancellationToken);
         if (_connectionUncertain)
             return new(false, ["控制器状态不确定；请显式重新连接后再执行预检。"]);
-        return preflight.Validate(snapshot, setup, recipe, plan, operatorConfirmed, Identity?.BufferCapacity);
+        return preflight.Validate(snapshot, setup, recipe, plan, Identity?.BufferCapacity, AxisSoftLimits);
     }
 
     /// <summary>Reads an authoritative device snapshot without issuing a motion or output command.</summary>
@@ -203,6 +330,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         {
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
+            EvaluateHoldMotion(snapshot);
+            await ApplyHoldMotionAutoStopAsync(cancellationToken);
             var stateBeforeRefresh = State;
             if (IsManualLaserTestActive && !IsManualLaserTestHealthy(snapshot))
             {
@@ -249,6 +378,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         await _gate.WaitAsync(cancellationToken);
         try
         {
+            if (HoldMotion.IsActive)
+            {
+                await controller.StopAxisAsync(HoldMotion.Axis, cancellationToken);
+                FinishHoldMotion("软件停止结束按住动作", autoStopped: true);
+            }
             if (!IsManualLaserTestActive && State is JobState.Offline or JobState.Completed) return;
             if (IsManualLaserTestActive)
                 await StopManualLaserTestCoreAsync("软件停止");
@@ -259,9 +393,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             await controller.RequestImmediateLaserOffAsync(cancellationToken);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
-            if (snapshot.Connection == ConnectionState.Connected &&
-                !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving &&
-                snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty)
+            if (IsStopped(snapshot))
             {
                 _connectionUncertain = false;
                 Transition(JobState.Ready);
@@ -280,6 +412,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         {
             if (State != JobState.Running)
                 throw new InvalidOperationException("仅运行中的作业可以暂停。" );
+            if (HoldMotion.IsActive)
+            {
+                await controller.StopAxisAsync(HoldMotion.Axis, cancellationToken);
+                FinishHoldMotion("暂停结束按住动作", autoStopped: true);
+            }
             Transition(JobState.Stopping);
             ClearExecutionPlan();
             await controller.RequestImmediateLaserOffAsync(cancellationToken);
@@ -287,7 +424,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             await controller.RequestImmediateLaserOffAsync(cancellationToken);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
-            if (snapshot.Connection == ConnectionState.Connected && !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving && snapshot.Laser == OutputState.Off && snapshot.Buffer.IsEmpty)
+            if (IsStopped(snapshot))
             {
                 _connectionUncertain = false;
                 Transition(JobState.Paused);
@@ -312,6 +449,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             if (_connectionUncertain || State is JobState.Offline or JobState.Unknown or JobState.FaultLocked)
                 throw new InvalidOperationException("控制器状态不确定或未连接，无法打开激光输出。请先重新连接。");
             RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("打开手动激光输出");
 
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
@@ -359,6 +497,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         try
         {
             RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("回零");
             await controller.StartHomingAsync(axis, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
@@ -371,8 +510,37 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         try
         {
             RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("应用轴参数");
             await controller.ApplyAxisProfileAsync(axis, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Applies a TTL output/polarity change without restarting the application. The change is rejected
+    /// while an execution or manual laser test is active, and the adapter verifies the new mapping OFF.
+    /// </summary>
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("在线更新 TTL 配置");
+            if (LatestSnapshot is { } snapshot)
+            {
+                if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
+                    throw new InvalidOperationException("三轴仍在运动，拒绝在线更新 TTL 配置。");
+                if (!snapshot.Buffer.IsEmpty)
+                    throw new InvalidOperationException("控制器仍有运动缓存，拒绝在线更新 TTL 配置。");
+                if (snapshot.Laser == OutputState.On)
+                    throw new InvalidOperationException("TTL 激光输出仍为开启状态，请先关闭激光并重新读取真实状态。");
+            }
+
+            await controller.ApplyLaserConfigurationAsync(output, activeHigh, cancellationToken);
+            if (LatestSnapshot is not null)
+                LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
         finally { _gate.Release(); }
     }
@@ -387,6 +555,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         try
         {
             RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("在线应用机器参数");
             if (controller is not IMachineConfigurationApplier applier)
                 throw new InvalidOperationException("当前控制器不支持在线应用机器参数。");
 
@@ -400,18 +569,6 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
-    public async Task StartJogAsync(EngineeringAxis axis, int direction, CancellationToken cancellationToken)
-    {
-        await _gate.WaitAsync(cancellationToken);
-        try
-        {
-            RejectEngineeringMotionDuringExecution();
-            await controller.StartJogAsync(axis, direction, cancellationToken);
-            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
-        }
-        finally { _gate.Release(); }
-    }
-
     public async Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -420,8 +577,231 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             RejectEngineeringMotionDuringExecution();
             await controller.StopAxisAsync(axis, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            if (HoldMotion.IsActive && HoldMotion.Axis == axis)
+                FinishHoldMotion("已按“停止该轴”结束", autoStopped: false);
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Starts a hold-to-run jog as a bounded relative move: the axis is sent to the anchor offset by the press
+    /// budget, so the budget is enforced by the move itself and not by the readback noticing in time. Releasing
+    /// early still stops the axis short of the offset.
+    /// </summary>
+    public async Task BeginJogHoldAsync(EngineeringAxis axis, int direction, double maxStep, CancellationToken cancellationToken)
+    {
+        if (direction is not -1 and not 1) throw new ArgumentOutOfRangeException(nameof(direction), "点动方向必须为 -1 或 1。");
+        var budget = RequireHoldBudget(axis, maxStep);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            await RefreshAxisLimitsBestEffortAsync(cancellationToken);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            EnsureHoldStartAllowed(snapshot, axis);
+            var anchor = PositionOf(snapshot, axis);
+            var offset = direction * budget;
+            await controller.StartJogAsync(axis, offset, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            SetHoldMotion(new HoldMotionState(HoldMotionKind.Jog, axis, direction, anchor, budget, anchor + offset, anchor, null));
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Starts a hold-to-run move towards an absolute target. Positioning needs a datum, so it is refused unless the
+    /// axis reports homed; the target itself must lie inside the press budget and inside the soft limits read from the controller.
+    /// </summary>
+    public async Task BeginPositioningHoldAsync(EngineeringAxis axis, double target, double maxStep, CancellationToken cancellationToken)
+    {
+        if (!double.IsFinite(target)) throw new ArgumentOutOfRangeException(nameof(target), "目标坐标必须是有效的有限数值。");
+        var budget = RequireHoldBudget(axis, maxStep);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            await RefreshAxisLimitsBestEffortAsync(cancellationToken);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            EnsureHoldStartAllowed(snapshot, axis);
+            if (!AxisHomed(snapshot, axis))
+                throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
+
+            var limits = controller.TryGetAxisMotionLimits(axis);
+            var anchor = PositionOf(snapshot, axis);
+            var distance = target - anchor;
+            if (Math.Abs(distance) <= HoldMotionState.Tolerance)
+                throw new InvalidOperationException($"已在目标位置附近（{axis} 轴偏差 {Math.Abs(distance):F3}，容差 {HoldMotionState.Tolerance:F3}），无需定位。");
+            if (Math.Abs(distance) > budget)
+                throw new InvalidOperationException(
+                    $"{axis} 轴目标距离 {Math.Abs(distance):F3} 超过点动最大步进 {budget:F3}。请分次定位或把该轴的“点动最大步进”改大（当前值也可在界面上直接设置）。");
+            if (limits?.ForwardSoftLimit is { } forward && target > forward)
+                throw new InvalidOperationException($"{axis} 轴目标 {target:F3} 超出正软限位 {forward:F3}，拒绝定位。");
+            if (limits?.ReverseSoftLimit is { } reverse && target < reverse)
+                throw new InvalidOperationException($"{axis} 轴目标 {target:F3} 超出负软限位 {reverse:F3}，拒绝定位。");
+
+            await controller.MoveAxisToAsync(axis, target, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            SetHoldMotion(new HoldMotionState(HoldMotionKind.Positioning, axis, Math.Sign(distance), anchor, budget, target, anchor, null));
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Ends the active hold-to-run session by stopping its axis. This is the release path and must stay callable
+    /// while the machine is moving, so it deliberately skips the engineering-action rejections.
+    /// </summary>
+    public async Task EndHoldMotionAsync(string reason, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (!HoldMotion.IsActive) return;
+            var held = HoldMotion;
+            await controller.StopAxisAsync(held.Axis, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            FinishHoldMotion(string.IsNullOrWhiteSpace(reason) ? "已松开按钮" : reason, autoStopped: false);
+        }
+        finally { _gate.Release(); }
+    }
+
+    private void SetHoldMotion(HoldMotionState state)
+    {
+        HoldMotion = state;
+        HoldMotionChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    /// <summary>Closes the active session, samples the final position for the audit trail and publishes the outcome.</summary>
+    private void FinishHoldMotion(string reason, bool autoStopped)
+    {
+        if (!HoldMotion.IsActive) return;
+        var held = HoldMotion;
+        var current = LatestSnapshot is { } snapshot ? PositionOf(snapshot, held.Axis) : held.LastPosition ?? held.AnchorPosition;
+        var traveled = Math.Abs(current - held.AnchorPosition);
+        LastHoldStop = new HoldMotionStop(++_holdStopSequence, held.Axis, held.Kind, reason, traveled, held.MaxDistance, autoStopped);
+        SetHoldMotion(HoldMotionState.Idle with { StopReason = reason, LastPosition = current });
+    }
+
+    private void EnsureHoldStartAllowed(DeviceSnapshot snapshot, EngineeringAxis axis)
+    {
+        if (HoldMotion.IsActive)
+            throw new InvalidOperationException($"已有按住动作未结束（{HoldMotion.Describe()}），拒绝开始新的按住动作。请先松开按钮或按“停止该轴”。");
+        if (snapshot.Connection != ConnectionState.Connected)
+            throw new InvalidOperationException("控制器未连接或状态未知，拒绝按住动作。");
+        if (AxisMoving(snapshot, axis))
+            throw new InvalidOperationException($"{axis} 轴已在运动，拒绝按住动作。请先停止该轴并确认状态。");
+        if (_batchDemoActive)
+            throw new InvalidOperationException("批量演示进行中，拒绝工程动作与手动激光输出。请先停止批量演示。");
+    }
+
+    /// <summary>
+    /// Validates the travel budget the operator set for this press. Zero is legal but means "cannot move", and a
+    /// press that cannot move is refused with a readable reason instead of starting an axis that would be stopped
+    /// again on the next readback tick.
+    /// </summary>
+    private static double RequireHoldBudget(EngineeringAxis axis, double maxStep)
+    {
+        if (!double.IsFinite(maxStep) || maxStep < 0)
+            throw new InvalidOperationException($"{axis} 轴的点动最大步进必须是不小于 0 的有限数值。请重新输入。");
+        if (maxStep == 0)
+            throw new InvalidOperationException($"{axis} 轴的点动最大步进为 0，按住动作不会移动。请先输入大于 0 的步进距离。");
+        return maxStep;
+    }
+
+    /// <summary>
+    /// Runs on every readback tick. Both kinds of press are bounded moves that the controller finishes by itself —
+    /// the jog runs to the offset its budget asked for, positioning to its target — so the readback only has to
+    /// notice that the move is over: either the axis stands on the endpoint it was given, or it has come to rest
+    /// somewhere short of it (a soft limit, or a stop from outside this session). The session then ends even if the
+    /// button is still down, because "kept holding" must never mean "kept moving".
+    /// </summary>
+    private void EvaluateHoldMotion(DeviceSnapshot snapshot)
+    {
+        if (!HoldMotion.IsActive) return;
+        var held = HoldMotion;
+        if (snapshot.Connection != ConnectionState.Connected)
+        {
+            FinishHoldMotion("连接中断，按住动作已结束", autoStopped: true);
+            return;
+        }
+
+        var position = PositionOf(snapshot, held.Axis);
+        held = held with { LastPosition = position };
+        var arrived = held.Reached;
+        // "It moved and it is no longer moving" is the end of a bounded move that did not arrive. The travelled
+        // guard matters: the tick that runs before the axis has pulled away must not end the press that started it.
+        var stoppedShort = !arrived && held.Traveled > held.ArrivalWindow && !AxisMoving(snapshot, held.Axis);
+        if (!arrived && !stoppedShort)
+        {
+            SetHoldMotion(held);
+            return;
+        }
+
+        _autoStopReason = DescribeAutoStop(held, arrived);
+        SetHoldMotion(held);
+    }
+
+    private static string DescribeAutoStop(HoldMotionState held, bool arrived) => held.Kind switch
+    {
+        HoldMotionKind.Jog when arrived =>
+            $"已达点动最大步进距离 {held.MaxDistance:F3}（已移动 {held.Traveled:F3}），按住动作自动停止",
+        HoldMotionKind.Jog =>
+            $"点动未走满 {held.MaxDistance:F3}（已移动 {held.Traveled:F3}）：轴已停止，可能是软限位或外部停止",
+        _ when arrived => $"已到达目标 {(held.Target ?? 0):F3}，按住动作自动停止",
+        _ => $"定位未到达目标 {(held.Target ?? 0):F3}（已移动 {held.Traveled:F3}）：轴已停止"
+    };
+
+    /// <summary>
+    /// Closes a press whose bounded move is over. The axis is stopped rather than merely forgotten — that also
+    /// forces the TTL off — and then the session ends, so the operator never keeps believing an axis is under
+    /// their finger. A failed stop propagates so the readback path can mark the connection uncertain.
+    /// </summary>
+    private async Task ApplyHoldMotionAutoStopAsync(CancellationToken cancellationToken)
+    {
+        if (_autoStopReason is not { } reason || !HoldMotion.IsActive) return;
+        _autoStopReason = null;
+        var held = HoldMotion;
+        try
+        {
+            await controller.StopAxisAsync(held.Axis, cancellationToken);
+        }
+        catch
+        {
+            FinishHoldMotion($"{reason}（停止请求未确认）", autoStopped: true);
+            throw;
+        }
+        FinishHoldMotion(reason, autoStopped: true);
+    }
+
+    private static bool AxisMoving(DeviceSnapshot snapshot, EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => snapshot.X.Moving,
+        EngineeringAxis.A => snapshot.A.Moving,
+        EngineeringAxis.B => snapshot.B.Moving,
+        _ => true
+    };
+
+    private static bool AxisHomed(DeviceSnapshot snapshot, EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => snapshot.X.Homed,
+        EngineeringAxis.A => snapshot.A.Homed,
+        EngineeringAxis.B => snapshot.B.Homed,
+        _ => false
+    };
+
+    private static double PositionOf(DeviceSnapshot snapshot, EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => snapshot.X.Position.X.Value,
+        EngineeringAxis.A => snapshot.A.Position.A.Value,
+        EngineeringAxis.B => snapshot.B.Position.B.Value,
+        _ => double.NaN
+    };
+
+    private void RejectWhileHoldMotionActive(string action)
+    {
+        if (HoldMotion.IsActive)
+            throw new InvalidOperationException($"按住动作未结束（{HoldMotion.Describe()}），拒绝{action}。请先松开按钮或按“停止该轴”。");
     }
 
     private void Transition(JobState state)
@@ -511,6 +891,18 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     private bool HasActiveExecution => _executionPlan is not null;
 
     private bool IsLastActiveBlock => _executionPlan is not null && _activeBlockPosition == _executionPlan.Blocks.Count - 1;
+
+    /// <summary>
+    /// Whether a confirmed stop may be claimed. Connection, idle axes and TTL off are read back from the
+    /// controller; the queue can only be confirmed cleared once its semantics are frozen. An unverified
+    /// queue must not be reported as a failed stop: the motion gates already treat it as non-empty, so
+    /// nothing can start from this state either, and claiming Unknown would cost a reconnect for nothing.
+    /// </summary>
+    private static bool IsStopped(DeviceSnapshot snapshot) =>
+        snapshot.Connection == ConnectionState.Connected &&
+        !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving &&
+        snapshot.Laser == OutputState.Off &&
+        (!snapshot.Buffer.Verified || snapshot.Buffer.IsEmpty);
 
     private static bool CanAdvanceFrom(DeviceSnapshot snapshot) =>
         snapshot.Connection == ConnectionState.Connected &&
@@ -629,6 +1021,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     private void RejectEngineeringMotionDuringExecution()
     {
+        if (_batchDemoActive)
+            throw new InvalidOperationException("批量演示进行中，拒绝工程动作与手动激光输出。请先停止批量演示。");
         if (_connectionUncertain || State == JobState.FaultLocked)
             throw new InvalidOperationException("控制器处于故障锁定或状态不确定，拒绝工程动作。请先确认激光关闭并重新连接。");
         if (IsManualLaserTestActive)
@@ -647,6 +1041,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     private void MarkConnectionUncertain()
     {
+        if (HoldMotion.IsActive) FinishHoldMotion("连接不确定，按住动作已结束", autoStopped: true);
         _connectionUncertain = true;
         LatestSnapshot = null;
         Transition(JobState.Unknown);

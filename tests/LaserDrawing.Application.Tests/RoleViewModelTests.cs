@@ -15,7 +15,8 @@ public sealed class RoleViewModelTests
         await using var controller = new SimulatedMotionController();
         var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(SoftLimits.Default));
 
-        Assert.Equal(7, owner.Engineer.EngineerTabs.Count);
+        Assert.Equal(6, owner.Engineer.EngineerTabs.Count);
+        Assert.DoesNotContain("轴设置", owner.Engineer.EngineerTabs);
         Assert.Equal(4, owner.Maintenance.AdministratorTabs.Count);
 
         owner.Engineer.SelectEngineerTabCommand.Execute("机构标定");
@@ -26,7 +27,7 @@ public sealed class RoleViewModelTests
         Assert.True(owner.Maintenance.IsAdministratorBackupTab);
         Assert.False(owner.Maintenance.IsAdministratorRunRecords);
         Assert.Contains("保存", owner.Engineer.EngineerTabDescription);
-        Assert.Equal(10, owner.Engineer.EngineerDetailRows.Count);
+        Assert.Equal(9, owner.Engineer.EngineerDetailRows.Count);
         Assert.Equal(4, owner.Maintenance.AdministratorDetailRows.Count);
     }
 

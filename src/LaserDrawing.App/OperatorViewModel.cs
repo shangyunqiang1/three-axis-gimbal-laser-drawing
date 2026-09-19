@@ -15,6 +15,28 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
 }
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration);
 
+/// <summary>
+/// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
+/// property is deliberately not named ThumbnailGeometry so the built-in list assertions stay unambiguous.
+/// </summary>
+public sealed record BatchPlaylistCard(int Position, string Kind, string Id, string Name, Geometry PreviewGeometry)
+{
+    public override string ToString() => $"{Position}. {Name}";
+}
+
+/// <summary>
+/// A saved custom pattern rendered next to the built-in cards. Contour structure is kept so the thumbnail
+/// never bridges separate contours, and the geometry property is deliberately not named
+/// <see cref="PatternCard.ThumbnailGeometry"/> so the two lists stay distinguishable in the visual tree.
+/// </summary>
+public sealed record SavedPatternCard(string Id, string Name, string Detail, string SourceHash, IReadOnlyList<IReadOnlyList<PaperPoint>> Contours)
+{
+    public Geometry PreviewGeometry { get; } = ArtworkPreview.Create(Contours, 46, 50, 5).Geometry;
+    public int PointCount { get; } = Contours.Sum(contour => contour.Count);
+
+    public override string ToString() => $"{Name}，{Detail}";
+}
+
 internal readonly record struct ArtworkPreviewResult(PointCollection Points, Geometry Geometry);
 
 internal static class ArtworkPreview
@@ -53,7 +75,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
-    private bool _operatorConfirmed, _canStart, _hasPrechecked;
+    private bool _canStart, _hasPrechecked;
     private long _precheckVersion;
     private CancellationTokenSource? _precheckCancellation;
     private CancellationTokenSource? _importCancellation;
@@ -63,6 +85,26 @@ public sealed class OperatorViewModel : ObservableViewModel
     private PlanSnapshot? _plan;
     private ArtworkLayoutResult? _preparedLayout;
     private ArtworkDocument? _customArtwork;
+    private readonly ICustomPatternStore? _customPatternStore;
+    private readonly AutoConnectRunner? _autoConnect;
+    private readonly IBatchPlaylistStore? _batchPlaylistStore;
+    private readonly BatchDemoRunner _batchRunner;
+    private readonly List<BatchPlaylistEntry> _batchPlaylist = [];
+    private IReadOnlyList<BatchPlaylistCard> _batchPlaylistCards = [];
+    private BatchPlaylistCard? _selectedBatchItem;
+    private bool _batchLoop;
+    private string _batchDwellSeconds = "5";
+    private bool _isBatchRunning;
+    private bool _hasBatchPrechecked;
+    private bool _batchPrecheckPassed;
+    private string _batchPrecheckMessage = "";
+    private string _batchProgressText = "";
+    private string? _batchPlaylistError;
+    private int _reportedBatchImages;
+    private IReadOnlyList<SavedPattern> _savedPatterns = [];
+    private IReadOnlyList<SavedPatternCard> _customPatterns = [];
+    private SavedPatternCard? _selectedCustomPattern;
+    private string? _customPatternLibraryError;
     private PointCollection _previewPoints = [];
     private Geometry _previewGeometry = Geometry.Empty;
 
@@ -72,18 +114,34 @@ public sealed class OperatorViewModel : ObservableViewModel
         JobPreparationService preparation,
         Func<string, string, Task> recordAsync,
         MachineConfigurationSummary? machineOptions = null,
-        RecipeConfiguration? recipeConfiguration = null)
+        RecipeConfiguration? recipeConfiguration = null,
+        ICustomPatternStore? customPatternStore = null,
+        AutoConnectRunner? autoConnectRunner = null,
+        IBatchPlaylistStore? batchPlaylistStore = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter;
         _preparation = preparation;
         _recordAsync = recordAsync;
         _machineOptions = machineOptions;
+        _customPatternStore = customPatternStore;
+        _autoConnect = autoConnectRunner;
+        _batchPlaylistStore = batchPlaylistStore;
+        _batchRunner = new BatchDemoRunner(preparation, coordinator);
+        _batchRunner.Progress += (_, progress) => OnBatchProgress(progress);
+        var playlistLoad = batchPlaylistStore?.Load() ?? new BatchPlaylistLoad(BatchPlaylist.Default, null);
+        _batchLoop = playlistLoad.Playlist.Loop;
+        _batchDwellSeconds = playlistLoad.Playlist.DwellSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        _batchPlaylist.AddRange(playlistLoad.Playlist.Entries);
+        _batchPlaylistError = playlistLoad.Error;
+        var libraryLoad = customPatternStore?.Load() ?? new CustomPatternLibraryLoad(CustomPatternLibrary.Empty, null);
+        _savedPatterns = libraryLoad.Library.Patterns;
+        _customPatternLibraryError = libraryLoad.Error;
         _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;
         _coordinator.StateChanged += (_, _) =>
         {
-            OnUiThread(() =>
+            RunOnUiThread(() =>
             {
                 OnPropertyChanged(nameof(StateText));
                 OnPropertyChanged(nameof(ExecutionProgressText));
@@ -95,10 +153,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         Patterns =
         [
             new("star", "五角星", "演示", Star()),
-            new("lotus", "莲花", "精细", Lotus()),
+            new("lotus", "莲花", "演示", Lotus()),
             new("spiral", "旋涡", "演示", Spiral()),
             new("heart", "爱心", "演示", Heart()),
-            new("snowflake", "雪花", "精细", Snowflake())
+            new("snowflake", "雪花", "演示", Snowflake())
         ];
         var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
         Recipes = loadedRecipes.Recipes.ToArray();
@@ -109,6 +167,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         _segmentTolerance = initialRecipe.SegmentTolerance;
         _cornerAcceleration = initialRecipe.CornerAcceleration;
         UpdatePreview(SelectedPattern.Points);
+        RefreshCustomPatterns();
+        RefreshBatchPlaylist();
 
         ConnectCommand = new AsyncCommand(_ => ConnectAsync());
         SelectPatternCommand = new RelayCommand(value =>
@@ -126,6 +186,18 @@ public sealed class OperatorViewModel : ObservableViewModel
             PatternSource = value as string ?? "内置图案";
         });
         SelectRecipeCommand = new RelayCommand(value => ApplyRecipe(value as string ?? "演示"));
+        SaveCustomPatternCommand = new AsyncCommand(_ => SaveCustomPatternAsync(), _ => CanSaveCustomPattern);
+        SelectCustomPatternCommand = new RelayCommand(value => SelectCustomPattern(value as SavedPatternCard));
+        DeleteCustomPatternCommand = new AsyncCommand(_ => DeleteCustomPatternAsync(), _ => SelectedCustomPattern is not null);
+        AddCurrentArtworkToBatchCommand = new RelayCommand(_ => AddCurrentArtworkToBatch());
+        SelectBatchItemCommand = new RelayCommand(value => { if (value is BatchPlaylistCard card) SelectedBatchItem = card; });
+        RemoveBatchItemCommand = new RelayCommand(_ => RemoveSelectedBatchItem());
+        MoveBatchItemUpCommand = new RelayCommand(_ => MoveSelectedBatchItem(-1));
+        MoveBatchItemDownCommand = new RelayCommand(_ => MoveSelectedBatchItem(1));
+        ClearBatchCommand = new RelayCommand(_ => ClearBatchPlaylist());
+        StartBatchCommand = new AsyncCommand(_ => RunBatchAsync(), _ => CanStartBatch);
+        StopBatchCommand = new AsyncCommand(_ => { _batchRunner.RequestStop(); return Task.CompletedTask; }, _ => IsBatchRunning);
+        PrecheckBatchCommand = new AsyncCommand(_ => PrecheckBatchAsync(), _ => CanPrecheckBatch);
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
         StopCommand = new AsyncCommand(_ => StopAsync());
@@ -153,6 +225,18 @@ public sealed class OperatorViewModel : ObservableViewModel
     public ICommand SelectPatternCommand { get; }
     public ICommand SelectPatternSourceCommand { get; }
     public ICommand SelectRecipeCommand { get; }
+    public ICommand SaveCustomPatternCommand { get; }
+    public ICommand SelectCustomPatternCommand { get; }
+    public ICommand DeleteCustomPatternCommand { get; }
+    public ICommand AddCurrentArtworkToBatchCommand { get; }
+    public ICommand SelectBatchItemCommand { get; }
+    public ICommand RemoveBatchItemCommand { get; }
+    public ICommand MoveBatchItemUpCommand { get; }
+    public ICommand MoveBatchItemDownCommand { get; }
+    public ICommand ClearBatchCommand { get; }
+    public ICommand StartBatchCommand { get; }
+    public ICommand StopBatchCommand { get; }
+    public ICommand PrecheckBatchCommand { get; }
     public ICommand PrecheckCommand { get; }
     public ICommand StartCommand { get; }
     public ICommand StopCommand { get; }
@@ -163,7 +247,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     public bool IsConnected => _coordinator.State is not (JobState.Unknown or JobState.Offline or JobState.ConnectedUnverified) &&
         _coordinator.LatestSnapshot?.Connection == ConnectionState.Connected;
     public Brush ConnectionBrush => IsConnected ? Brushes.SeaGreen : Brushes.SlateGray;
-    public string ConnectionText => IsConnected ? "真实设备已连接" : "未连接真实设备";
+    public string ConnectionText => IsConnected ? "真实设备已连接"
+        : _autoConnect?.IsRetrying == true ? "未连接真实设备（正在自动连接）"
+        : "未连接真实设备";
     public string ControllerText => _coordinator.Identity?.ControllerModel ?? _machineOptions switch
     {
         { IsConnectionConfigured: true } configuration => $"{configuration.ControllerModel} 已配置，等待连接",
@@ -195,7 +281,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         _ => Brushes.DarkOrange
     };
     public string BufferText => _coordinator.LatestSnapshot is { } snapshot
-        ? snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" :
+        ? !snapshot.Buffer.Verified ? $"未核验 · 容量 {snapshot.Buffer.Capacity}" :
+          snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" :
           $"指令 {snapshot.Buffer.AcceptedItems} · 运动 {snapshot.Buffer.MovesBuffered?.ToString() ?? "?"} · 剩余矢量 {snapshot.Buffer.RemainingVectorDistance?.ToString("F2") ?? "?"}"
         : "状态未知";
     public string XAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.X.Position.X.Value:+0.00;-0.00;0.00} mm" : "状态未知";
@@ -210,6 +297,31 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string XAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.X.Inputs);
     public string AAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.A.Inputs);
     public string BAxisInputs => AxisInputsText(_coordinator.LatestSnapshot?.B.Inputs);
+    /// <summary>
+    /// The former six-cell status band, folded into one compact header line. Short labels keep it on a single
+    /// line at both viewports; the long-form wording (0 点未确认 / 输出已确认关闭 / 未核验 · 容量 512) stays in
+    /// <see cref="DeviceStatusSummary"/> and is shown as the header tooltip.
+    /// </summary>
+    public string DeviceStatusCompact => _coordinator.LatestSnapshot is { } snapshot
+        ? $"X: {snapshot.X.Position.X.Value:F2} mm　A: {snapshot.A.Position.A.Value:F2}°　B: {snapshot.B.Position.B.Value:F2}°　"
+          + $"{HomeCompact(snapshot)}　{LaserCompact(snapshot.Laser)}　{BufferCompact(snapshot)}"
+        : "未连接真实设备，状态未知";
+
+    private static string HomeCompact(DeviceSnapshot snapshot) => snapshot.X.Homed && snapshot.A.Homed && snapshot.B.Homed ? "已回零" : "未回零";
+
+    private static string LaserCompact(OutputState? laser) => laser switch
+    {
+        OutputState.Off => "激光关闭",
+        OutputState.On => "激光开启",
+        _ => "激光未知"
+    };
+
+    private static string BufferCompact(DeviceSnapshot snapshot) => !snapshot.Buffer.Verified ? "缓冲未核验" :
+        snapshot.Buffer.IsEmpty ? "缓冲空" :
+        $"缓冲指令 {snapshot.Buffer.AcceptedItems}";
+
+    /// <summary>Long-form device state: the header tooltip and the wording the design documents pin.</summary>
+    public string DeviceStatusSummary => $"坐标 {CoordinateText} · 零点 {HomeText} · 激光 {LaserText} · 缓冲 {BufferText}";
     public string StateText => _coordinator.State switch
     {
         JobState.Offline => "未连接",
@@ -290,15 +402,6 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(MotionPlanText));
         }
     }
-    public bool OperatorConfirmed
-    {
-        get => _operatorConfirmed;
-        set
-        {
-            if (!Set(ref _operatorConfirmed, value)) return;
-            InvalidatePrecheck();
-        }
-    }
     public bool CanStart
     {
         get => _canStart;
@@ -337,6 +440,70 @@ public sealed class OperatorViewModel : ObservableViewModel
         _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
+    public IReadOnlyList<SavedPatternCard> CustomPatterns => _customPatterns;
+    public SavedPatternCard? SelectedCustomPattern { get => _selectedCustomPattern; private set => Set(ref _selectedCustomPattern, value); }
+    public bool CanSaveCustomPattern
+    {
+        get
+        {
+            if (_customPatternStore is null || _customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return false;
+            return !_customPatterns.Any(card => string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
+        }
+    }
+    public string CustomPatternLibraryStatus => _customPatternStore is null
+        ? "当前运行未配置图案库存储位置。"
+        : _customPatternLibraryError ?? (_customPatterns.Count == 0 ? "尚未保存任何自定义图案。" : $"图案库已有 {_customPatterns.Count} 个图案。");
+
+    public IReadOnlyList<BatchPlaylistCard> BatchPlaylistCards => _batchPlaylistCards;
+    public BatchPlaylistCard? SelectedBatchItem { get => _selectedBatchItem; set => Set(ref _selectedBatchItem, value); }
+    public bool IsBatchRunning
+    {
+        get => _isBatchRunning;
+        private set
+        {
+            if (!Set(ref _isBatchRunning, value)) return;
+            OnPropertyChanged(nameof(IsManualControlEnabled));
+            NotifyCommandState();
+        }
+    }
+
+    /// <summary>Paper and single-job controls are disabled while a batch owns the device.</summary>
+    public bool IsManualControlEnabled => !_isBatchRunning;
+
+    public bool BatchLoop
+    {
+        get => _batchLoop;
+        set { if (Set(ref _batchLoop, value)) PersistBatchPlaylist(); }
+    }
+
+    public string BatchDwellSeconds
+    {
+        get => _batchDwellSeconds;
+        set { if (Set(ref _batchDwellSeconds, value)) PersistBatchPlaylist(); }
+    }
+
+    public string BatchProgressText { get => _batchProgressText; private set => Set(ref _batchProgressText, value); }
+
+    /// <summary>A batch owns the device while it runs, and its own precheck must have passed before it may start.</summary>
+    public bool HasBatchPrechecked { get => _hasBatchPrechecked; private set => Set(ref _hasBatchPrechecked, value); }
+    public string BatchPrecheckMessage { get => _batchPrecheckMessage; private set => Set(ref _batchPrecheckMessage, value); }
+    public bool CanPrecheckBatch => !_isBatchRunning && _batchPlaylist.Count > 0;
+    public bool CanStartBatch => !_isBatchRunning && _batchPlaylist.Count > 0 && _batchPrecheckPassed;
+
+    /// <summary>Why 开始批量演示 is unavailable; a disabled button drops tooltips unless asked not to.</summary>
+    public string? StartBatchBlocker
+    {
+        get
+        {
+            if (_isBatchRunning) return "批量演示进行中；请先停止当前批次。";
+            if (_batchPlaylist.Count == 0) return "播放清单为空，请先加入图案。";
+            if (_batchPrecheckPassed) return null;
+            return HasBatchPrechecked ? "批量预检未通过，请按提示处理后重新批量预检。" : "请先批量预检，再开始批量演示。";
+        }
+    }
+    public string BatchPlaylistStatus => _batchPlaylistStore is null
+        ? "当前运行未配置播放清单存储位置。"
+        : _batchPlaylistError ?? (_batchPlaylist.Count == 0 ? "播放清单为空，请先加入图案。" : $"播放清单共 {_batchPlaylist.Count} 张图。");
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
     public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version,
         ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration));
@@ -371,6 +538,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             UpdatePreview(CurrentArtwork());
             NotifyArtworkProperties();
             OnPropertyChanged(nameof(ImportIssues));
+            OnPropertyChanged(nameof(CanSaveCustomPattern));
+            NotifyCommandState();
             InvalidatePrecheck();
             Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；请进入预检。" : $"导入失败：{ImportStatus}";
         }
@@ -401,6 +570,383 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(IsImporting));
             OnPropertyChanged(nameof(ImportStatus));
         }
+    }
+
+    private async Task SaveCustomPatternAsync()
+    {
+        try
+        {
+            if (_customPatternStore is null) throw new InvalidOperationException("当前运行未配置图案库存储位置。");
+            var artwork = _customArtwork;
+            if (artwork is null || !artwork.IsUsable || artwork.Source is null || artwork.TessellationOptions is null)
+                throw new InvalidOperationException("请先导入一份可用的 DXF 图案。");
+            if (!CanSaveCustomPattern) throw new InvalidOperationException($"“{artwork.SourceName}”已在图案库中。");
+
+            var saved = new SavedPattern(
+                Guid.NewGuid().ToString("N"),
+                artwork.SourceName,
+                artwork.Source.Text,
+                artwork.Contours.Select(contour => new SavedContour(Flatten(contour))).ToArray(),
+                artwork.Issues.ToArray(),
+                artwork.TessellationOptions.CurveChordToleranceMm,
+                artwork.TessellationOptions.MaxPointsPerCurve,
+                DateTimeOffset.UtcNow);
+            // Write first, then commit to memory: a failed write must not leave the list ahead of the file.
+            _customPatternStore.Save(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion, [.. _savedPatterns, saved]));
+            _savedPatterns = [.. _savedPatterns, saved];
+            RefreshCustomPatterns();
+            Message = $"已保存到图案库：{artwork.SourceName}；可在自定义图案列表中选择。";
+            await _recordAsync("CustomPatternSaved", $"已保存自定义图案：{artwork.SourceName}。");
+        }
+        catch (Exception ex) { Message = $"图案未保存：{ex.Message}"; }
+    }
+
+    private void SelectCustomPattern(SavedPatternCard? card)
+    {
+        if (card is null || _savedPatterns.FirstOrDefault(pattern => pattern.Id == card.Id) is not { } saved) return;
+        CancelPendingImport();
+        // Rebuild the same shape the importer produces: the DXF text drives planning and re-tessellation,
+        // the stored contours only avoid re-parsing until then.
+        _customArtwork = SavedPatternArtwork(saved);
+        PatternSource = "自定义图案";
+        UpdatePreview(CurrentArtwork());
+        NotifyArtworkProperties();
+        OnPropertyChanged(nameof(ImportIssues));
+        SelectedCustomPattern = card;
+        OnPropertyChanged(nameof(CanSaveCustomPattern));
+        NotifyCommandState();
+        InvalidatePrecheck();
+        Message = $"已选择图案库中的 {saved.SourceFileName}；请进入预检。";
+    }
+
+    private async Task DeleteCustomPatternAsync()
+    {
+        try
+        {
+            if (_customPatternStore is null) throw new InvalidOperationException("当前运行未配置图案库存储位置。");
+            if (SelectedCustomPattern is not { } card) throw new InvalidOperationException("请先选择要删除的图案。");
+            var updated = _savedPatterns.Where(pattern => pattern.Id != card.Id).ToArray();
+            _customPatternStore.Save(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion, updated));
+            _savedPatterns = updated;
+            SelectedCustomPattern = null;
+            if (_customArtwork?.Source is { } source && string.Equals(source.Sha256, card.SourceHash, StringComparison.Ordinal))
+            {
+                _customArtwork = null;
+                if (IsCustomPatternSource) UpdatePreview(Array.Empty<IReadOnlyList<PaperPoint>>());
+                NotifyArtworkProperties();
+                OnPropertyChanged(nameof(ImportIssues));
+                InvalidatePrecheck();
+            }
+            RefreshCustomPatterns();
+            RefreshBatchPlaylist();
+            Message = $"已从图案库删除：{card.Name}。";
+            await _recordAsync("CustomPatternDeleted", $"已删除自定义图案：{card.Name}。");
+        }
+        catch (Exception ex) { Message = $"图案未删除：{ex.Message}"; }
+    }
+
+    /// <summary>Rebuilds the saved-pattern cards from the loaded library.</summary>
+    private void RefreshCustomPatterns()
+    {
+        _customPatterns = _savedPatterns.Select(pattern => new SavedPatternCard(
+            pattern.Id,
+            pattern.SourceFileName,
+            $"{pattern.Contours.Sum(contour => contour.Coordinates.Length) / 2} 个轨迹点 · 保存于 {pattern.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+            SourceHash(pattern.DxfText),
+            pattern.Contours.Select(ToContour).ToArray())).ToArray();
+        OnPropertyChanged(nameof(CustomPatterns));
+        OnPropertyChanged(nameof(CanSaveCustomPattern));
+        OnPropertyChanged(nameof(CustomPatternLibraryStatus));
+        NotifyCommandState();
+    }
+
+    private static double[] Flatten(IReadOnlyList<PaperPoint> contour)
+    {
+        var coordinates = new double[contour.Count * 2];
+        for (var index = 0; index < contour.Count; index++)
+        {
+            coordinates[index * 2] = contour[index].U.Value;
+            coordinates[index * 2 + 1] = contour[index].V.Value;
+        }
+        return coordinates;
+    }
+
+    private static IReadOnlyList<PaperPoint> ToContour(SavedContour contour)
+    {
+        var points = new PaperPoint[contour.Coordinates.Length / 2];
+        for (var index = 0; index < points.Length; index++)
+            points[index] = new PaperPoint(new Millimeters(contour.Coordinates[index * 2]), new Millimeters(contour.Coordinates[index * 2 + 1]));
+        return points;
+    }
+
+    private static string SourceHash(string text) => new DxfSourceSnapshot("source", text).Sha256;
+
+    /// <summary>Rebuilds the same shape the importer produces, so a saved pattern plans like a fresh import.</summary>
+    private static ArtworkDocument SavedPatternArtwork(SavedPattern saved) =>
+        new(saved.SourceFileName, saved.Contours.Select(ToContour).ToArray(), saved.Issues)
+        {
+            Source = new DxfSourceSnapshot(saved.SourceFileName, saved.DxfText),
+            TessellationOptions = new ImportOptions(saved.CurveChordToleranceMm, saved.MaxPointsPerCurve)
+        };
+
+    private void AddCurrentArtworkToBatch()
+    {
+        try
+        {
+            if (PatternSource == "内置图案")
+            {
+                if (SelectedPattern is not { } pattern) throw new InvalidOperationException("请先选择一个内置图案。");
+                _batchPlaylist.Add(new BatchPlaylistEntry("内置图案", pattern.Id));
+            }
+            else
+            {
+                if (SelectedCustomPattern is not { } card)
+                    throw new InvalidOperationException("请先选择已保存的图案；刚导入的自定义图案需先保存到图案库。");
+                _batchPlaylist.Add(new BatchPlaylistEntry("自定义图案", card.Id));
+            }
+            PersistBatchPlaylist();
+            RefreshBatchPlaylist();
+            SelectedBatchItem = _batchPlaylistCards.LastOrDefault();
+            Message = $"已加入播放清单：{DrawingName}（清单共 {_batchPlaylist.Count} 张）。";
+        }
+        catch (Exception error) { Message = $"未加入播放清单：{error.Message}"; }
+    }
+
+    private void RemoveSelectedBatchItem()
+    {
+        if (SelectedBatchItem is not { } card || card.Position - 1 >= _batchPlaylist.Count) return;
+        _batchPlaylist.RemoveAt(card.Position - 1);
+        PersistBatchPlaylist();
+        RefreshBatchPlaylist();
+        SelectedBatchItem = _batchPlaylistCards.ElementAtOrDefault(Math.Min(card.Position - 1, _batchPlaylistCards.Count - 1));
+    }
+
+    private void MoveSelectedBatchItem(int offset)
+    {
+        if (SelectedBatchItem is not { } card) { Message = "请先选择播放清单中的图案。"; return; }
+        var from = card.Position - 1;
+        var to = from + offset;
+        if (from < 0 || from >= _batchPlaylist.Count || to < 0 || to >= _batchPlaylist.Count) return;
+        (_batchPlaylist[from], _batchPlaylist[to]) = (_batchPlaylist[to], _batchPlaylist[from]);
+        PersistBatchPlaylist();
+        RefreshBatchPlaylist();
+        SelectedBatchItem = _batchPlaylistCards[to];
+    }
+
+    private void ClearBatchPlaylist()
+    {
+        if (_batchPlaylist.Count == 0) return;
+        _batchPlaylist.Clear();
+        PersistBatchPlaylist();
+        RefreshBatchPlaylist();
+        SelectedBatchItem = null;
+        Message = "已清空播放清单。";
+    }
+
+    /// <summary>Rebuilds the playlist cards, dropping slots whose source pattern no longer exists.</summary>
+    private void RefreshBatchPlaylist()
+    {
+        var cards = new List<BatchPlaylistCard>(_batchPlaylist.Count);
+        var unresolved = 0;
+        foreach (var entry in _batchPlaylist)
+        {
+            if (ResolveBatchEntry(entry, out var preview) is { } name && preview is not null)
+                cards.Add(new BatchPlaylistCard(cards.Count + 1, entry.Kind, entry.Id, name, preview));
+            else
+                unresolved++;
+        }
+        if (unresolved > 0)
+        {
+            _batchPlaylist.RemoveAll(entry => ResolveBatchEntry(entry, out _) is null);
+            _batchPlaylistError = $"播放清单中有 {unresolved} 个条目无法解析（图案可能已删除），已移除。";
+            PersistBatchPlaylist();
+        }
+        _batchPlaylistCards = cards;
+        OnPropertyChanged(nameof(BatchPlaylistCards));
+        OnPropertyChanged(nameof(BatchPlaylistStatus));
+        OnPropertyChanged(nameof(CanStartBatch));
+        OnPropertyChanged(nameof(CanPrecheckBatch));
+        NotifyCommandState();
+        InvalidateBatchPrecheck();
+    }
+
+    /// <summary>Resolves a playlist slot to its display name and thumbnail, or null when the source is gone.</summary>
+    private string? ResolveBatchEntry(BatchPlaylistEntry entry, out Geometry? preview)
+    {
+        preview = null;
+        if (entry.Kind == "内置图案")
+        {
+            if (Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is not { } pattern) return null;
+            preview = pattern.ThumbnailGeometry;
+            return pattern.Name;
+        }
+        preview = _customPatterns.FirstOrDefault(card => card.Id == entry.Id)?.PreviewGeometry;
+        return preview is null ? null : _savedPatterns.FirstOrDefault(pattern => pattern.Id == entry.Id)?.SourceFileName;
+    }
+
+    private bool TryReadBatchDwell(out TimeSpan dwell)
+    {
+        dwell = TimeSpan.Zero;
+        if (!int.TryParse(_batchDwellSeconds, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var seconds) || seconds < 0 || seconds > 3600)
+            return false;
+        dwell = TimeSpan.FromSeconds(seconds);
+        return true;
+    }
+
+    private void PersistBatchPlaylist()
+    {
+        OnPropertyChanged(nameof(BatchPlaylistStatus));
+        OnPropertyChanged(nameof(CanStartBatch));
+        OnPropertyChanged(nameof(CanPrecheckBatch));
+        NotifyCommandState();
+        InvalidateBatchPrecheck();
+        if (!TryReadBatchDwell(out var dwell))
+        {
+            _batchPlaylistError = "图间间隔必须是 0 到 3600 秒之间的整数，该设置未保存。";
+            OnPropertyChanged(nameof(BatchPlaylistStatus));
+            return;
+        }
+        if (_batchPlaylistStore is null) return;
+        try
+        {
+            _batchPlaylistStore.Save(new BatchPlaylist(BatchPlaylist.CurrentSchemaVersion, _batchLoop, (int)dwell.TotalSeconds, _batchPlaylist.ToArray()));
+            _batchPlaylistError = null;
+        }
+        catch (Exception error) { _batchPlaylistError = $"播放清单未保存：{error.Message}"; }
+        OnPropertyChanged(nameof(BatchPlaylistStatus));
+    }
+
+    private async Task RunBatchAsync()
+    {
+        try
+        {
+            if (_isBatchRunning) return;
+            if (!TryReadBatchDwell(out var dwell)) throw new InvalidOperationException("图间间隔必须是 0 到 3600 秒之间的整数。");
+            var items = ResolveBatchItems();
+            if (items.Count == 0) throw new InvalidOperationException("播放清单中没有可解析的图案，请重新添加。");
+
+            // Freeze the paper setup and recipe now: the batch plays these values whatever is edited later.
+            var setup = BuildSetup();
+            var recipe = Recipe();
+            InvalidateSinglePrecheck();
+            _reportedBatchImages = 0;
+            IsBatchRunning = true;
+            BatchProgressText = $"正在启动批量演示：{items.Count} 张图…";
+            await RecordAsync("BatchStarted", $"批量演示开始：{items.Count} 张图，循环 {(BatchLoop ? "开启" : "关闭")}，图间间隔 {dwell.TotalSeconds:F0} 秒。");
+
+            var result = await _batchRunner.RunAsync(items, new BatchDemoSettings(setup, recipe, BatchLoop, dwell), CancellationToken.None);
+
+            BatchProgressText = result.Status;
+            await RecordAsync(result.CompletedAll ? "BatchCompleted" : "BatchStopped", result.Status);
+        }
+        catch (Exception error)
+        {
+            BatchProgressText = $"批量演示未启动：{error.Message}";
+            await RecordAsync("BatchStopped", BatchProgressText);
+        }
+        finally { IsBatchRunning = false; }
+    }
+
+    /// <summary>
+    /// Plans and preflights every playlist image without moving anything, mirroring the single-job precheck.
+    /// The runner repeats this per image as it draws, so a passing result is a gate for the operator, not a
+    /// substitute for the per-image check.
+    /// </summary>
+    private async Task PrecheckBatchAsync()
+    {
+        var version = _precheckVersion;
+        _batchPrecheckPassed = false;
+        HasBatchPrechecked = false;
+        BatchPrecheckMessage = "正在批量预检…";
+        NotifyCommandState();
+        try
+        {
+            if (!TryReadBatchDwell(out _)) throw new InvalidOperationException("图间间隔必须是 0 到 3600 秒之间的整数。");
+            var items = ResolveBatchItems();
+            if (items.Count == 0) throw new InvalidOperationException("播放清单中没有可解析的图案，请先添加图案。");
+            var setup = BuildSetup();
+            var recipe = Recipe();
+            var failures = new List<string>();
+            foreach (var item in items)
+            {
+                var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, CancellationToken.None);
+                if (version != _precheckVersion)
+                {
+                    BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新批量预检。";
+                    return;
+                }
+                if (!preparation.Preflight.Passed)
+                    failures.Add($"{item.Name}：{preparation.Preflight.Failures.FirstOrDefault() ?? "预检未通过"}");
+            }
+            HasBatchPrechecked = true;
+            if (failures.Count == 0)
+            {
+                _batchPrecheckPassed = true;
+                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图均可以开始（逐张另行预检）。";
+            }
+            else
+            {
+                BatchPrecheckMessage = $"批量预检未通过：{string.Join("；", failures.Take(3))}{(failures.Count > 3 ? $"；另有 {failures.Count - 3} 张未通过" : "")}";
+            }
+        }
+        catch (Exception error)
+        {
+            if (version != _precheckVersion)
+            {
+                BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新批量预检。";
+                return;
+            }
+            HasBatchPrechecked = true;
+            BatchPrecheckMessage = $"批量预检未通过：{error.Message}";
+        }
+        finally
+        {
+            NotifyCommandState();
+        }
+    }
+
+    private IReadOnlyList<BatchDemoItem> ResolveBatchItems()
+    {
+        var items = new List<BatchDemoItem>(_batchPlaylist.Count);
+        foreach (var entry in _batchPlaylist)
+        {
+            if (entry.Kind == "内置图案")
+            {
+                if (Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } pattern)
+                    items.Add(new BatchDemoItem(pattern.Name, new ArtworkDocument(pattern.Name, [pattern.Points], [])));
+                continue;
+            }
+            if (_savedPatterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } saved)
+                items.Add(new BatchDemoItem(saved.SourceFileName, SavedPatternArtwork(saved)));
+        }
+        return items;
+    }
+
+    private void OnBatchProgress(BatchDemoProgress progress)
+    {
+        RunOnUiThread(() =>
+        {
+            BatchProgressText = progress.Status;
+            if (progress.CompletedImages <= _reportedBatchImages) return;
+            _reportedBatchImages = progress.CompletedImages;
+            _ = RecordAsync("BatchImageCompleted",
+                $"批量演示已完成第 {progress.CompletedImages}/{progress.TotalImages} 张：{progress.CurrentName}。");
+        });
+    }
+
+    /// <summary>
+    /// Reports a session that <see cref="AutoConnectRunner"/> established. Raises the same message as a
+    /// manual connect and records a distinct audit event so the record shows who initiated it.
+    /// </summary>
+    internal void CompleteAutoConnect(DeviceIdentity identity)
+    {
+        RunOnUiThread(() =>
+        {
+            Message = $"真实控制器已连接：{identity.ControllerModel}，固件 {identity.Firmware}";
+            NotifyDeviceProperties();
+        });
+        _ = RecordAsync("AutoConnected", $"控制器已自动连接：{identity.ControllerModel}，固件 {identity.Firmware}。");
     }
 
     private async Task ConnectAsync()
@@ -435,8 +981,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var setup = BuildSetup();
             var recipe = Recipe();
             var source = PatternSource == "自定义图案" ? _customArtwork! : new ArtworkDocument("内置图案", artwork, []);
-            var confirmed = OperatorConfirmed;
-            var preparation = await _preparation.PrepareAndCheckAsync(source, setup, recipe, confirmed, operation.Token);
+            var preparation = await _preparation.PrepareAndCheckAsync(source, setup, recipe, operation.Token);
             if (version != _precheckVersion) return;
             var prepared = preparation.Prepared;
             var plan = prepared.Plan;
@@ -491,7 +1036,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         CanStart = false;
         try
         {
-            var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, OperatorConfirmed, CancellationToken.None);
+            var result = await _coordinator.StartAsync(BuildSetup(), Recipe(), _plan, CancellationToken.None);
             Failures = result.Failures;
             CanStart = false;
             Message = result.Passed ? "演示已开始：控制器正在执行受控轨迹" : $"无法启动：{result.Failures.FirstOrDefault() ?? "状态不满足"}";
@@ -510,9 +1055,13 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             await _coordinator.StopAsync(CancellationToken.None);
             CanStart = false;
-            if (_coordinator.State == JobState.Ready && _coordinator.LatestSnapshot is { Connection: ConnectionState.Connected, Laser: OutputState.Off, Buffer.IsEmpty: true })
+            if (_coordinator.State == JobState.Ready && _coordinator.LatestSnapshot is { Connection: ConnectionState.Connected, Laser: OutputState.Off } snapshot)
             {
-                Message = "已确认软件停止：TTL 已关闭，运动缓冲已清空。";
+                // Report the verified facts separately from the queue: an unverified queue is a
+                // configuration gap, not an unconfirmed laser-off.
+                Message = snapshot.Buffer.Verified
+                    ? "已确认软件停止：TTL 已关闭，运动缓冲已清空。"
+                    : "已确认软件停止：TTL 已关闭，三轴已停止；运动缓冲状态未核验（请在 machine.json 中确认缓冲语义）。";
                 await RecordAsync("Stopped", Message);
             }
             else
@@ -559,6 +1108,38 @@ public sealed class OperatorViewModel : ObservableViewModel
     }
 
     private void InvalidatePrecheck()
+    {
+        InvalidateSinglePrecheck();
+        InvalidateBatchPrecheck();
+    }
+
+    /// <summary>
+    /// Any paper, recipe, pattern or device-state change makes a batch precheck stale. Starting a batch only
+    /// consumes the single-job plan, so it calls <see cref="InvalidateSinglePrecheck"/> and leaves a passing
+    /// batch precheck in place — a repeated run of the same list must not need re-prechecking.
+    /// </summary>
+    private void InvalidateBatchPrecheck()
+    {
+        _batchPrecheckPassed = false;
+        if (HasBatchPrechecked)
+        {
+            HasBatchPrechecked = false;
+            BatchPrecheckMessage = "参数或设备状态已更改，请重新批量预检。";
+        }
+        else if (_batchPlaylist.Count > 0)
+        {
+            BatchPrecheckMessage = "请先批量预检，再开始批量演示。";
+        }
+        else
+        {
+            BatchPrecheckMessage = "";
+        }
+        OnPropertyChanged(nameof(CanPrecheckBatch));
+        OnPropertyChanged(nameof(CanStartBatch));
+        NotifyCommandState();
+    }
+
+    private void InvalidateSinglePrecheck()
     {
         var hadPrecheckResult = HasPrechecked;
         _precheckVersion++;
@@ -743,7 +1324,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         : $"原点 {InputState(inputs.Datum)} · 正限位 {InputState(inputs.ForwardLimit)} · 负限位 {InputState(inputs.ReverseLimit)} · 报警 {InputState(inputs.Alarm)}";
     private static string InputState(bool? value) => value switch { true => "有效", false => "无效", _ => "未映射" };
 
-    private void OnUiThread(Action action)
+    internal void RunOnUiThread(Action action)
     {
         if (_uiContext is null || SynchronizationContext.Current == _uiContext) action();
         else _uiContext.Post(_ => action(), null);
@@ -761,6 +1342,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(LaserStatusTitle));
         OnPropertyChanged(nameof(LaserStatusBrush));
         OnPropertyChanged(nameof(BufferText));
+        OnPropertyChanged(nameof(DeviceStatusSummary));
+        OnPropertyChanged(nameof(DeviceStatusCompact));
         OnPropertyChanged(nameof(XAxisPosition));
         OnPropertyChanged(nameof(AAxisPosition));
         OnPropertyChanged(nameof(BAxisPosition));
@@ -781,7 +1364,13 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private void NotifyCommandState()
     {
+        OnPropertyChanged(nameof(StartBatchBlocker));
         if (StartCommand is AsyncCommand start) start.NotifyCanExecuteChanged();
         if (PauseCommand is AsyncCommand pause) pause.NotifyCanExecuteChanged();
+        if (SaveCustomPatternCommand is AsyncCommand save) save.NotifyCanExecuteChanged();
+        if (DeleteCustomPatternCommand is AsyncCommand delete) delete.NotifyCanExecuteChanged();
+        if (StartBatchCommand is AsyncCommand batchStart) batchStart.NotifyCanExecuteChanged();
+        if (StopBatchCommand is AsyncCommand batchStop) batchStop.NotifyCanExecuteChanged();
+        if (PrecheckBatchCommand is AsyncCommand batchPrecheck) batchPrecheck.NotifyCanExecuteChanged();
     }
 }

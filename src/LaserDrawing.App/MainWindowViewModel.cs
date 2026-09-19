@@ -10,6 +10,7 @@ public sealed class MainWindowViewModel : ObservableViewModel
     private readonly JobCoordinator _coordinator;
     private readonly MaintenanceService _maintenance;
     private readonly IRoleAccessControl? _accessControl;
+    private MachineConfigurationSummary? _machineConfiguration;
     private string _currentRole = "演示操作员";
 
     public MainWindowViewModel(
@@ -23,13 +24,19 @@ public sealed class MainWindowViewModel : ObservableViewModel
         ITextFileStore? textFileStore = null,
         IMachineConfigurationCodec? machineConfigurationCodec = null,
         bool allowRestrictedWorkspaceNavigation = false,
-        IRecipeConfigurationStore? recipeConfigurationStore = null)
+        IRecipeConfigurationStore? recipeConfigurationStore = null,
+        ICustomPatternStore? customPatternStore = null,
+        AutoConnectRunner? autoConnectRunner = null,
+        IBatchPlaylistStore? batchPlaylistStore = null)
     {
         _coordinator = coordinator;
         _maintenance = maintenance ?? new MaintenanceService();
         _accessControl = accessControl;
+        _machineConfiguration = machineOptions;
         AllowRestrictedWorkspaceNavigationForDebugging = allowRestrictedWorkspaceNavigation;
-        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load());
+        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load(), customPatternStore, autoConnectRunner, batchPlaylistStore);
+        if (autoConnectRunner is not null)
+            autoConnectRunner.Connected += (_, identity) => Operator.CompleteAutoConnect(identity);
         Engineer = new EngineerViewModel(this, coordinator, machineOptions);
         Maintenance = new MaintenanceViewModel(this, _maintenance, machineOptions);
         ConfigurationEditor = new MachineConfigurationEditorViewModel(this, coordinator, machineConfigurationPath, textFileStore, machineConfigurationCodec, recipeConfigurationStore);
@@ -49,6 +56,16 @@ public sealed class MainWindowViewModel : ObservableViewModel
     public EngineerViewModel Engineer { get; }
     public MaintenanceViewModel Maintenance { get; }
     public MachineConfigurationEditorViewModel ConfigurationEditor { get; }
+    public MachineConfigurationSummary? MachineConfiguration => _machineConfiguration;
+
+    /// <summary>Publishes an edited machine configuration to the role workspaces without restarting.</summary>
+    public void UpdateMachineConfiguration(MachineConfigurationSummary? configuration)
+    {
+        _machineConfiguration = configuration;
+        Engineer.UpdateConfiguration(configuration);
+        OnPropertyChanged(nameof(MachineConfiguration));
+    }
+
     public ICommand SelectRoleCommand { get; }
     public ICommand EngineerCommand { get; }
     public ICommand ChangePasswordCommand { get; }
@@ -65,7 +82,6 @@ public sealed class MainWindowViewModel : ObservableViewModel
             OnPropertyChanged(nameof(IsOperator));
             OnPropertyChanged(nameof(IsEngineer));
             OnPropertyChanged(nameof(IsAdministrator));
-            OnPropertyChanged(nameof(CurrentIdentityText));
             ConfigurationEditor.Refresh();
             Engineer.OnRoleChanged();
         }
@@ -75,13 +91,18 @@ public sealed class MainWindowViewModel : ObservableViewModel
     public bool IsEngineer => CurrentRole == UserRoles.Engineer;
     public bool IsAdministrator => CurrentRole == UserRoles.Administrator;
     public bool AllowRestrictedWorkspaceNavigationForDebugging { get; }
+
+    /// <summary>
+    /// Navigation is not a motion gate: it only requires a connected, idle machine. Buffer state is checked
+    /// where it matters — every engineering action and the preflight — so an unconfirmed buffer can no longer
+    /// lock the engineer and maintenance pages out entirely, which left no way to fix the configuration.
+    /// </summary>
     public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigationForDebugging || _coordinator.LatestSnapshot is
     {
         Connection: ConnectionState.Connected,
         X.Moving: false,
         A.Moving: false,
-        B.Moving: false,
-        Buffer.IsEmpty: true
+        B.Moving: false
     };
     public string RestrictedWorkspaceSwitchBlocker
     {
@@ -94,16 +115,15 @@ public sealed class MainWindowViewModel : ObservableViewModel
                 return "需连接控制器并读取状态后，才能进入工程页面。";
             if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
                 return "三轴正在运动，停止后才能进入工程页面。";
-            if (!snapshot.Buffer.IsEmpty)
-                return "运动缓冲不为空，清空后才能进入工程页面。";
             return "";
         }
     }
-    public string CurrentIdentityText => IsOperator ? "当前身份：演示操作员（免密）" : $"当前身份：{CurrentRole}";
+
     public Task InitializeAsync() => Maintenance.InitializeAsync();
 
     internal void ReportMessage(string message) => Operator.ReportMessage(message);
     internal void NotifyDeviceProperties() => Operator.NotifyDeviceProperties();
+    internal void RunOnUiThread(Action action) => Operator.RunOnUiThread(action);
 
     public string? CompleteRoleLogin(string role, string password)
     {
@@ -168,6 +188,15 @@ public sealed class MainWindowViewModel : ObservableViewModel
         if (!CanEnterRestrictedWorkspace)
         {
             ReportMessage($"无法切换至 {role}：{RestrictedWorkspaceSwitchBlocker}");
+            return;
+        }
+        if (AllowRestrictedWorkspaceNavigationForDebugging)
+        {
+            // Debug builds only: DebugSettings reports this as false in Release, so a shipped app
+            // always falls through to the password dialog. Engineering authority is still audited.
+            CurrentRole = role;
+            ReportMessage($"已切换为 {role}（调试放行，未校验口令）。");
+            _ = RecordAsync("RoleLoginBypassed", $"{role} 由调试配置放行，未校验口令。");
             return;
         }
         if (_accessControl is null)

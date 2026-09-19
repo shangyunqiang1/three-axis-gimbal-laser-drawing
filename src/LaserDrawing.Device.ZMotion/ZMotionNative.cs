@@ -1,4 +1,4 @@
-using System.Reflection;
+﻿using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -74,6 +74,8 @@ public sealed class ZMotionNative : IZMotionNative
     public int SingleDatum(IntPtr handle, int axis, int mode) => NativeSingleDatum(handle, axis, mode);
     public int BusDatum(IntPtr handle, uint axis, uint mode) => NativeBusDatum(handle, axis, mode);
     public int SingleVmove(IntPtr handle, int axis, int direction) => NativeSingleVmove(handle, axis, direction);
+    public int SingleMoveAbs(IntPtr handle, int axis, float position) => NativeSingleMoveAbs(handle, axis, position);
+    public int SingleMove(IntPtr handle, int axis, float distance) => NativeSingleMove(handle, axis, distance);
 
     [DllImport(LibraryName, EntryPoint = "ZAux_OpenEth", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeOpenEth(string ipAddress, out IntPtr handle);
@@ -153,4 +155,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeBusDatum(IntPtr handle, uint axis, uint mode);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Vmove", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSingleVmove(IntPtr handle, int axis, int direction);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_MoveAbs", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSingleMoveAbs(IntPtr handle, int axis, float position);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Move", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSingleMove(IntPtr handle, int axis, float distance);
 }

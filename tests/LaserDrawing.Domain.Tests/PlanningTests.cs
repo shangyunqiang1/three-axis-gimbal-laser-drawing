@@ -264,8 +264,12 @@ public class PlanningTests
         var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2));
         var commands = Assert.Single(plan.Blocks).Commands;
 
-        Assert.Equal([LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off], commands.Select(command => command.Laser));
-        Assert.True(commands[2].IsContourBoundary);
+        // 首尾各多一条回待机的空移腿（TTL 关闭）：演示以「关激光 → 待机」开始，也以「关激光 → 待机」结束。
+        Assert.Equal([LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off],
+            commands.Select(command => command.Laser));
+        Assert.Equal(AxisPoint.Standby, commands[0].Target);
+        Assert.Equal(AxisPoint.Standby, commands[^1].Target);
+        Assert.True(commands[3].IsContourBoundary);
         Assert.True(commands[^1].IsContourBoundary);
     }
 

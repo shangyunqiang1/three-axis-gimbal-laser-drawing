@@ -18,8 +18,8 @@ def set_core_properties(doc):
     props.title = "三轴云台激光绘图软件技术设计文档"
     props.subject = "C# WPF 架构、设备适配、轨迹规划、缓冲执行、数据与验证方案"
     props.author = "项目组"
-    props.keywords = "WPF, .NET 10, ECI3428, 三轴云台, 激光绘图, 技术设计"
-    props.comments = "V0.2 Demo 对齐技术评审稿"
+    props.keywords = "WPF, .NET 8, ECI3428, 三轴云台, 激光绘图, 技术设计"
+    props.comments = "V0.3 实现状态对齐稿：标注实现现状并登记待决策偏差"
 
 
 def build():

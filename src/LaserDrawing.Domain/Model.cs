@@ -12,7 +12,14 @@ public readonly record struct Degrees(double Value)
 }
 
 public sealed record PaperPoint(Millimeters U, Millimeters V);
-public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B);
+public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
+{
+    /// <summary>
+    /// 待机位：每次演示以「关激光 → 回到这里」开始，也以「关激光 → 回到这里」结束。空移腿随计划一起下发，
+    /// 因此预检会按生效软限位一并校验该点。
+    /// </summary>
+    public static AxisPoint Standby { get; } = new(new(0), new(0), new(0));
+}
 
 public sealed record PaperSetup(
     Millimeters PaperDistance,
