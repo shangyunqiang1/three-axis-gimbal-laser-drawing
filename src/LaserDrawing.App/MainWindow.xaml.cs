@@ -34,7 +34,7 @@ public partial class MainWindow : Window
         var dialog = new OpenFileDialog
         {
             Title = "导入 CAD 图案",
-            Filter = "ASCII DXF 图纸 (*.dxf)|*.dxf|DWG 图纸（需要适配器） (*.dwg)|*.dwg|所有文件 (*.*)|*.*",
+            Filter = "CAD 图纸 (*.dxf;*.dwg)|*.dxf;*.dwg|ASCII DXF 图纸 (*.dxf)|*.dxf|DWG 图纸 (*.dwg)|*.dwg|所有文件 (*.*)|*.*",
             CheckFileExists = true,
             Multiselect = false
         };

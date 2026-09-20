@@ -20,8 +20,8 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         return extension switch
         {
             ".dxf" => await ImportDxfAsync(path, cancellationToken, options),
-            ".dwg" => new(Path.GetFileName(path), [], [new("ART-DWG-REQUIRES-ADAPTER", "DWG 为专有二进制格式；请安装经批准、x64 兼容的 DWG 解析适配器后再导入。")]),
-            _ => new(Path.GetFileName(path), [], [new("ART-UNSUPPORTED", "仅支持 DXF 或已配置的 DWG 解析适配器。")])
+            ".dwg" => await ImportDwgAsync(path, cancellationToken, options),
+            _ => new(Path.GetFileName(path), [], [new("ART-UNSUPPORTED", "仅支持 DXF 或 DWG 图纸。")])
         };
     }
 
@@ -36,6 +36,29 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {
             return new(Path.GetFileName(path), [], [new("ART-PARSE", $"DXF 解析失败：{ex.Message}")]);
+        }
+    }
+
+    /// <summary>
+    /// DWG reaches the same parser through a DXF translation. The snapshot keeps the original file name but holds
+    /// the converted text, which is what retessellation and the pattern library replay.
+    /// </summary>
+    private static async Task<ArtworkDocument> ImportDwgAsync(string path, CancellationToken cancellationToken, ImportOptions options)
+    {
+        try
+        {
+            var conversion = await DwgArtworkSource.ConvertAsync(path, cancellationToken);
+            var document = ParseSnapshot(new DxfSourceSnapshot(Path.GetFileName(path), conversion.DxfText), options, cancellationToken);
+            // A malformed CAD file is ordinary user input, so the decoder's whole exception surface becomes a report
+            // entry rather than an unhandled failure.
+            return conversion.ReaderNotices.Count == 0
+                ? document
+                : document with { Issues = [.. document.Issues, .. conversion.ReaderNotices.Select(message => new ImportIssue("ART-DWG-NOTICE", message))] };
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            return new(Path.GetFileName(path), [], [new("ART-DWG-PARSE", $"DWG 解析失败：{ex.Message}")]);
         }
     }
 
@@ -68,9 +91,12 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
 
             cancellationToken.ThrowIfCancellationRequested();
             var entities = ExtractEntities(pairs, cancellationToken);
+            var modelSpace = entities.Where(entity => !IsPaperSpace(entity)).ToArray();
             var contours = new List<IReadOnlyList<PaperPoint>>();
             var issues = new List<ImportIssue>();
-            AppendEntities(entities, contours, issues, options, cancellationToken);
+            AppendEntities(modelSpace, contours, issues, options, cancellationToken);
+            if (modelSpace.Length < entities.Count)
+                issues.Add(new("ART-PAPER-SPACE", $"已跳过 {entities.Count - modelSpace.Length} 个图纸空间（布局）实体，图案只取模型空间几何。"));
 
             if (contours.Sum(contour => contour.Count) < 2)
                 issues.Add(new("ART-EMPTY", "未在 DXF 的 ENTITIES 段找到可绘制的 LINE、LWPOLYLINE、POLYLINE、CIRCLE、ARC、ELLIPSE 或 SPLINE 实体。"));
@@ -638,14 +664,26 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
     private static bool IsInXyPlane(IEnumerable<DxfPair> pairs, params int[] zCodes) =>
         zCodes.All(code => IsZeroOrAbsent(pairs, code)) && HasDefaultExtrusion(pairs);
 
+    /// <summary>Paper space carries layouts, viewports and title blocks, which are never part of the drawn pattern.</summary>
+    private static bool IsPaperSpace(DxfEntity entity) =>
+        TryFirstValue(entity.Pairs, 67, out var flag, out _) && flag == 1;
+
+    /// <summary>
+    /// Real drawings store the plane's Z and extrusion direction as floating-point values rounded by the writing
+    /// system, so an exported 0.9999999999999998 has to read as the extrusion axis instead of as a tilt. The
+    /// bound stays far below any tilt a drawing would actually carry: 1e-6 mm and 1e-6 of a unit vector.
+    /// </summary>
+    private const double PlanarityTolerance = 1e-6;
+
     private static bool IsZeroOrAbsent(IEnumerable<DxfPair> pairs, int code) =>
-        TryFirstValue(pairs, code, out var value, out var present) && (!present || value == 0);
+        TryFirstValue(pairs, code, out var value, out var present) && (!present || Math.Abs(value) <= PlanarityTolerance);
 
     private static bool HasDefaultExtrusion(IEnumerable<DxfPair> pairs)
     {
         if (!TryFirstValue(pairs, 210, out var x, out var hasX) || !TryFirstValue(pairs, 220, out var y, out var hasY) || !TryFirstValue(pairs, 230, out var z, out var hasZ))
             return false;
-        return !hasX && !hasY && !hasZ || hasX && hasY && hasZ && x == 0 && y == 0 && z == 1;
+        return !hasX && !hasY && !hasZ ||
+            hasX && hasY && hasZ && Math.Abs(x) <= PlanarityTolerance && Math.Abs(y) <= PlanarityTolerance && Math.Abs(z - 1) <= PlanarityTolerance;
     }
 
     private static bool TryFirstValue(IEnumerable<DxfPair> pairs, int code, out double value, out bool present)

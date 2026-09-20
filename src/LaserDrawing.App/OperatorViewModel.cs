@@ -10,8 +10,10 @@ namespace LaserDrawing.App;
 public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnlyList<PaperPoint> Points)
 {
     public Geometry ThumbnailGeometry { get; } = ArtworkPreview.Create([Points], 46, 50, 5).Geometry;
+    public bool IsClosed { get; } = Points.Count > 1 && Points[0] == Points[^1];
+    public int ContourVertexCount { get; } = Points.Count > 1 && Points[0] == Points[^1] ? Points.Count - 1 : Points.Count;
 
-    public override string ToString() => $"{Name}，{Points.Count} 个轨迹点，推荐：{Recipe}";
+    public override string ToString() => $"{Name}，{ContourVertexCount} 个轮廓顶点{(IsClosed ? "（闭合）" : "")}，推荐：{Recipe}";
 }
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration);
 
@@ -57,8 +59,14 @@ internal static class ArtworkPreview
         var offsetY = (canvasHeight - height * scale) / 2;
         Point Transform(PaperPoint point) => new(offsetX + (point.U.Value - minX) * scale, canvasHeight - offsetY - (point.V.Value - minY) * scale);
 
-        return new(new(artwork.Select(Transform)), new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
-            new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false))));
+        var points = new PointCollection(artwork.Select(Transform));
+        var geometry = new PathGeometry(contours.Where(contour => contour.Count >= 2).Select(contour =>
+            new PathFigure(Transform(contour[0]), new[] { new PolyLineSegment(new PointCollection(contour.Skip(1).Select(Transform)), true) }, false)));
+        // Frozen because nothing mutates a preview after it is built: an immutable Freezable belongs to no thread,
+        // so the view model's preview stays readable wherever an awaited continuation happens to resume.
+        points.Freeze();
+        geometry.Freeze();
+        return new(points, geometry);
     }
 }
 
@@ -85,6 +93,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     private PlanSnapshot? _plan;
     private ArtworkLayoutResult? _preparedLayout;
     private ArtworkDocument? _customArtwork;
+    /// <summary>Whether the loaded artwork came from the pattern library rather than from an imported file.</summary>
+    private bool _customArtworkFromLibrary;
     private readonly ICustomPatternStore? _customPatternStore;
     private readonly AutoConnectRunner? _autoConnect;
     private readonly IBatchPlaylistStore? _batchPlaylistStore;
@@ -428,16 +438,17 @@ public sealed class OperatorViewModel : ObservableViewModel
     public Geometry PreviewGeometry { get => _previewGeometry; private set => Set(ref _previewGeometry, value); }
     public string DrawingName => PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择";
     public string DrawingSize => TryGetLaidOutArtwork(out var artwork, out _)
-        ? DescribeDimensions(artwork)
+        ? DescribeDimensions(artwork, _plan?.ExecutionPointCount)
         : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
+    public int? ActualTrajectoryPointCount => _plan?.ExecutionPointCount;
     public string TheoreticalDrawingDuration => _plan is not null
         ? $"SP 前瞻预计时长 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}（含拐角降速与加减速）"
         : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
     public bool IsImporting => _importCancellation is not null;
-    public string ImportStatus => IsImporting ? "正在读取并解析 CAD 图案…" : _customArtwork is null ? "可导入 ASCII DXF；DWG 需已批准的解析适配器。" :
-        _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个可规划轨迹点。" :
+    public string ImportStatus => IsImporting ? "正在读取并解析 CAD 图案…" : _customArtwork is null ? "可导入 DXF 与 DWG 图纸。" :
+        _customArtwork.IsUsable ? $"已加载 {_customArtwork.SourceName}，{_customArtwork.Points.Count} 个轮廓采样点；实际轨迹点将在预检后生成。" :
         string.Join(" ", _customArtwork.Issues.Select(issue => issue.Message));
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
     public IReadOnlyList<SavedPatternCard> CustomPatterns => _customPatterns;
@@ -446,8 +457,21 @@ public sealed class OperatorViewModel : ObservableViewModel
     {
         get
         {
-            if (_customPatternStore is null || _customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return false;
+            if (_customPatternStore is null || _customArtworkFromLibrary || _customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return false;
             return !_customPatterns.Any(card => string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
+        }
+    }
+    /// <summary>Explains a disabled save action: either the pattern is already stored, or it came from the library.</summary>
+    public string? CustomPatternSaveBlocker
+    {
+        get
+        {
+            if (_customPatternStore is null) return "当前运行未配置图案库存储位置。";
+            if (_customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return null;
+            if (_customArtworkFromLibrary) return "当前图案来自图案库，无需重复保存。";
+            var existing = _customPatterns.FirstOrDefault(card =>
+                string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
+            return existing is null ? null : $"当前文件与已保存的“{existing.Name}”内容相同，已避免重复保存。";
         }
     }
     public string CustomPatternLibraryStatus => _customPatternStore is null
@@ -514,7 +538,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var profiles = _plan?.Blocks.SelectMany(block => block.Commands).Select(command => command.SpeedProfile).OfType<SegmentSpeedProfile>().ToArray() ?? [];
             return profiles.Length == 0
                 ? $"SP 前瞻待预检 · BASE 轴连续插补 · 拐角加速度 {CornerAcceleration} mm/s²"
-                : $"SP 前瞻 {profiles.Length} 段 · 段速 {profiles.Min(profile => profile.CruiseSpeed):F2}–{profiles.Max(profile => profile.CruiseSpeed):F2} 控制器单位/s · MERGE 开启";
+                : $"SP 前瞻 {profiles.Length} 段 · 实际轨迹点 {_plan!.ExecutionPointCount} · 段速 {profiles.Min(profile => profile.CruiseSpeed):F2}–{profiles.Max(profile => profile.CruiseSpeed):F2} 控制器单位/s · MERGE 开启";
         }
     }
 
@@ -534,6 +558,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (!ReferenceEquals(_importCancellation, operation)) return;
             _importCancellation = null;
             _customArtwork = artwork;
+            _customArtworkFromLibrary = false;
             PatternSource = "自定义图案";
             UpdatePreview(CurrentArtwork());
             NotifyArtworkProperties();
@@ -608,9 +633,11 @@ public sealed class OperatorViewModel : ObservableViewModel
         // Rebuild the same shape the importer produces: the DXF text drives planning and re-tessellation,
         // the stored contours only avoid re-parsing until then.
         _customArtwork = SavedPatternArtwork(saved);
+        _customArtworkFromLibrary = true;
         PatternSource = "自定义图案";
         UpdatePreview(CurrentArtwork());
         NotifyArtworkProperties();
+        OnPropertyChanged(nameof(ImportStatus));
         OnPropertyChanged(nameof(ImportIssues));
         SelectedCustomPattern = card;
         OnPropertyChanged(nameof(CanSaveCustomPattern));
@@ -632,8 +659,10 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (_customArtwork?.Source is { } source && string.Equals(source.Sha256, card.SourceHash, StringComparison.Ordinal))
             {
                 _customArtwork = null;
+                _customArtworkFromLibrary = false;
                 if (IsCustomPatternSource) UpdatePreview(Array.Empty<IReadOnlyList<PaperPoint>>());
                 NotifyArtworkProperties();
+                OnPropertyChanged(nameof(ImportStatus));
                 OnPropertyChanged(nameof(ImportIssues));
                 InvalidatePrecheck();
             }
@@ -651,11 +680,12 @@ public sealed class OperatorViewModel : ObservableViewModel
         _customPatterns = _savedPatterns.Select(pattern => new SavedPatternCard(
             pattern.Id,
             pattern.SourceFileName,
-            $"{pattern.Contours.Sum(contour => contour.Coordinates.Length) / 2} 个轨迹点 · 保存于 {pattern.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
+            $"{pattern.Contours.Sum(contour => contour.Coordinates.Length) / 2} 个轮廓采样点 · 保存于 {pattern.SavedAt.ToLocalTime():yyyy-MM-dd HH:mm}",
             SourceHash(pattern.DxfText),
             pattern.Contours.Select(ToContour).ToArray())).ToArray();
         OnPropertyChanged(nameof(CustomPatterns));
         OnPropertyChanged(nameof(CanSaveCustomPattern));
+        OnPropertyChanged(nameof(CustomPatternSaveBlocker));
         OnPropertyChanged(nameof(CustomPatternLibraryStatus));
         NotifyCommandState();
     }
@@ -868,6 +898,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var setup = BuildSetup();
             var recipe = Recipe();
             var failures = new List<string>();
+            var executionPoints = 0;
             foreach (var item in items)
             {
                 var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, CancellationToken.None);
@@ -878,12 +909,14 @@ public sealed class OperatorViewModel : ObservableViewModel
                 }
                 if (!preparation.Preflight.Passed)
                     failures.Add($"{item.Name}：{preparation.Preflight.Failures.FirstOrDefault() ?? "预检未通过"}");
+                else
+                    executionPoints += preparation.Prepared.Plan.ExecutionPointCount;
             }
             HasBatchPrechecked = true;
             if (failures.Count == 0)
             {
                 _batchPrecheckPassed = true;
-                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图均可以开始（逐张另行预检）。";
+                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图，共 {executionPoints} 个实际轨迹点（执行前逐张复核）。";
             }
             else
             {
@@ -988,6 +1021,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var result = preparation.Preflight;
             _plan = plan;
             OnPropertyChanged(nameof(MotionPlanText));
+            OnPropertyChanged(nameof(ActualTrajectoryPointCount));
             _preparedLayout = prepared.Layout;
             if (PatternSource == "自定义图案")
             {
@@ -995,7 +1029,7 @@ public sealed class OperatorViewModel : ObservableViewModel
                 OnPropertyChanged(nameof(ImportStatus));
                 OnPropertyChanged(nameof(ImportIssues));
             }
-            UpdatePreview(prepared.Layout.Contours);
+            UpdatePreview(plan.ExecutionContours);
             NotifyArtworkProperties();
             Failures = result.Failures;
             CanStart = result.Passed;
@@ -1142,10 +1176,13 @@ public sealed class OperatorViewModel : ObservableViewModel
     private void InvalidateSinglePrecheck()
     {
         var hadPrecheckResult = HasPrechecked;
+        var hadPlan = _plan is not null;
         _precheckVersion++;
         _precheckCancellation?.Cancel();
         _plan = null;
         _preparedLayout = null;
+        if (hadPlan) UpdatePreview(CurrentArtwork());
+        OnPropertyChanged(nameof(ActualTrajectoryPointCount));
         NotifyArtworkProperties();
         HasPrechecked = false;
         CanStart = false;
@@ -1208,12 +1245,16 @@ public sealed class OperatorViewModel : ObservableViewModel
         PreviewGeometry = preview.Geometry;
     }
 
-    private static IReadOnlyList<PaperPoint> Star() => Enumerable.Range(0, 11).Select(index =>
+    private static IReadOnlyList<PaperPoint> Star()
     {
-        var angle = Math.PI / 2 + index * Math.PI / 5;
-        var radius = index % 2 == 0 ? 120 : 48;
-        return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
-    }).ToArray();
+        var vertices = Enumerable.Range(0, 10).Select(index =>
+        {
+            var angle = Math.PI / 2 + index * Math.PI / 5;
+            var radius = index % 2 == 0 ? 120 : 48;
+            return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
+        }).ToArray();
+        return [.. vertices, vertices[0]];
+    }
     private static IReadOnlyList<PaperPoint> Lotus()
     {
         var points = Enumerable.Range(0, 96).Select(index =>
@@ -1280,11 +1321,16 @@ public sealed class OperatorViewModel : ObservableViewModel
         }
     }
 
-    private static string DescribeDimensions(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
+    private static string DescribeDimensions(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, int? executionPointCount)
     {
         var points = contours.SelectMany(contour => contour).ToArray();
-        return $"{points.Max(point => point.U.Value) - points.Min(point => point.U.Value):F2} × {points.Max(point => point.V.Value) - points.Min(point => point.V.Value):F2} mm · {points.Length} 个轨迹点";
+        var contourVertices = contours.Sum(ContourVertexCount);
+        var execution = executionPointCount is { } count ? $" · 实际轨迹点 {count}" : " · 实际轨迹点待预检";
+        return $"{points.Max(point => point.U.Value) - points.Min(point => point.U.Value):F2} × {points.Max(point => point.V.Value) - points.Min(point => point.V.Value):F2} mm · 轮廓顶点 {contourVertices}{execution}";
     }
+
+    private static int ContourVertexCount(IReadOnlyList<PaperPoint> contour) =>
+        contour.Count > 1 && contour[0] == contour[^1] ? contour.Count - 1 : contour.Count;
 
     private static double PathLength(IReadOnlyList<IReadOnlyList<PaperPoint>> contours) => contours.Sum(contour => contour.Skip(1).Zip(contour, (point, previous) =>
     {
@@ -1305,6 +1351,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(DrawingSize));
         OnPropertyChanged(nameof(TheoreticalDrawingDuration));
         OnPropertyChanged(nameof(MotionPlanText));
+        OnPropertyChanged(nameof(CustomPatternSaveBlocker));
     }
 
     private PaperSetup BuildSetup() => new(new(Parse(PaperDistance)), new(_paperDistanceCorrectionMm), new(Parse(Width)), new(Parse(Height)), new(Parse(CenterX)), new(Parse(VerticalOffset)), KinematicsModelVersion ?? "preview");

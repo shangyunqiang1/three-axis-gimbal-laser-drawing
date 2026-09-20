@@ -12,7 +12,7 @@ public sealed class RunRecordDisplay
     public string EventLabel => _record.EventType switch
     {
         "RoleLogin" => "角色登录",
-        "RoleLoginBypassed" => "角色登录（调试放行）",
+        "RoleLoginBypassed" => "角色登录（配置免登录）",
         "PasswordChanged" => "密码修改",
         "Connected" => "控制器连接",
         "AutoConnected" => "控制器自动连接",

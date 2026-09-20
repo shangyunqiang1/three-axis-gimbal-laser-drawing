@@ -22,10 +22,12 @@ public sealed class BatchDemoRunnerTests
         advances.Start();
         await using var runner = new BatchDemoRunner(Preparation(coordinator), coordinator, TimeSpan.FromMilliseconds(5));
         var played = new List<string>();
+        var statuses = new List<string>();
         runner.Progress += (_, progress) =>
         {
             if (!progress.Status.StartsWith("正在绘制：")) return;
             lock (played) played.Add(progress.CurrentName);
+            lock (statuses) statuses.Add(progress.Status);
             _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
         };
 
@@ -33,6 +35,7 @@ public sealed class BatchDemoRunnerTests
 
         Assert.True(result.CompletedAll, result.Status);
         Assert.Equal(new[] { "甲", "乙" }, played);
+        Assert.All(statuses, status => Assert.Contains("4 个实际轨迹点", status));
         Assert.Equal(JobState.Completed, coordinator.State);
         Assert.False(coordinator.IsBatchDemoActive);
     }

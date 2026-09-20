@@ -1,5 +1,9 @@
 using System;
 using System.IO;
+using ACadSharp;
+using ACadSharp.Entities;
+using ACadSharp.IO;
+using CSMath;
 using LaserDrawing.Import;
 
 namespace LaserDrawing.Application.Tests;
@@ -725,16 +729,187 @@ public sealed class ArtworkImportServiceTests
     }
 
     [Fact]
-    public async Task Dwg_is_rejected_until_an_approved_adapter_is_installed()
+    public async Task Dwg_is_imported_through_the_dxf_translation()
     {
         var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dwg");
-        await File.WriteAllBytesAsync(path, []);
+        WriteDwgWithFourEntities(path);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
+            Assert.Equal(Path.GetFileName(path), result.SourceName);
+            Assert.Equal(4, result.Contours.Count);
+            Assert.Equal(100, result.Points.Max(point => point.U.Value));
+            Assert.Equal(50, result.Points.Max(point => point.V.Value));
+            // Retessellation and the pattern library replay the snapshot text, so a DWG import has to keep the
+            // converted DXF rather than the binary container.
+            Assert.Contains("ENTITIES", result.Source!.Text);
+            // The container's own layout viewport must not become drawn geometry.
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-PAPER-SPACE");
+            Assert.DoesNotContain(result.Issues, issue => issue.Code is "ART-ENTITY-SKIPPED" or "ART-EMPTY");
+            // Decoding this container reports unimplemented visual styles; those carry no geometry and must not
+            // reach the operator as actionable import problems.
+            Assert.DoesNotContain(result.Issues, issue => issue.Code == "ART-DWG-NOTICE");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task A_file_that_is_not_a_decodable_dwg_is_reported_instead_of_thrown()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dwg");
+        await File.WriteAllBytesAsync(path, [0x00, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07]);
         try
         {
             var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
 
             Assert.False(result.IsUsable);
-            Assert.Contains(result.Issues, issue => issue.Code == "ART-DWG-REQUIRES-ADAPTER");
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-DWG-PARSE");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public async Task A_damaged_dwg_reports_a_result_instead_of_throwing()
+    {
+        var source = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dwg");
+        var damaged = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dwg");
+        WriteDwgWithFourEntities(source);
+        var bytes = await File.ReadAllBytesAsync(source);
+        // Damage the second half, where the entity data of this container lives rather than its header.
+        for (var index = bytes.Length / 2; index < Math.Min(bytes.Length / 2 + 400, bytes.Length); index++) bytes[index] ^= 0xFF;
+        await File.WriteAllBytesAsync(damaged, bytes);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(damaged, CancellationToken.None);
+
+            // A damaged binary container may still decode, so the invariant is that the caller always gets a
+            // coherent report: geometry to draw, or a reason it is unusable.
+            Assert.True(result.IsUsable ? result.Contours.Count > 0 : result.Issues.Count > 0);
+        }
+        finally
+        {
+            File.Delete(source);
+            File.Delete(damaged);
+        }
+    }
+
+    /// <summary>
+    /// Builds a real binary DWG with the same library the importer decodes, so the test covers the container
+    /// without committing a binary fixture.
+    /// </summary>
+    private static void WriteDwgWithFourEntities(string path)
+    {
+        var document = new CadDocument();
+        document.Header.Version = ACadVersion.AC1027;
+        document.ModelSpace.Entities.Add(new Line(new XYZ(0, 0, 0), new XYZ(100, 50, 0)));
+        document.ModelSpace.Entities.Add(new Circle { Center = new XYZ(20, 20, 0), Radius = 5 });
+        document.ModelSpace.Entities.Add(new Arc { Center = new XYZ(0, 0, 0), Radius = 10, StartAngle = 0, EndAngle = Math.PI / 2 });
+        var polyline = new LwPolyline();
+        polyline.Vertices.Add(new LwPolyline.Vertex(new XY(0, 0)));
+        polyline.Vertices.Add(new LwPolyline.Vertex(new XY(10, 0)));
+        polyline.Vertices.Add(new LwPolyline.Vertex(new XY(10, 10)));
+        polyline.IsClosed = true;
+        document.ModelSpace.Entities.Add(polyline);
+        using var writer = new DwgWriter(path, document);
+        writer.Write();
+    }
+
+    [Fact]
+    public async Task A_rounded_extrusion_normal_is_read_as_the_default_plane()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        // A real DWG stores 0.9999999999999998 for the plane normal, so exact equality would reject flat geometry
+        // as three-dimensional.
+        await File.WriteAllTextAsync(path, """
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            ELLIPSE
+            10
+            0
+            20
+            0
+            30
+            0
+            11
+            10
+            21
+            0
+            31
+            0
+            40
+            0.5
+            210
+            0
+            220
+            0
+            230
+            0.9999999999999998
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.True(result.IsUsable);
+            Assert.Single(result.Contours);
+            Assert.Empty(result.Issues);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Theory]
+    [InlineData("230\n0.7")]
+    [InlineData("210\n0.000005\n220\n0\n230\n1")]
+    [InlineData("30\n0.000005")]
+    public async Task Geometry_out_of_the_plane_is_still_rejected(string extrudedField)
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        await File.WriteAllTextAsync(path, $"""
+            0
+            SECTION
+            2
+            ENTITIES
+            0
+            ELLIPSE
+            10
+            0
+            20
+            0
+            11
+            10
+            21
+            0
+            40
+            0.5
+            {extrudedField}
+            0
+            ENDSEC
+            0
+            EOF
+            """);
+        try
+        {
+            var result = await new ArtworkImportService().ImportAsync(path, CancellationToken.None);
+
+            Assert.Empty(result.Contours);
+            Assert.Contains(result.Issues, issue => issue.Code == "ART-ELLIPSE-3D");
         }
         finally
         {

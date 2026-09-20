@@ -8,21 +8,11 @@ public sealed record DebugSettings(bool AllowRestrictedWorkspaceNavigation = fal
     public const string FileName = "debug.settings.json";
 
     /// <summary>
-    /// Whether the debug override is applied to this build. The file is always parsed and its raw value
-    /// is preserved for reporting, but the override takes effect only in DEBUG builds: a Release build
-    /// ignores it, so a shipped app always requires a controller-backed, password-verified role login.
+    /// Whether restricted workspaces may be opened without showing the role login dialog.
+    /// This setting only changes navigation and authentication; device actions retain their controller-state
+    /// and motion-safety checks.
     /// </summary>
-    public bool IsRestrictedWorkspaceNavigationAllowed
-    {
-        get
-        {
-#if DEBUG
-            return AllowRestrictedWorkspaceNavigation;
-#else
-            return false;
-#endif
-        }
-    }
+    public bool IsRestrictedWorkspaceNavigationAllowed => AllowRestrictedWorkspaceNavigation;
 
     public static DebugSettings Parse(string json)
     {

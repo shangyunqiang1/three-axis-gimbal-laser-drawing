@@ -10,6 +10,7 @@ public sealed class SimulatedMotionController : IMotionController
     private OutputState _laser = OutputState.Off;
     private BufferBlock? _block;
     private bool _moving;
+    private DateTimeOffset? _softLimitsReadAt;
 
     /// <summary>
     /// The soft limits this simulated controller reports, as the real one would after RTSys wrote them.
@@ -32,11 +33,17 @@ public sealed class SimulatedMotionController : IMotionController
     public AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) =>
         SoftLimits.TryGetValue(axis, out var limits)
             ? new AxisMotionLimits(MaxJogDistance: 1.0, limits.Forward, limits.Reverse, SoftLimitsFromController: true)
+            {
+                ControllerReadAt = _softLimitsReadAt,
+                ControllerReadAttemptedAt = _softLimitsReadAt,
+                LastControllerReadSucceeded = _softLimitsReadAt is null ? null : true
+            }
             : null;
 
     public Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken)
     {
         SoftLimitReads++;
+        _softLimitsReadAt = DateTimeOffset.Now;
         return Task.FromResult(true);
     }
 
@@ -46,6 +53,7 @@ public sealed class SimulatedMotionController : IMotionController
         try
         {
             _connection = ConnectionState.Connected;
+            await RefreshSoftLimitsAsync(cancellationToken);
             return new DeviceIdentity("ECI3428 (simulated)", "simulation-1.0", 512);
         }
         finally { _gate.Release(); }

@@ -50,6 +50,14 @@ public sealed record ArtworkPlanProvenance(string? SourceSha256, double LayoutSc
 public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration)
 {
     public ArtworkPlanProvenance? ArtworkProvenance { get; init; }
+
+    /// <summary>
+    /// Final paper-space points whose inverse-kinematic axis targets are executed.  Each contour includes its
+    /// first point and every accepted segment endpoint, so a closed contour includes the repeated closing point.
+    /// </summary>
+    public IReadOnlyList<IReadOnlyList<PaperPoint>> ExecutionContours { get; init; } = [];
+
+    public int ExecutionPointCount => ExecutionContours.Sum(contour => contour.Count);
 }
 
 public interface IKinematicsModel
@@ -281,6 +289,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
 
         var commands = new List<MotionCommand>();
+        var executionContours = new List<IReadOnlyList<PaperPoint>>(contours.Count);
         // 演示动作序列：先关激光（本命令为 TTL 关闭状态）并回到待机位，再开始绘制；绘制结束后按同一规则回到待机位。
         // 空移腿与绘制命令同属一份计划，所以预检会按控制器软限位一并校验待机点，而不是只在演示中途才发现不可达。
         commands.Add(new MotionCommand(AxisPoint.Standby, LaserGate.Off));
@@ -290,6 +299,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         {
             var contourStart = commands.Count;
             var contourSegments = new List<PlannedSegment>();
+            var executionContour = new List<PaperPoint> { contour[0] };
             for (var index = 0; index < contour.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -333,6 +343,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                         throw new InvalidOperationException("满足投影容差所需的单轮廓指令超过缓冲容量。");
                     commands.Add(new(endAxes, LaserGate.On));
                     contourSegments.Add(new PlannedSegment(commands.Count - 1, start, end, startAxes, endAxes));
+                    executionContour.Add(end);
                     return;
                 }
                 if (depth >= 16) throw new InvalidOperationException("轨迹细分达到上限，仍无法满足纸面投影容差。");
@@ -345,6 +356,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (!final.IsSuccess) throw new InvalidOperationException(final.Error);
                 AppendSegment(middle, end, commands[^1].Target, final.Value!, depth + 1);
             }
+            executionContours.Add(executionContour.ToArray());
         }
         // 收尾空移并入最后一块：保留轮廓的关闭命令，再补一条回待机的空移，由它承担块边界。缓冲块必须以
         // TTL 关闭开始和结束，且不允许只剩一个命令的尾块，所以边界标记随空移腿一起后移。
@@ -359,7 +371,10 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         if (!double.IsFinite(drawingSeconds) || drawingSeconds <= 0 || drawingSeconds >= TimeSpan.MaxValue.TotalSeconds)
             throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
         cancellationToken.ThrowIfCancellationRequested();
-        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds));
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds))
+        {
+            ExecutionContours = executionContours.ToArray()
+        };
     }
 
     private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe)

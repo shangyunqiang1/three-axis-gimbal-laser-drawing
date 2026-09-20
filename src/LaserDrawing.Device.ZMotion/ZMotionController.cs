@@ -20,6 +20,9 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     private int? _preloadedBlockIndex;
     private int _preloadedControllerInstructions;
     private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
+    private DateTimeOffset? _lastSoftLimitReadAt;
+    private DateTimeOffset? _lastSoftLimitReadAttemptedAt;
+    private bool? _lastSoftLimitReadSucceeded;
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
     {
@@ -402,6 +405,8 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     {
         var profile = _options.Engineering?.ForAxis(axis);
         if (profile?.Jog is not { } jog) return null;
+        var configuredForward = ValidConfiguredSoftLimits(profile.Drive) ? profile.Drive!.ForwardSoftLimit : (double?)null;
+        var configuredReverse = ValidConfiguredSoftLimits(profile.Drive) ? profile.Drive!.ReverseSoftLimit : (double?)null;
         double? forward = null, reverse = null;
         var fromController = false;
         // The controller is the authority for soft limits; the configuration below is only the offline fallback.
@@ -416,8 +421,18 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             forward = drive.ForwardSoftLimit;
             reverse = drive.ReverseSoftLimit;
         }
-        return new AxisMotionLimits(jog.MaxDistance, forward, reverse, fromController);
+        return new AxisMotionLimits(jog.MaxDistance, forward, reverse, fromController)
+        {
+            ConfiguredForwardSoftLimit = configuredForward,
+            ConfiguredReverseSoftLimit = configuredReverse,
+            ControllerReadAt = _lastSoftLimitReadAt,
+            ControllerReadAttemptedAt = _lastSoftLimitReadAttemptedAt,
+            LastControllerReadSucceeded = _lastSoftLimitReadSucceeded
+        };
     }
+
+    private static bool ValidConfiguredSoftLimits(AxisDriveProfile? drive) =>
+        drive is { ForwardSoftLimit: not 0, ReverseSoftLimit: not 0 } && drive.ForwardSoftLimit > drive.ReverseSoftLimit;
 
     /// <summary>
     /// Reads FS_LIMIT / RS_LIMIT for the three axes. A read that does not answer leaves the previous values
@@ -436,16 +451,25 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
 
     private bool ReadSoftLimitsCore()
     {
+        var attemptedAt = DateTimeOffset.Now;
+        _lastSoftLimitReadAttemptedAt = attemptedAt;
         var read = new Dictionary<EngineeringAxis, (double Forward, double Reverse)>();
         foreach (var axis in ConfiguredMotionAxes())
         {
             var number = AxisNumber(axis);
             if (!TryQueryAxisValue($"?FS_LIMIT({number})", out var forward) ||
-                !TryQueryAxisValue($"?RS_LIMIT({number})", out var reverse)) return false;
+                !TryQueryAxisValue($"?RS_LIMIT({number})", out var reverse) ||
+                forward <= reverse)
+            {
+                _lastSoftLimitReadSucceeded = false;
+                return false;
+            }
             read[axis] = (forward, reverse);
         }
         _controllerSoftLimits.Clear();
         foreach (var (axis, limits) in read) _controllerSoftLimits[axis] = limits;
+        _lastSoftLimitReadAt = attemptedAt;
+        _lastSoftLimitReadSucceeded = true;
         return true;
     }
 

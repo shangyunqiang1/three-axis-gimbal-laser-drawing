@@ -7,6 +7,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Threading;
 using LaserDrawing.App;
 using LaserDrawing.Device.Simulator;
 using LaserDrawing.Domain;
@@ -84,7 +85,7 @@ public sealed class MainWindowRenderingTests
                         ?.ParentBinding.Path?.Path == "Operator.IsBuiltInPatternSource");
                 Assert.Equal(Visibility.Collapsed, builtinList.Visibility);
                 Assert.Equal(Visibility.Visible, Descendants(root).OfType<Button>()
-                    .Single(button => button.Content?.ToString() == "导入 CAD 文件（DXF）").Visibility);
+                    .Single(button => button.Content?.ToString() == "导入 CAD 文件（DXF/DWG）").Visibility);
                 var customGuidance = Descendants(root).OfType<Border>()
                     .Single(border => BindingOperations.GetBindingExpression(border, UIElement.VisibilityProperty)
                         ?.ParentBinding.Path?.Path == "Operator.IsCustomPatternSource");
@@ -117,6 +118,121 @@ public sealed class MainWindowRenderingTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task Import_problems_cannot_push_the_pattern_library_actions_out_of_the_panel()
+    {
+        // A real drawing reports dozens of skipped entities (dimensions, text, solids). The report has to stay
+        // visible, but it must not consume the panel that the save action and the saved list live in.
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        var libraryPath = Path.Combine(Path.GetTempPath(), $"custom-patterns-{Guid.NewGuid():N}.json");
+        var entities = new System.Text.StringBuilder("0\nLINE\n10\n0\n20\n0\n11\n50\n21\n50\n");
+        for (var index = 0; index < 40; index++) entities.Append("0\nDIMENSION\n10\n0\n20\n0\n");
+        await File.WriteAllTextAsync(path, $"0\nSECTION\n2\nENTITIES\n{entities}0\nENDSEC\n0\nEOF\n");
+        // Seed the library too: the save action shares the panel with the saved list, so the layout has
+        // to hold with the import report and saved cards present at the same time.
+        File.WriteAllText(libraryPath, JsonSerializer.Serialize(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion,
+        [
+            new SavedPattern("saved-1", "cat.dxf", "LINE", [new SavedContour([0, 0, 50, 25])], [], 0.05, 10_000, DateTimeOffset.UtcNow)
+        ])));
+
+        try
+        {
+            var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            var thread = new Thread(() =>
+            {
+                var controller = new SimulatedMotionController();
+                try
+                {
+                    // A running WPF UI thread has this installed, so the import's continuation returns here rather
+                    // than to the pool; the view model's preview geometry is a Freezable owned by this thread.
+                    SynchronizationContext.SetSynchronizationContext(new DispatcherSynchronizationContext(Dispatcher.CurrentDispatcher));
+                    var coordinator = new JobCoordinator(controller, new PreflightService());
+                    var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                        new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                        customPatternStore: new CustomPatternStore(libraryPath, new FileTextStore()));
+                    Assert.Single(vm.Operator.CustomPatterns);
+                    vm.Operator.SelectPatternSourceCommand.Execute("自定义图案");
+                    CompleteImport(vm.Operator, path);
+                    Assert.Equal(40, vm.Operator.ImportIssues.Count);
+
+                    foreach (var (width, height) in new[] { (1440, 920), (1160, 720) })
+                    {
+                        var window = new MainWindow(vm);
+                        var root = (FrameworkElement)window.Content;
+                        root.Measure(new Size(width, height));
+                        root.Arrange(new Rect(0, 0, width, height));
+                        root.UpdateLayout();
+                        var save = Descendants(root).OfType<Button>()
+                            .Single(button => button.Content?.ToString() == "保存到图案库");
+                        var bounds = save.TransformToAncestor(root).TransformBounds(new Rect(save.RenderSize));
+                        Assert.True(bounds.Height > 0, $"保存到图案库 被压成了 {bounds.Height:F0} 高（{width}x{height}）");
+                        Assert.True(bounds.Top >= -1 && bounds.Bottom <= height + 1,
+                            $"保存到图案库 应在 {width}x{height} 首屏内，实际 {bounds.Top:F0}–{bounds.Bottom:F0}");
+                        var panel = Descendants(root).OfType<Border>()
+                            .Single(border => BindingOperations.GetBindingExpression(border, UIElement.VisibilityProperty)
+                                ?.ParentBinding.Path?.Path == "Operator.IsCustomPatternSource");
+                        // The panel has to keep real height in the row it shares with the import report; if that row
+                        // is squeezed to nothing, everything below the save action becomes unreachable.
+                        var panelScroll = Assert.Single(Descendants(panel).OfType<ScrollViewer>());
+                        var scrollBounds = panelScroll.TransformToAncestor(root).TransformBounds(new Rect(panelScroll.RenderSize));
+                        Assert.True(scrollBounds.Height > 0 && scrollBounds.Bottom <= height + 1,
+                            $"自定义图案面板应在 {width}x{height} 首屏内且高度为正，实际 {scrollBounds.Top:F0}–{scrollBounds.Bottom:F0}");
+                        // Content below the fold is fine as long as it can be scrolled to.
+                        var saved = Descendants(root).OfType<Button>()
+                            .Single(button => button.Content?.ToString() == "删除所选图案");
+                        var savedBounds = saved.TransformToAncestor(root).TransformBounds(new Rect(saved.RenderSize));
+                        Assert.True(savedBounds.Bottom <= height + 1 || panelScroll.ScrollableHeight > 0,
+                            $"已保存图案应可见或在面板内可滚动到达（{width}x{height}），实际 {savedBounds.Top:F0}–{savedBounds.Bottom:F0}，可滚动 {panelScroll.ScrollableHeight:F0}");
+
+                        var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                        if (!string.IsNullOrWhiteSpace(directory))
+                        {
+                            Directory.CreateDirectory(directory);
+                            var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                            var background = new DrawingVisual();
+                            using (var drawing = background.RenderOpen())
+                                drawing.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
+                            bitmap.Render(background);
+                            bitmap.Render(root);
+                            var encoder = new PngBitmapEncoder();
+                            encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                            using var stream = File.Create(Path.Combine(directory, $"导入问题-保存入口-{width}x{height}.png"));
+                            encoder.Save(stream);
+                        }
+                        window.Close();
+                    }
+                    result.SetResult();
+                }
+                catch (Exception error) { result.SetException(error); }
+                finally
+                {
+                    controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+            });
+            thread.SetApartmentState(ApartmentState.STA);
+            thread.Start();
+            await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+        }
+        finally
+        {
+            File.Delete(path);
+            File.Delete(libraryPath);
+        }
+    }
+
+    /// <summary>Pumps this STA thread's dispatcher until the asynchronous import finishes.</summary>
+    private static void CompleteImport(OperatorViewModel operatorViewModel, string path)
+    {
+        var import = operatorViewModel.ImportCadAsync(path);
+        while (!import.IsCompleted)
+        {
+            var frame = new DispatcherFrame();
+            Dispatcher.CurrentDispatcher.BeginInvoke(DispatcherPriority.Background, new Action(() => frame.Continue = false));
+            Dispatcher.PushFrame(frame);
+        }
+        import.GetAwaiter().GetResult();
     }
 
     [Fact]
@@ -589,6 +705,8 @@ public sealed class MainWindowRenderingTests
     [Theory]
     [InlineData("轴状态", "真实控制器快照", 1440, 920)]
     [InlineData("轴状态", "真实控制器快照", 1160, 720)]
+    [InlineData("轴参数", "只读轴参数", 1440, 920)]
+    [InlineData("轴参数", "只读轴参数", 1160, 720)]
     [InlineData("伺服回零", "伺服本身回零", 1440, 920)]
     [InlineData("伺服回零", "伺服本身回零", 1160, 720)]
     [InlineData("手动动作", "按住式点动与定位", 1440, 920)]

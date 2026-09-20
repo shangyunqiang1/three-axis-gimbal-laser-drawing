@@ -33,7 +33,7 @@ public sealed class MainWindowViewModel : ObservableViewModel
         _maintenance = maintenance ?? new MaintenanceService();
         _accessControl = accessControl;
         _machineConfiguration = machineOptions;
-        AllowRestrictedWorkspaceNavigationForDebugging = allowRestrictedWorkspaceNavigation;
+        AllowRestrictedWorkspaceNavigation = allowRestrictedWorkspaceNavigation;
         Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load(), customPatternStore, autoConnectRunner, batchPlaylistStore);
         if (autoConnectRunner is not null)
             autoConnectRunner.Connected += (_, identity) => Operator.CompleteAutoConnect(identity);
@@ -90,14 +90,14 @@ public sealed class MainWindowViewModel : ObservableViewModel
     public bool IsOperator => CurrentRole == UserRoles.Operator;
     public bool IsEngineer => CurrentRole == UserRoles.Engineer;
     public bool IsAdministrator => CurrentRole == UserRoles.Administrator;
-    public bool AllowRestrictedWorkspaceNavigationForDebugging { get; }
+    public bool AllowRestrictedWorkspaceNavigation { get; }
 
     /// <summary>
     /// Navigation is not a motion gate: it only requires a connected, idle machine. Buffer state is checked
     /// where it matters — every engineering action and the preflight — so an unconfirmed buffer can no longer
     /// lock the engineer and maintenance pages out entirely, which left no way to fix the configuration.
     /// </summary>
-    public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigationForDebugging || _coordinator.LatestSnapshot is
+    public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigation || _coordinator.LatestSnapshot is
     {
         Connection: ConnectionState.Connected,
         X.Moving: false,
@@ -108,8 +108,8 @@ public sealed class MainWindowViewModel : ObservableViewModel
     {
         get
         {
-            if (AllowRestrictedWorkspaceNavigationForDebugging)
-                return "调试配置已放行工程页面导航；设备动作仍使用控制器状态检查。";
+            if (AllowRestrictedWorkspaceNavigation)
+                return "allowRestrictedWorkspaceNavigation 已放行工程页面导航；设备动作仍使用控制器状态检查。";
             var snapshot = _coordinator.LatestSnapshot;
             if (snapshot is not { Connection: ConnectionState.Connected })
                 return "需连接控制器并读取状态后，才能进入工程页面。";
@@ -190,13 +190,13 @@ public sealed class MainWindowViewModel : ObservableViewModel
             ReportMessage($"无法切换至 {role}：{RestrictedWorkspaceSwitchBlocker}");
             return;
         }
-        if (AllowRestrictedWorkspaceNavigationForDebugging)
+        if (AllowRestrictedWorkspaceNavigation)
         {
-            // Debug builds only: DebugSettings reports this as false in Release, so a shipped app
-            // always falls through to the password dialog. Engineering authority is still audited.
+            // Explicit local configuration bypasses only the role login dialog. Engineering actions
+            // remain behind the coordinator's device-state and motion-safety checks and are still audited.
             CurrentRole = role;
-            ReportMessage($"已切换为 {role}（调试放行，未校验口令）。");
-            _ = RecordAsync("RoleLoginBypassed", $"{role} 由调试配置放行，未校验口令。");
+            ReportMessage($"已切换为 {role}（配置免登录）。");
+            _ = RecordAsync("RoleLoginBypassed", $"{role} 由 allowRestrictedWorkspaceNavigation 放行，未显示登录页。");
             return;
         }
         if (_accessControl is null)

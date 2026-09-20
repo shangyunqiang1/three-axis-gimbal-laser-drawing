@@ -3,6 +3,13 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.App;
 
 public sealed record EngineerDetailRow(string Label, string Value, string Hint);
+public sealed record AxisParameterDisplay(
+    string Axis,
+    string ControllerReverse,
+    string ControllerForward,
+    string ConfiguredRange,
+    string EffectiveRange,
+    string ReadStatus);
 public sealed record AdministratorDetailRow(string Label, string Value, string Hint);
 
 /// <summary>Safe-to-display machine configuration. Connection details and native library paths stay in infrastructure.</summary>

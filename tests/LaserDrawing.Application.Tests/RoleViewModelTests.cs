@@ -15,7 +15,8 @@ public sealed class RoleViewModelTests
         await using var controller = new SimulatedMotionController();
         var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(SoftLimits.Default));
 
-        Assert.Equal(6, owner.Engineer.EngineerTabs.Count);
+        Assert.Equal(7, owner.Engineer.EngineerTabs.Count);
+        Assert.Contains("轴参数", owner.Engineer.EngineerTabs);
         Assert.DoesNotContain("轴设置", owner.Engineer.EngineerTabs);
         Assert.Equal(4, owner.Maintenance.AdministratorTabs.Count);
 
@@ -29,6 +30,27 @@ public sealed class RoleViewModelTests
         Assert.Contains("保存", owner.Engineer.EngineerTabDescription);
         Assert.Equal(9, owner.Engineer.EngineerDetailRows.Count);
         Assert.Equal(4, owner.Maintenance.AdministratorDetailRows.Count);
+    }
+
+    [Fact]
+    public async Task Read_only_axis_parameters_show_the_limits_used_by_inverse_kinematics_and_their_source()
+    {
+        await using var controller = new SimulatedMotionController();
+        controller.SoftLimits[EngineeringAxis.X] = (61.25, -59.5);
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var configuration = MachineConfigurationSummary.Unconfigured with { XAxis = 4, AAxis = 5, BAxis = 6 };
+        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default), configuration: configuration);
+
+        owner.Engineer.EngineerTab = "轴参数";
+
+        var x = Assert.Single(owner.Engineer.AxisParameterRows, row => row.Axis == "X 轴（4）");
+        Assert.Contains("-59.500", x.ControllerReverse);
+        Assert.Contains("61.250", x.ControllerForward);
+        Assert.Contains("-59.500", x.EffectiveRange);
+        Assert.Contains("61.250", x.EffectiveRange);
+        Assert.Contains("本次成功", x.ReadStatus);
+        Assert.Contains("已用于逆解与预检", owner.Engineer.EngineerConfigurationText);
     }
 
     [Fact]

@@ -93,7 +93,8 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                         return Failed(completed, items.Count, item.Name,
                             $"“{item.Name}”无法启动：{started.Failures.FirstOrDefault() ?? "状态不满足"}");
 
-                    Report(completed, items.Count, item.Name, $"正在绘制：{item.Name}");
+                    Report(completed, items.Count, item.Name,
+                        $"正在绘制：{item.Name} · {prepared.Prepared.Plan.ExecutionPointCount} 个实际轨迹点");
                     var abnormal = await WaitForCompletionAsync(stopping.Token).ConfigureAwait(false);
                     if (abnormal is not null) return Failed(completed, items.Count, item.Name, abnormal);
 

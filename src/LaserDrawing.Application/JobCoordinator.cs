@@ -314,8 +314,6 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, CancellationToken cancellationToken)
     {
-        // 软限位由控制器给出，预检前重读一次，避免用本地旧值判断轨迹与待机位是否可达。
-        await RefreshAxisLimitsBestEffortAsync(cancellationToken);
         var snapshot = await RefreshAsync(cancellationToken);
         if (_connectionUncertain)
             return new(false, ["控制器状态不确定；请显式重新连接后再执行预检。"]);
@@ -325,6 +323,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     /// <summary>Reads an authoritative device snapshot without issuing a motion or output command.</summary>
     public async Task<DeviceSnapshot> RefreshAsync(CancellationToken cancellationToken)
     {
+        // Keep the read-only engineering page and preflight on the same controller values.
+        // A failed read preserves the last safe values instead of widening the travel range.
+        await RefreshAxisLimitsBestEffortAsync(cancellationToken);
         await _gate.WaitAsync(cancellationToken);
         try
         {

@@ -185,6 +185,13 @@ public class PlanningTests
         var coarse = planner.Plan(points, Setup, new("test", 10, 30));
         var fine = planner.Plan(points, Setup, new("test", 10, .1));
         Assert.True(fine.Blocks[0].Commands.Count > coarse.Blocks[0].Commands.Count);
+        var execution = Assert.Single(fine.ExecutionContours);
+        Assert.Equal(points[0], execution[0]);
+        Assert.Equal(points[^1], execution[^1]);
+        Assert.Equal(fine.Blocks.SelectMany(block => block.Commands).Count(command => command.Laser == LaserGate.On) + 1,
+            fine.ExecutionPointCount);
+        Assert.All(execution, point => Assert.Equal(0, point.V.Value));
+        Assert.Equal(execution.OrderBy(point => point.U.Value), execution);
         var commands = fine.Blocks[0].Commands;
         for (var index = 1; index < commands.Count - 1; index++)
         {

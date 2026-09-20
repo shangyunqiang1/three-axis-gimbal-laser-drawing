@@ -37,12 +37,12 @@ public sealed class EngineerViewModel : ObservableViewModel
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _configuration = configuration;
 
-        EngineerTabs = ["轴状态", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
+        EngineerTabs = ["轴状态", "轴参数", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
         _jogMaxStepX = InitialJogMaxStep(EngineeringAxis.X);
         _jogMaxStepA = InitialJogMaxStep(EngineeringAxis.A);
         _jogMaxStepB = InitialJogMaxStep(EngineeringAxis.B);
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
-        HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)));
+        HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)), _ => CanHomeAxis);
         StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
         StartManualLaserCommand = new AsyncCommand(_ => StartManualLaserAsync(), _ => CanTurnManualLaserOn);
         StopManualLaserCommand = new AsyncCommand(_ => StopManualLaserAsync("手动关闭"));
@@ -88,6 +88,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     public IReadOnlyList<string> GuidanceItems => EngineerTab switch
     {
         "轴状态" => ["• 只显示真实控制器快照。", "• 未配置或读取失败时保持“状态未知”。", "• 软件停止不等同于急停。"],
+        "轴参数" => ["• 页面只读，不会向控制器写入参数。", "• 正负软限位是当前逆解与预检采用的范围。", "• 点击“刷新状态与软限位”可重新读取控制器参数。"],
         "伺服回零" => ["• 回零由伺服本身完成。", "• 程序直接使用伺服返回坐标。", "• 下发后等待状态位确认。"],
         "手动动作" => ["• 按住 JOG 或定位按钮动作，松开立即停止。", "• 一次按住最多移动“点动最大步进”。", "• 定位需要该轴已回零；软件停止不能替代急停。"],
         "机构标定" => ["• 修改后先校验，再保存到 machine.json。", "• 保存后会立即替换后续规划模型。", "• 参数变化会使已有轨迹失效。"],
@@ -99,6 +100,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     public string EngineerTabDescription => EngineerTab switch
     {
         "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
+        "轴参数" => "只读显示 X/A/B 的控制器轴号及当前生效的正负软限位；控制器读回成功时，逆解、预检和手动定位均使用同一组值。",
         "伺服回零" => "回零由伺服本身完成，程序只下发指令并读回状态。未回零不阻止回零与点动，但会阻止进入预检与开始绘制。",
         "手动动作" => "点动与定位属于高风险运动，会真实移动轴：按住按钮动作、松开按钮停止，一次按住最多移动 machine.json 配置的点动最大步进距离。未回零不阻止点动，但定位必须已回零；两者都不影响预检与开始绘制的既有拒绝。",
         "机构标定" => "按 X 直线轴、A 方位轴、B 俯仰轴和激光安装位姿建立射线模型；保存后的参数用于后续预检，逆解使用当前 Dp/Xc/ΔZ。",
@@ -109,6 +111,7 @@ public sealed class EngineerViewModel : ObservableViewModel
 
     public string EngineerConfigurationTitle => EngineerTab switch
     {
+        "轴参数" => "当前生效的只读轴参数",
         "工艺配方" => "当前参与规划的配方",
         "激光控制" => "加载的 TTL 配置与读回状态",
         "机构标定" => "加载的机构标定",
@@ -117,6 +120,7 @@ public sealed class EngineerViewModel : ObservableViewModel
 
     public string EngineerConfigurationText => EngineerTab switch
     {
+        "轴参数" => AxisParametersSummary(),
         "工艺配方" => $"{_owner.Operator.SelectedRecipeName} · {_owner.Operator.CurrentRecipe.Version} · {_owner.Operator.DrawingSpeed} mm/s · 容差 {_owner.Operator.SegmentTolerance} mm · 缓冲 {_owner.Operator.EffectiveBufferCapacity} 项",
         "激光控制" => _configuration is null
             ? $"未加载 machine.json；输出读回：{_owner.Operator.LaserText}"
@@ -140,6 +144,7 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("B 轴", $"{_owner.Operator.BAxisPosition} · {_owner.Operator.BAxisStatus}", _owner.Operator.BAxisInputs),
             new("运动缓冲", _owner.Operator.BufferText, "实际控制器快照")
         ],
+        "轴参数" => [],
         "伺服回零" =>
         [
             new("X 轴回零", _owner.Operator.XAxisStatus, "状态位实时读回"),
@@ -197,6 +202,10 @@ public sealed class EngineerViewModel : ObservableViewModel
         OnPropertyChanged(nameof(ConnectionBlockerMessage));
         OnPropertyChanged(nameof(EngineerConfigurationText));
         OnPropertyChanged(nameof(EngineerDetailRows));
+        OnPropertyChanged(nameof(AxisParameterRows));
+        OnPropertyChanged(nameof(CanHomeAxis));
+        OnPropertyChanged(nameof(HomeAxisBlocker));
+        if (HomeAxisCommand is AsyncCommand home) home.NotifyCanExecuteChanged();
         NotifyManualLaserProperties();
         NotifyHoldProperties();
     }
@@ -223,6 +232,60 @@ public sealed class EngineerViewModel : ObservableViewModel
 
     private bool IsConnectedConfiguration => _configuration is { IsConnectionConfigured: true };
     private KinematicCalibration? Calibration => _configuration?.Kinematics;
+
+    public IReadOnlyList<AxisParameterDisplay> AxisParameterRows =>
+    [
+        AxisParameterRow(EngineeringAxis.X, _configuration?.XAxis ?? 0, "mm"),
+        AxisParameterRow(EngineeringAxis.A, _configuration?.AAxis ?? 1, "°"),
+        AxisParameterRow(EngineeringAxis.B, _configuration?.BAxis ?? 2, "°")
+    ];
+
+    public bool CanHomeAxis => _owner.IsEngineer && _owner.Operator.IsConnected && !_coordinator.IsBatchDemoActive;
+    public string HomeAxisBlocker => CanHomeAxis
+        ? "下发真实控制器回零命令"
+        : !_owner.Operator.IsConnected ? "未连接控制器，无法执行回零。"
+        : _coordinator.IsBatchDemoActive ? "批量演示运行中，无法执行回零。"
+        : "需要设备工程师身份。";
+
+    private AxisParameterDisplay AxisParameterRow(EngineeringAxis axis, int axisNumber, string unit)
+    {
+        var limits = _coordinator.TryGetMotionLimits(axis);
+        var controllerReverse = limits?.SoftLimitsFromController == true ? FormatLimit(limits.ReverseSoftLimit, unit) : "—";
+        var controllerForward = limits?.SoftLimitsFromController == true ? FormatLimit(limits.ForwardSoftLimit, unit) : "—";
+        var configured = FormatRange(limits?.ConfiguredReverseSoftLimit, limits?.ConfiguredForwardSoftLimit, unit);
+        var effective = FormatRange(limits?.ReverseSoftLimit, limits?.ForwardSoftLimit, unit);
+        var readStatus = limits switch
+        {
+            { SoftLimitsFromController: true, LastControllerReadSucceeded: true, ControllerReadAt: { } readAt } => $"本次成功 {readAt:HH:mm:ss}",
+            { SoftLimitsFromController: true, LastControllerReadSucceeded: false, ControllerReadAttemptedAt: { } attemptedAt } => $"读取失败 {attemptedAt:HH:mm:ss}，使用缓存",
+            { SoftLimitsFromController: true } => "控制器缓存值",
+            { LastControllerReadSucceeded: false, ControllerReadAttemptedAt: { } attemptedAt } => $"读取失败 {attemptedAt:HH:mm:ss}，使用配置",
+            { ForwardSoftLimit: not null, ReverseSoftLimit: not null } => "machine.json 回退值",
+            _ => "无可用值"
+        };
+        return new($"{axis} 轴（{axisNumber}）", controllerReverse, controllerForward, configured, effective, readStatus);
+    }
+
+    private string AxisParametersSummary()
+    {
+        var limits = new[]
+        {
+            _coordinator.TryGetMotionLimits(EngineeringAxis.X),
+            _coordinator.TryGetMotionLimits(EngineeringAxis.A),
+            _coordinator.TryGetMotionLimits(EngineeringAxis.B)
+        };
+        if (limits.All(value => value is { SoftLimitsFromController: true, LastControllerReadSucceeded: true }))
+            return "X/A/B 软限位本次均已从控制器读取，生效值已用于逆解与预检。";
+        if (limits.Any(value => value is { SoftLimitsFromController: true, LastControllerReadSucceeded: false }))
+            return "本次控制器读取失败；当前使用上次成功读取的缓存值，请核对时间后再操作。";
+        if (limits.All(value => value is { SoftLimitsFromController: true }))
+            return "当前显示控制器缓存值；尚无本次刷新时间，连接后请点击“刷新状态与软限位”。";
+        return "至少一轴未取得控制器软限位；当前按表中配置回退值生效。";
+    }
+
+    private static string FormatLimit(double? value, string unit) => value is null ? "—" : $"{value.Value:F3} {unit}";
+    private static string FormatRange(double? reverse, double? forward, string unit) =>
+        reverse is null || forward is null ? "—" : $"{reverse.Value:F3} ～ {forward.Value:F3} {unit}";
 
     private async Task StartHomingAsync(EngineeringAxis axis)
     {
@@ -718,6 +781,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         OnPropertyChanged(nameof(EngineerConfigurationTitle));
         OnPropertyChanged(nameof(EngineerConfigurationText));
         OnPropertyChanged(nameof(EngineerDetailRows));
+        OnPropertyChanged(nameof(AxisParameterRows));
         OnPropertyChanged(nameof(GuidanceItems));
     }
 }

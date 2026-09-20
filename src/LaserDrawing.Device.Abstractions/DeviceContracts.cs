@@ -51,7 +51,16 @@ public sealed record AxisMotionLimits(
     double MaxJogDistance,
     double? ForwardSoftLimit = null,
     double? ReverseSoftLimit = null,
-    bool SoftLimitsFromController = false);
+    bool SoftLimitsFromController = false)
+{
+    /// <summary>The fallback values from machine.json, shown alongside the controller readback for diagnosis.</summary>
+    public double? ConfiguredForwardSoftLimit { get; init; }
+    public double? ConfiguredReverseSoftLimit { get; init; }
+    /// <summary>Most recent successful controller read and most recent attempt.</summary>
+    public DateTimeOffset? ControllerReadAt { get; init; }
+    public DateTimeOffset? ControllerReadAttemptedAt { get; init; }
+    public bool? LastControllerReadSucceeded { get; init; }
+}
 
 /// <summary>Applies a validated machine configuration to an already-connected controller.</summary>
 public interface IMachineConfigurationApplier

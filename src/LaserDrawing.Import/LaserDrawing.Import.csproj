@@ -5,6 +5,12 @@
     <ProjectReference Include="..\LaserDrawing.Domain\LaserDrawing.Domain.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <!-- MIT-licensed, pure managed, no transitive dependencies on net8.0: reads the proprietary DWG
+         container so ArtworkImportService can hand the ASCII DXF path a document it already understands. -->
+    <PackageReference Include="ACadSharp" />
+  </ItemGroup>
+
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>

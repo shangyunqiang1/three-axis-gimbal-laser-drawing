@@ -187,6 +187,36 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Star_precheck_displays_the_final_subdivided_execution_trajectory()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            SoftLimits.Default);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+
+        Assert.Equal(11, viewModel.Operator.PreviewPoints.Count);
+        Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
+        Assert.Contains("实际轨迹点待预检", viewModel.Operator.DrawingSize);
+
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.Equal(51, viewModel.Operator.ActualTrajectoryPointCount);
+        Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
+        Assert.Contains("实际轨迹点 51", viewModel.Operator.DrawingSize);
+        Assert.Contains("SP 前瞻 50 段 · 实际轨迹点 51", viewModel.Operator.MotionPlanText);
+
+        viewModel.Operator.Width = "700";
+
+        Assert.Null(viewModel.Operator.ActualTrajectoryPointCount);
+        Assert.Equal(11, viewModel.Operator.PreviewPoints.Count);
+    }
+
+    [Fact]
     public async Task Desktop_navigation_exposes_demo_roles_patterns_and_engineer_tabs()
     {
         await using var controller = new SimulatedMotionController();
@@ -196,10 +226,14 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(viewModel.IsOperator);
         Assert.Equal(5, viewModel.Operator.Patterns.Count);
-        Assert.Equal(6, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Equal(7, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Contains("轴参数", viewModel.Engineer.EngineerTabs);
         Assert.DoesNotContain("轴设置", viewModel.Engineer.EngineerTabs);
         Assert.Equal(3, viewModel.Operator.Recipes.Count);
         Assert.Equal(11, viewModel.Operator.Patterns[0].Points.Count);
+        Assert.Equal(10, viewModel.Operator.Patterns[0].ContourVertexCount);
+        Assert.True(viewModel.Operator.Patterns[0].IsClosed);
+        Assert.Equal(viewModel.Operator.Patterns[0].Points[0], viewModel.Operator.Patterns[0].Points[^1]);
         Assert.Equal(viewModel.Operator.Patterns[0].Points.Max(point => point.V.Value), viewModel.Operator.Patterns[0].Points[0].V.Value);
         Assert.Contains("理论绘制时长", viewModel.Operator.TheoreticalDrawingDuration);
 
@@ -219,7 +253,7 @@ public sealed class MainWindowViewModelTests
         {
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none.
-            var expected = tab switch { "机构标定" => 9, "手动动作" => 0, _ => 4 };
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
@@ -472,7 +506,7 @@ public sealed class MainWindowViewModelTests
             viewModel.SelectRoleCommand.Execute("设备工程师");
 
             Assert.True(viewModel.IsEngineer);
-            Assert.Contains("调试配置已放行", viewModel.RestrictedWorkspaceSwitchBlocker);
+            Assert.Contains("allowRestrictedWorkspaceNavigation 已放行", viewModel.RestrictedWorkspaceSwitchBlocker);
         }
         finally
         {
@@ -500,13 +534,34 @@ public sealed class MainWindowViewModelTests
 
             Assert.True(viewModel.IsEngineer);
             Assert.Equal(0, passwordRequests);
-            Assert.Contains("调试放行", viewModel.Operator.Message);
+            Assert.Contains("配置免登录", viewModel.Operator.Message);
         }
         finally
         {
             var directory = Path.GetDirectoryName(path)!;
             if (Directory.Exists(directory)) Directory.Delete(directory, true);
         }
+    }
+
+    [Fact]
+    public async Task Homing_buttons_require_an_engineer_and_a_connected_controller()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            allowRestrictedWorkspaceNavigation: true);
+
+        viewModel.SelectRoleCommand.Execute("设备工程师");
+        Assert.False(viewModel.Engineer.CanHomeAxis);
+        Assert.False(viewModel.Engineer.HomeAxisCommand.CanExecute("X"));
+        Assert.Contains("未连接控制器", viewModel.Engineer.HomeAxisBlocker);
+
+        await coordinator.ConnectAsync(CancellationToken.None);
+        viewModel.Engineer.Refresh();
+
+        Assert.True(viewModel.Engineer.CanHomeAxis);
+        Assert.True(viewModel.Engineer.HomeAxisCommand.CanExecute("X"));
     }
 
     [Fact]
@@ -538,16 +593,15 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public void Debug_override_file_is_parsed_but_applied_only_in_debug_builds()
+    public void Restricted_workspace_navigation_setting_is_applied_in_every_build()
     {
+        var defaults = DebugSettings.Parse("{}");
         var settings = DebugSettings.Parse("{ \"allowRestrictedWorkspaceNavigation\": true }");
 
+        Assert.False(defaults.AllowRestrictedWorkspaceNavigation);
+        Assert.False(defaults.IsRestrictedWorkspaceNavigationAllowed);
         Assert.True(settings.AllowRestrictedWorkspaceNavigation);
-#if DEBUG
         Assert.True(settings.IsRestrictedWorkspaceNavigationAllowed);
-#else
-        Assert.False(settings.IsRestrictedWorkspaceNavigationAllowed);
-#endif
     }
 
     [Fact]
@@ -916,12 +970,82 @@ public sealed class MainWindowViewModelTests
             await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
             Assert.Single(viewModel.CustomPatterns);
             Assert.False(viewModel.CanSaveCustomPattern);
+            Assert.Contains(Path.GetFileName(path), viewModel.CustomPatternSaveBlocker);
+            Assert.Contains("内容相同", viewModel.CustomPatternSaveBlocker);
 
             // The same content is already stored, so the command is refused rather than duplicated.
             Assert.False(((AsyncCommand)viewModel.SaveCustomPatternCommand).CanExecute(null));
             await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
 
             Assert.Single(viewModel.CustomPatterns);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Selecting_a_saved_pattern_reports_its_origin_instead_of_a_duplicate()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        using var stream = new MemoryStream();
+        const string savedDxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n";
+        var store = CreateLibrary(JsonSerializer.Serialize(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion,
+        [
+            new SavedPattern("saved-1", "saved-cat.dxf", savedDxf, [new SavedContour([0, 0, 50, 25])], [], 0.05, 10_000, DateTimeOffset.UtcNow)
+        ])));
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n10\n0\nENDSEC\n0\nEOF\n");
+            var viewModel = CreateOperator(coordinator, store);
+            await viewModel.ImportCadAsync(path);
+            Assert.True(viewModel.CanSaveCustomPattern, viewModel.Message);
+            Assert.Contains(Path.GetFileName(path), viewModel.ImportStatus);
+
+            viewModel.SelectCustomPatternCommand.Execute(Assert.Single(viewModel.CustomPatterns));
+
+            // Saving a library entry back into the library is pointless, but that is not the operator picking a
+            // file that duplicates one: the panel has to say where the pattern came from.
+            Assert.False(viewModel.CanSaveCustomPattern);
+            Assert.DoesNotContain("内容相同", viewModel.CustomPatternSaveBlocker);
+            Assert.Contains("图案库", viewModel.CustomPatternSaveBlocker);
+            // The status line describes what is loaded now rather than leaving the previous import on screen.
+            Assert.Contains("saved-cat.dxf", viewModel.ImportStatus);
+            Assert.DoesNotContain(Path.GetFileName(path), viewModel.ImportStatus);
+        }
+        finally { if (File.Exists(path)) File.Delete(path); }
+    }
+
+    [Fact]
+    public async Task Preview_data_stays_readable_from_a_thread_that_did_not_build_it()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = CreateEmptyLibrary();
+        var path = Path.Combine(Path.GetTempPath(), $"laser-drawing-{Guid.NewGuid():N}.dxf");
+        try
+        {
+            await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n50\n21\n25\n0\nENDSEC\n0\nEOF\n");
+            var viewModel = CreateOperator(coordinator, store);
+
+            // Importing outside any synchronization context resumes the continuation on a pool thread, so the
+            // preview geometry is built there. The UI thread and the tests still have to be able to read it.
+            await Task.Run(() => viewModel.ImportCadAsync(path));
+
+            Exception? observed = null;
+            var reader = new Thread(() =>
+            {
+                try
+                {
+                    Assert.Equal(2, viewModel.PreviewPoints.Count);
+                    Assert.NotNull(viewModel.PreviewGeometry);
+                }
+                catch (Exception error) { observed = error; }
+            });
+            reader.Start();
+            reader.Join();
+
+            Assert.Null(observed);
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
@@ -971,6 +1095,21 @@ public sealed class MainWindowViewModelTests
             Assert.Contains("图案库读取失败", viewModel.CustomPatternLibraryStatus);
             Assert.True(viewModel.ImportStatus.Length > 0);
         }
+    }
+
+    [Fact]
+    public async Task Operator_import_hint_offers_both_cad_formats()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+
+        var viewModel = CreateOperator(coordinator, CreateLibrary(JsonSerializer.Serialize(CustomPatternLibrary.Empty)));
+
+        // Both formats import through the same path, so the hint must not still tell the operator that DWG
+        // needs an approved adapter.
+        Assert.Contains("DXF", viewModel.ImportStatus);
+        Assert.Contains("DWG", viewModel.ImportStatus);
+        Assert.DoesNotContain("适配器", viewModel.ImportStatus);
     }
 
     [Fact]
@@ -1090,6 +1229,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
         Assert.True(viewModel.HasBatchPrechecked);
         Assert.Contains("批量预检通过", viewModel.BatchPrecheckMessage);
+        Assert.Contains("实际轨迹点", viewModel.BatchPrecheckMessage);
         Assert.Null(viewModel.StartBatchBlocker);
 
         // Editing a frozen input (paper setup or recipe) makes the result stale again.

@@ -23,6 +23,10 @@ public sealed class ZMotionControllerTests
         Assert.True(limits!.SoftLimitsFromController);
         Assert.Equal(60, limits.ForwardSoftLimit);
         Assert.Equal(-60, limits.ReverseSoftLimit);
+        Assert.Equal(500, limits.ConfiguredForwardSoftLimit);
+        Assert.Equal(-500, limits.ConfiguredReverseSoftLimit);
+        Assert.True(limits.LastControllerReadSucceeded);
+        Assert.NotNull(limits.ControllerReadAt);
         Assert.Contains(native.DirectCommands, command => command == "?FS_LIMIT(0)");
         Assert.Contains(native.DirectCommands, command => command == "?RS_LIMIT(0)");
     }
@@ -42,7 +46,28 @@ public sealed class ZMotionControllerTests
         // 读不到就退回配置里的值（本测试的 X 配置是 ±500），不会凭空放宽或收紧。
         Assert.Equal(500, limits.ForwardSoftLimit);
         Assert.Equal(-500, limits.ReverseSoftLimit);
+        Assert.False(limits.LastControllerReadSucceeded);
+        Assert.NotNull(limits.ControllerReadAttemptedAt);
         Assert.False(await controller.RefreshSoftLimitsAsync(CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Failed_refresh_identifies_cached_controller_limits_instead_of_calling_them_current()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(Options(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        native.FailDirectCommand = true;
+
+        Assert.False(await controller.RefreshSoftLimitsAsync(CancellationToken.None));
+        var limits = controller.TryGetAxisMotionLimits(EngineeringAxis.X);
+
+        Assert.NotNull(limits);
+        Assert.True(limits!.SoftLimitsFromController);
+        Assert.False(limits.LastControllerReadSucceeded);
+        Assert.Equal(60, limits.ForwardSoftLimit);
+        Assert.NotNull(limits.ControllerReadAt);
+        Assert.True(limits.ControllerReadAttemptedAt >= limits.ControllerReadAt);
     }
 
     [Fact]
