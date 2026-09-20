@@ -1,5 +1,29 @@
-**/bin/
-**/obj/
+# .NET build output
+[Bb]in/
+[Oo]bj/
+
+# IDE and per-user workspace state
 .vs/
-TestResults/
+.idea/
+*.suo
+*.user
+*.userosscache
+*.sln.docstates
+*.DotSettings.user
+_ReSharper*/
+*.[Rr]e[Ss]harper
+
+# Test results and local QA artifacts
+[Tt]est[Rr]esults/
+test-results/
+coverage/
+TestResults.xml
+*.trx
+.tmp/
+
+# Local machine-specific configuration
 src/LaserDrawing.App/machine.json
+
+# Operating system metadata
+[Tt]humbs.db
+[Dd]esktop.ini
