@@ -24,6 +24,9 @@ TestResults.xml
 # Local machine-specific configuration
 src/LaserDrawing.App/machine.json
 
+# Release packages produced by scripts/publish.ps1
+dist/
+
 # Operating system metadata
 [Tt]humbs.db
 [Dd]esktop.ini
