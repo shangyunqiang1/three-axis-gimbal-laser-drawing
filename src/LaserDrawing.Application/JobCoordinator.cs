@@ -140,12 +140,14 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     private bool _batchDemoActive;
     private int _holdStopSequence;
     private string? _autoStopReason;
+    private long _connectionSequence;
     public JobState State { get; private set; } = JobState.Offline;
     public DeviceIdentity? Identity { get; private set; }
     public DeviceSnapshot? LatestSnapshot { get; private set; }
     public int TotalBlockCount { get; private set; }
     public int CompletedBlockCount { get; private set; }
     public bool IsManualLaserTestActive { get; private set; }
+    public long ConnectionSequence => Interlocked.Read(ref _connectionSequence);
 
     /// <summary>
     /// Axis limits in force for planning, jogging and positioning: the controller's own FS_LIMIT / RS_LIMIT when
@@ -225,6 +227,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             if (snapshot.Connection == ConnectionState.Connected)
             {
                 _connectionUncertain = false;
+                Interlocked.Increment(ref _connectionSequence);
                 Transition(JobState.Ready);
             }
             else
@@ -501,6 +504,53 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             RejectWhileHoldMotionActive("回零");
             await controller.StartHomingAsync(axis, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<bool> TryAutoEnableAxesAsync(long expectedConnectionSequence, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (expectedConnectionSequence <= 0 || expectedConnectionSequence != ConnectionSequence || _connectionUncertain)
+                return false;
+            if (HasActiveExecution || IsManualLaserTestActive || HoldMotion.IsActive ||
+                State is JobState.Offline or JobState.ConnectedUnverified or JobState.Unknown or JobState.FaultLocked or JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
+                return false;
+
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            if (snapshot.Connection != ConnectionState.Connected ||
+                snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm ||
+                snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
+                return false;
+            if (controller is not IAxisEnableController enabler)
+                throw new NotSupportedException("当前控制器不支持轴自动使能。");
+
+            try
+            {
+                await enabler.EnableAxesAsync(cancellationToken);
+            }
+            catch (AxisEnableDeferredException)
+            {
+                return false;
+            }
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            StateChanged?.Invoke(this, State);
+            return true;
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task ApplyHomingOffsetsAsync(IReadOnlyDictionary<EngineeringAxis, float> offsets, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (controller is not IHomingOffsetConfigurationApplier applier)
+                throw new NotSupportedException("当前控制器不支持在运行期间更新总线回零偏移；保存后请重启软件。");
+            await applier.ApplyHomingOffsetsAsync(offsets, cancellationToken);
         }
         finally { _gate.Release(); }
     }

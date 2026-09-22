@@ -622,6 +622,58 @@ public sealed class ZMotionControllerTests
         await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1.0, CancellationToken.None));
     }
 
+    [Fact]
+    public async Task Drive_homing_writes_and_verifies_the_bus_offset_before_starting_homing()
+    {
+        var native = new FakeZMotionNative();
+        var options = VerifiedOptions();
+        options = options with
+        {
+            Engineering = options.Engineering! with
+            {
+                X = options.Engineering!.X! with
+                {
+                    Homing = options.Engineering.X!.Homing! with { UseDriveHoming = true, Mode = 35, Offset = 2.5f }
+                }
+            }
+        };
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None);
+
+        Assert.Equal((0u, 2.5f), native.DatumOffsetWrite);
+        Assert.Equal((0u, 35u), native.BusDatumRequest);
+        Assert.Equal(["set-offset", "get-offset", "bus-datum"], native.BusHomingCalls);
+        Assert.DoesNotContain(native.DirectCommands, command => command.Contains("DATUM_OFFSET"));
+    }
+
+    [Fact]
+    public async Task Automatic_enable_sets_all_three_axes_and_verifies_readback()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.EnableAxesAsync(CancellationToken.None);
+
+        Assert.Equal([(0, 1), (1, 1), (2, 1)], native.AxisEnableWrites);
+        Assert.All(new[] { 0, 1, 2 }, axis => Assert.Equal(1, native.AxisEnableStates[axis]));
+    }
+
+    [Fact]
+    public async Task Automatic_enable_refuses_an_axis_alarm_before_any_enable_write()
+    {
+        var native = new FakeZMotionNative { AxisStatusValue = 0x400000 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<AxisEnableDeferredException>(() => controller.EnableAxesAsync(CancellationToken.None));
+
+        Assert.Contains("存在伺服报警", error.Message);
+        Assert.Empty(native.AxisEnableWrites);
+    }
+
     private static ZMotionOptions VerifiedOptions() => Options();
 
     private static ZMotionOptions Options(bool bufferStateVerified = true) => new()
@@ -685,9 +737,15 @@ public sealed class ZMotionControllerTests
         public List<(int Axis, int Input)> ForwardInputWrites { get; } = [];
         public List<(int Axis, int Input)> ReverseInputWrites { get; } = [];
         public List<(int Axis, int Input)> AlarmInputWrites { get; } = [];
+        public List<(int Axis, int Enabled)> AxisEnableWrites { get; } = [];
+        public Dictionary<int, int> AxisEnableStates { get; } = new() { [0] = 0, [1] = 0, [2] = 0 };
         public List<(int Axis, float Creep)> SetCreeps { get; } = [];
         public List<string> DirectCommands { get; } = [];
         public (int Axis, int Mode) SingleDatumRequest { get; private set; } = (-1, -1);
+        public (uint Axis, float Offset) DatumOffsetWrite { get; private set; }
+        public (uint Axis, uint Mode) BusDatumRequest { get; private set; }
+        public List<string> BusHomingCalls { get; } = [];
+        private float _datumOffset;
         public (int Axis, int Direction) SingleVmoveRequest { get; private set; } = (-1, 0);
         public List<(int Axis, float Position)> SingleMoveAbsRequests { get; } = [];
         public List<(int Axis, float Distance)> SingleMoveRequests { get; } = [];
@@ -729,6 +787,8 @@ public sealed class ZMotionControllerTests
         public int SetFwdIn(IntPtr handle, int axis, int input) { ForwardInputWrites.Add((axis, input)); return 0; }
         public int SetRevIn(IntPtr handle, int axis, int input) { ReverseInputWrites.Add((axis, input)); return 0; }
         public int SetAlmIn(IntPtr handle, int axis, int input) { AlarmInputWrites.Add((axis, input)); return 0; }
+        public int SetAxisEnable(IntPtr handle, int axis, int enabled) { AxisEnableStates[axis] = enabled; AxisEnableWrites.Add((axis, enabled)); return 0; }
+        public int GetAxisEnable(IntPtr handle, int axis, ref int enabled) { enabled = AxisEnableStates.GetValueOrDefault(axis); return 0; }
         public int SetCreep(IntPtr handle, int axis, float creep) { SetCreeps.Add((axis, creep)); return 0; }
         /// <summary>Soft limits the fake controller reports for FS_LIMIT / RS_LIMIT queries, per axis number.</summary>
         public Dictionary<int, (float Forward, float Reverse)> SoftLimits { get; } = new()
@@ -756,7 +816,9 @@ public sealed class ZMotionControllerTests
         /// <summary>Simulates a controller that does not answer the limit query at all.</summary>
         public bool FailDirectCommand { get; set; }
         public int SingleDatum(IntPtr handle, int axis, int mode) { SingleDatumRequest = (axis, mode); return 0; }
-        public int BusDatum(IntPtr handle, uint axis, uint mode) => 0;
+        public int SetDatumOffpos(IntPtr handle, uint axis, float offset) { DatumOffsetWrite = (axis, offset); _datumOffset = offset; BusHomingCalls.Add("set-offset"); return 0; }
+        public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) { offset = _datumOffset; BusHomingCalls.Add("get-offset"); return 0; }
+        public int BusDatum(IntPtr handle, uint axis, uint mode) { BusDatumRequest = (axis, mode); BusHomingCalls.Add("bus-datum"); return 0; }
         public int SingleVmove(IntPtr handle, int axis, int direction) { SingleVmoveRequest = (axis, direction); return 0; }
         public int SingleMoveAbs(IntPtr handle, int axis, float position) { SingleMoveAbsRequests.Add((axis, position)); return 0; }
         public int SingleMove(IntPtr handle, int axis, float distance) { SingleMoveRequests.Add((axis, distance)); return 0; }

@@ -9,7 +9,7 @@ namespace LaserDrawing.Device.ZMotion;
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
 /// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier
+public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IAxisEnableController
 {
     private ZMotionOptions _options;
     private readonly IZMotionNative _native;
@@ -111,6 +111,85 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             if (_connected)
                 throw new InvalidOperationException("控制器已连接，不能在当前会话中更改连接地址。");
             _options = _options with { ControllerIp = controllerIp.Trim() };
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task ApplyHomingOffsetsAsync(IReadOnlyDictionary<EngineeringAxis, float> offsets, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(offsets);
+        foreach (var axis in new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B })
+            if (!offsets.TryGetValue(axis, out var offset) || !float.IsFinite(offset))
+                throw new InvalidOperationException($"{axis} 轴总线回零偏移必须是有效的有限数值。");
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var engineering = _options.Engineering ?? new EngineeringConfiguration();
+            _options = _options with
+            {
+                Engineering = engineering with
+                {
+                    X = WithHomingOffset(engineering.X, offsets[EngineeringAxis.X]),
+                    A = WithHomingOffset(engineering.A, offsets[EngineeringAxis.A]),
+                    B = WithHomingOffset(engineering.B, offsets[EngineeringAxis.B])
+                }
+            };
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static EngineeringAxisProfile WithHomingOffset(EngineeringAxisProfile? profile, float offset)
+    {
+        profile ??= new EngineeringAxisProfile();
+        return profile with { Homing = (profile.Homing ?? new AxisHomingProfile()) with { Offset = offset } };
+    }
+
+    public async Task EnableAxesAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            if (_options.AlarmStatusMask == 0)
+                throw new InvalidOperationException("未配置有效的伺服报警状态位，拒绝自动使能。");
+
+            var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
+            foreach (var axis in axes)
+            {
+                var telemetry = ReadAxisTelemetry(axis);
+                if ((telemetry.Status & _options.AlarmStatusMask) != 0)
+                    throw new AxisEnableDeferredException($"控制器轴 {axis} 存在伺服报警，等待报警解除后自动使能。");
+                if (telemetry.Idle != -1)
+                    throw new AxisEnableDeferredException($"控制器轴 {axis} 未停止，等待停止后自动使能。");
+            }
+
+            var enabledByThisCall = new List<int>();
+            try
+            {
+                foreach (var axis in axes)
+                {
+                    var enabled = 0;
+                    Check("ZAux_Direct_GetAxisEnable", _native.GetAxisEnable(_handle, axis, ref enabled));
+                    if (enabled != 0) continue;
+                    Check("ZAux_Direct_SetAxisEnable", _native.SetAxisEnable(_handle, axis, 1));
+                    enabledByThisCall.Add(axis);
+                }
+
+                foreach (var axis in axes)
+                {
+                    var enabled = 0;
+                    Check("ZAux_Direct_GetAxisEnable", _native.GetAxisEnable(_handle, axis, ref enabled));
+                    if (enabled == 0)
+                        throw new InvalidOperationException($"控制器轴 {axis} 自动使能后读回仍为关闭。");
+                }
+            }
+            catch
+            {
+                foreach (var axis in enabledByThisCall)
+                    _native.SetAxisEnable(_handle, axis, 0);
+                throw;
+            }
         }
         finally { _gate.Release(); }
     }
@@ -345,13 +424,23 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             var axisNumber = AxisNumber(axis);
             Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
             Check("ZAux_Direct_SetCreep", _native.SetCreep(_handle, axisNumber, profile.Creep));
-            var response = new StringBuilder(256);
-            var offset = profile.Offset.ToString("R", CultureInfo.InvariantCulture);
-            Check("ZAux_DirectCommand", _native.DirectCommand(_handle, $"DATUM_OFFSET({axisNumber}) = {offset}", response, response.Capacity));
             if (profile.UseDriveHoming)
+            {
+                Check("ZAux_BusCmd_SetDatumOffpos", _native.SetDatumOffpos(_handle, (uint)axisNumber, profile.Offset));
+                var actualOffset = 0f;
+                Check("ZAux_BusCmd_GetDatumOffpos", _native.GetDatumOffpos(_handle, (uint)axisNumber, ref actualOffset));
+                var tolerance = Math.Max(0.0001f, Math.Abs(profile.Offset) * 0.00001f);
+                if (Math.Abs(actualOffset - profile.Offset) > tolerance)
+                    throw new InvalidOperationException($"{axis} 轴总线回零偏移写入后读回不一致：期望 {profile.Offset:R}，实际 {actualOffset:R}。");
                 Check("ZAux_BusCmd_Datum", _native.BusDatum(_handle, (uint)axisNumber, (uint)profile.Mode));
+            }
             else
+            {
+                var response = new StringBuilder(256);
+                var offset = profile.Offset.ToString("R", CultureInfo.InvariantCulture);
+                Check("ZAux_DirectCommand", _native.DirectCommand(_handle, $"DATUM_OFFSET({axisNumber}) = {offset}", response, response.Capacity));
                 Check("ZAux_Direct_Single_Datum", _native.SingleDatum(_handle, axisNumber, profile.Mode));
+            }
         }
         finally { _gate.Release(); }
     }

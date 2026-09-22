@@ -104,7 +104,7 @@
                 <StackPanel>
                     <TextBlock Text="设备工程师" Foreground="#0B63D9" FontSize="13" FontWeight="Bold"/>
                     <TextBlock Text="设备监控与受控动作" FontSize="25" FontWeight="Bold" Foreground="#1B2B41" Margin="0,3,0,4"/>
-                    <TextBlock Text="轴参数由 RTSys 配置；本软件只读控制器状态与轴参数，并执行受控动作。" Foreground="#60738A" FontSize="13"/>
+                    <TextBlock Text="轴参数由 RTSys 配置；本软件只允许受控设置总线回零偏移，并执行状态读取与工程动作。" Foreground="#60738A" FontSize="13"/>
                 </StackPanel>
                 <Button Grid.Column="1" Content="刷新状态与软限位" Command="{Binding Operator.RefreshCommand}" Style="{StaticResource PrimaryButton}" VerticalAlignment="Center"/>
             </Grid>
@@ -188,7 +188,40 @@
 
                 <TabItem Header="伺服回零">
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
-                        <Border Style="{StaticResource PanelCard}"><StackPanel><TextBlock Text="伺服本身回零" Style="{StaticResource SectionTitle}"/><TextBlock Text="程序只下发真实控制器命令并读取状态，不建立上位机逻辑零偏。" Style="{StaticResource Caption}" Margin="0,5,0,14"/><ItemsControl ItemsSource="{Binding Engineer.EngineerDetailRows}" ItemTemplate="{StaticResource DetailRowTemplate}"/><WrapPanel Margin="0,16,0,0"><Button Content="X 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="X" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="A 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="A" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="B 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="B" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/></WrapPanel></StackPanel></Border>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel>
+                            <TextBlock Text="伺服本身回零" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="总线回零时，程序先把下列偏移写入驱动器并读回确认，再启动回零；偏移不会建立上位机逻辑零偏。" Style="{StaticResource Caption}" Margin="0,5,0,14" TextWrapping="Wrap"/>
+                            <ItemsControl ItemsSource="{Binding Engineer.EngineerDetailRows}" ItemTemplate="{StaticResource DetailRowTemplate}"/>
+                            <Border Background="#F6F9FC" BorderBrush="#D9E3EE" BorderThickness="1" CornerRadius="4" Padding="12" Margin="0,16,0,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                <StackPanel>
+                                    <TextBlock Text="总线回零偏移（ZAux_BusCmd_SetDatumOffpos）" FontWeight="Bold" Foreground="#31506F"/>
+                                    <TextBlock Text="模式 35 会以当前位置为回零参考点；非零偏移的正负方向及回零后行为须按伺服驱动器手册确认。" Style="{StaticResource Caption}" Margin="0,4,0,10" TextWrapping="Wrap"/>
+                                    <UniformGrid Columns="3">
+                                        <Grid Margin="0,0,14,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="X 轴" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.Axes[0].HomingOffset, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="X 轴总线回零偏移" VerticalContentAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,14,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="A 轴" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.Axes[1].HomingOffset, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="A 轴总线回零偏移" VerticalContentAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="°" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="B 轴" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.Axes[2].HomingOffset, UpdateSourceTrigger=LostFocus}" AutomationProperties.Name="B 轴总线回零偏移" VerticalContentAlignment="Center"/>
+                                            <TextBlock Grid.Column="2" Text="°" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                    </UniformGrid>
+                                    <Button Content="保存回零偏移" Command="{Binding ConfigurationEditor.SaveHomingOffsetsCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,10,0,0"/>
+                                    <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                </StackPanel>
+                            </Border>
+                            <WrapPanel Margin="0,16,0,0"><Button Content="X 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="X" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="A 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="A" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="B 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="B" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/></WrapPanel>
+                        </StackPanel></Border>
                         <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
                     </Grid>
                 </TabItem>

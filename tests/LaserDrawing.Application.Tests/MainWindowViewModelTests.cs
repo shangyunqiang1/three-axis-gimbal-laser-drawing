@@ -682,6 +682,41 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Saving_homing_offsets_persists_only_the_three_axis_offsets()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var sourceOptions = new ZMotionOptions
+        {
+            ControllerIp = "192.168.0.9",
+            Engineering = new EngineeringConfiguration
+            {
+                X = new EngineeringAxisProfile { Homing = new AxisHomingProfile { Mode = 35, Speed = 10, Creep = 2, Offset = 0, UseDriveHoming = true } },
+                A = new EngineeringAxisProfile { Homing = new AxisHomingProfile { Mode = 35, Speed = 11, Creep = 3, Offset = 0, UseDriveHoming = true } },
+                B = new EngineeringAxisProfile { Homing = new AxisHomingProfile { Mode = 35, Speed = 12, Creep = 4, Offset = 0, UseDriveHoming = true } }
+            }
+        };
+        var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(sourceOptions));
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.Axes[0].HomingOffset = 1.25f;
+        viewModel.ConfigurationEditor.Draft.Axes[1].HomingOffset = -2.5f;
+        viewModel.ConfigurationEditor.Draft.Axes[2].HomingOffset = 3.75f;
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveHomingOffsetsCommand).ExecuteAsync(null);
+
+        var saved = ZMotionOptions.Parse(store.Contents).Engineering!;
+        Assert.Equal(1.25f, saved.X!.Homing!.Offset);
+        Assert.Equal(-2.5f, saved.A!.Homing!.Offset);
+        Assert.Equal(3.75f, saved.B!.Homing!.Offset);
+        Assert.Equal(35, saved.X.Homing.Mode);
+        Assert.Equal(10f, saved.X.Homing.Speed);
+        Assert.Contains("已保存到 machine.json", viewModel.ConfigurationEditor.Status);
+    }
+
+    [Fact]
     public async Task Saving_laser_configuration_applies_immediately_and_refreshes_the_summary()
     {
         await using var controller = new SimulatedMotionController();

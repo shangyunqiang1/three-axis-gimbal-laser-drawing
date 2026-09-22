@@ -69,9 +69,13 @@ public sealed class ZMotionNative : IZMotionNative
     public int SetFwdIn(IntPtr handle, int axis, int input) => NativeSetFwdIn(handle, axis, input);
     public int SetRevIn(IntPtr handle, int axis, int input) => NativeSetRevIn(handle, axis, input);
     public int SetAlmIn(IntPtr handle, int axis, int input) => NativeSetAlmIn(handle, axis, input);
+    public int SetAxisEnable(IntPtr handle, int axis, int enabled) => NativeSetAxisEnable(handle, axis, enabled);
+    public int GetAxisEnable(IntPtr handle, int axis, ref int enabled) => NativeGetAxisEnable(handle, axis, ref enabled);
     public int SetCreep(IntPtr handle, int axis, float creep) => NativeSetCreep(handle, axis, creep);
     public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity) => NativeDirectCommand(handle, command, response, responseCapacity);
     public int SingleDatum(IntPtr handle, int axis, int mode) => NativeSingleDatum(handle, axis, mode);
+    public int SetDatumOffpos(IntPtr handle, uint axis, float offset) => NativeSetDatumOffpos(handle, axis, offset);
+    public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) => NativeGetDatumOffpos(handle, axis, ref offset);
     public int BusDatum(IntPtr handle, uint axis, uint mode) => NativeBusDatum(handle, axis, mode);
     public int SingleVmove(IntPtr handle, int axis, int direction) => NativeSingleVmove(handle, axis, direction);
     public int SingleMoveAbs(IntPtr handle, int axis, float position) => NativeSingleMoveAbs(handle, axis, position);
@@ -145,12 +149,20 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSetRevIn(IntPtr handle, int axis, int input);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetAlmIn", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetAlmIn(IntPtr handle, int axis, int input);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetAxisEnable", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetAxisEnable(IntPtr handle, int axis, int enabled);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetAxisEnable", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetAxisEnable(IntPtr handle, int axis, ref int enabled);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetCreep", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetCreep(IntPtr handle, int axis, float creep);
     [DllImport(LibraryName, EntryPoint = "ZAux_DirectCommand", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeDirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Datum", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSingleDatum(IntPtr handle, int axis, int mode);
+    [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_SetDatumOffpos", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetDatumOffpos(IntPtr handle, uint axis, float offset);
+    [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_GetDatumOffpos", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetDatumOffpos(IntPtr handle, uint axis, ref float offset);
     [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_Datum", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeBusDatum(IntPtr handle, uint axis, uint mode);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Vmove", CallingConvention = CallingConvention.StdCall)]

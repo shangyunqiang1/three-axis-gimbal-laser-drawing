@@ -1,0 +1,1089 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      name="description"
+      content="总线伺服电子齿轮比、位置单位和 32 位位置范围计算器"
+    />
+    <title>总线伺服电子齿轮计算器</title>
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%23091318'/%3E%3Cpath d='M32 10v8m0 28v8M10 32h8m28 0h8M17 17l6 6m18 18 6 6m0-30-6 6M23 41l-6 6' stroke='%235ce1e6' stroke-width='4' stroke-linecap='round'/%3E%3Ccircle cx='32' cy='32' r='11' fill='none' stroke='%23ffb454' stroke-width='5'/%3E%3Ccircle cx='32' cy='32' r='3' fill='%23ffb454'/%3E%3C/svg%3E"
+    />
+    <style>
+      :root {
+        color-scheme: dark;
+        --bg: #071014;
+        --panel: #0c191f;
+        --panel-2: #102229;
+        --line: #24404a;
+        --line-strong: #355761;
+        --text: #edf8f8;
+        --muted: #91a8ad;
+        --cyan: #5ce1e6;
+        --cyan-deep: #153b42;
+        --amber: #ffb454;
+        --green: #70e3a1;
+        --red: #ff7f7f;
+        --shadow: 0 24px 70px rgb(0 0 0 / 0.34);
+        font-family:
+          Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont,
+          "Segoe UI", "Microsoft YaHei", sans-serif;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        min-width: 320px;
+        min-height: 100vh;
+        background:
+          radial-gradient(circle at 12% -10%, rgb(92 225 230 / 0.14), transparent 34rem),
+          radial-gradient(circle at 90% 12%, rgb(255 180 84 / 0.08), transparent 30rem),
+          var(--bg);
+        color: var(--text);
+      }
+
+      button,
+      input,
+      select {
+        font: inherit;
+      }
+
+      button {
+        cursor: pointer;
+      }
+
+      .shell {
+        width: min(1180px, calc(100% - 32px));
+        margin: 0 auto;
+        padding: 34px 0 56px;
+      }
+
+      header {
+        display: flex;
+        align-items: flex-end;
+        justify-content: space-between;
+        gap: 24px;
+        margin-bottom: 24px;
+      }
+
+      .eyebrow {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 0 0 8px;
+        color: var(--cyan);
+        font-size: 0.78rem;
+        font-weight: 750;
+        letter-spacing: 0.15em;
+        text-transform: uppercase;
+      }
+
+      .eyebrow::before {
+        width: 24px;
+        height: 2px;
+        content: "";
+        background: var(--cyan);
+      }
+
+      h1 {
+        margin: 0;
+        font-size: clamp(1.9rem, 5vw, 3.4rem);
+        font-weight: 760;
+        letter-spacing: -0.045em;
+        line-height: 1.06;
+      }
+
+      .intro {
+        max-width: 500px;
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.95rem;
+        line-height: 1.65;
+        text-align: right;
+      }
+
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(300px, 0.82fr) minmax(430px, 1.5fr);
+        gap: 18px;
+        align-items: start;
+      }
+
+      .panel {
+        overflow: hidden;
+        border: 1px solid var(--line);
+        border-radius: 18px;
+        background: linear-gradient(145deg, rgb(16 34 41 / 0.95), rgb(9 22 27 / 0.97));
+        box-shadow: var(--shadow);
+      }
+
+      .panel-heading {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        min-height: 60px;
+        padding: 15px 18px;
+        border-bottom: 1px solid var(--line);
+      }
+
+      .panel-heading h2 {
+        margin: 0;
+        font-size: 1rem;
+        letter-spacing: 0.02em;
+      }
+
+      .ghost-button {
+        min-height: 36px;
+        padding: 7px 11px;
+        border: 1px solid var(--line-strong);
+        border-radius: 9px;
+        background: transparent;
+        color: var(--muted);
+        font-size: 0.82rem;
+      }
+
+      .ghost-button:hover,
+      .ghost-button:focus-visible {
+        border-color: var(--cyan);
+        color: var(--cyan);
+      }
+
+      .form-body {
+        padding: 18px;
+      }
+
+      .field-grid {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 15px 12px;
+      }
+
+      .field {
+        min-width: 0;
+      }
+
+      .field.wide {
+        grid-column: 1 / -1;
+      }
+
+      label {
+        display: block;
+        margin-bottom: 7px;
+        color: #c5d4d7;
+        font-size: 0.86rem;
+        font-weight: 650;
+      }
+
+      .control {
+        display: flex;
+        align-items: center;
+        min-height: 45px;
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: #071419;
+        transition: border-color 160ms ease, box-shadow 160ms ease;
+      }
+
+      .control:focus-within {
+        border-color: var(--cyan);
+        box-shadow: 0 0 0 3px rgb(92 225 230 / 0.12);
+      }
+
+      input,
+      select {
+        width: 100%;
+        min-width: 0;
+        height: 43px;
+        padding: 0 11px;
+        border: 0;
+        outline: 0;
+        background: transparent;
+        color: var(--text);
+      }
+
+      select {
+        appearance: none;
+        background-image:
+          linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+          linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+        background-position:
+          calc(100% - 16px) 19px,
+          calc(100% - 11px) 19px;
+        background-size: 5px 5px, 5px 5px;
+        background-repeat: no-repeat;
+      }
+
+      .suffix {
+        flex: 0 0 auto;
+        padding-right: 11px;
+        color: var(--muted);
+        font-size: 0.78rem;
+        white-space: nowrap;
+      }
+
+      .hint {
+        margin: 7px 0 0;
+        color: #708b91;
+        font-size: 0.76rem;
+        line-height: 1.45;
+      }
+
+      .preset-row {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 8px;
+        margin-top: 9px;
+      }
+
+      .mode-row {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 8px;
+      }
+
+      .mode-button {
+        min-height: 43px;
+        padding: 8px 12px;
+        border: 1px solid var(--line-strong);
+        border-radius: 10px;
+        background: #071419;
+        color: var(--muted);
+        font-weight: 680;
+      }
+
+      .mode-button:hover,
+      .mode-button:focus-visible,
+      .mode-button.active {
+        border-color: var(--cyan);
+        background: var(--cyan-deep);
+        color: var(--cyan);
+      }
+
+      .preset {
+        min-height: 36px;
+        padding: 6px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: rgb(7 20 25 / 0.5);
+        color: var(--muted);
+        font-size: 0.78rem;
+      }
+
+      .preset:hover,
+      .preset:focus-visible,
+      .preset.active {
+        border-color: var(--cyan);
+        background: var(--cyan-deep);
+        color: var(--cyan);
+      }
+
+      .note {
+        margin: 17px 0 0;
+        padding: 13px 14px;
+        border-left: 3px solid var(--amber);
+        border-radius: 0 8px 8px 0;
+        background: rgb(255 180 84 / 0.07);
+        color: #b7c5c8;
+        font-size: 0.8rem;
+        line-height: 1.55;
+      }
+
+      .result-body {
+        padding: 18px;
+      }
+
+      .status {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 11px;
+        padding: 14px 15px;
+        border: 1px solid rgb(112 227 161 / 0.27);
+        border-radius: 12px;
+        background: rgb(112 227 161 / 0.07);
+      }
+
+      .status.warn {
+        border-color: rgb(255 180 84 / 0.32);
+        background: rgb(255 180 84 / 0.07);
+      }
+
+      .status.error {
+        border-color: rgb(255 127 127 / 0.32);
+        background: rgb(255 127 127 / 0.07);
+      }
+
+      .status-icon {
+        display: grid;
+        width: 27px;
+        height: 27px;
+        place-items: center;
+        border-radius: 50%;
+        background: var(--green);
+        color: #062014;
+        font-weight: 900;
+      }
+
+      .warn .status-icon {
+        background: var(--amber);
+        color: #291702;
+      }
+
+      .error .status-icon {
+        background: var(--red);
+        color: #2a0707;
+      }
+
+      .status strong {
+        display: block;
+        margin-bottom: 3px;
+        font-size: 0.92rem;
+      }
+
+      .status p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.8rem;
+        line-height: 1.5;
+      }
+
+      .gear-card {
+        position: relative;
+        margin-top: 14px;
+        padding: 20px;
+        overflow: hidden;
+        border: 1px solid var(--line-strong);
+        border-radius: 14px;
+        background:
+          linear-gradient(120deg, rgb(92 225 230 / 0.07), transparent 55%),
+          #071419;
+      }
+
+      .gear-card::after {
+        position: absolute;
+        right: -37px;
+        bottom: -55px;
+        width: 150px;
+        height: 150px;
+        border: 20px dotted rgb(92 225 230 / 0.08);
+        border-radius: 50%;
+        content: "";
+        pointer-events: none;
+      }
+
+      .gear-label {
+        margin: 0 0 10px;
+        color: var(--muted);
+        font-size: 0.78rem;
+        font-weight: 720;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+      }
+
+      .ratio {
+        position: relative;
+        z-index: 1;
+        display: flex;
+        align-items: baseline;
+        gap: 10px;
+        overflow-wrap: anywhere;
+      }
+
+      .ratio-main {
+        color: var(--cyan);
+        font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+        font-size: clamp(1.45rem, 4vw, 2.35rem);
+        font-weight: 730;
+        letter-spacing: -0.04em;
+      }
+
+      .ratio-unit {
+        color: var(--muted);
+        font-size: 0.8rem;
+      }
+
+      .ratio-decimal {
+        position: relative;
+        z-index: 1;
+        margin-top: 8px;
+        color: #9fb7bb;
+        font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+        font-size: 0.83rem;
+      }
+
+      .copy-button {
+        position: relative;
+        z-index: 1;
+        min-height: 38px;
+        margin-top: 15px;
+        padding: 7px 12px;
+        border: 1px solid rgb(92 225 230 / 0.45);
+        border-radius: 9px;
+        background: rgb(92 225 230 / 0.09);
+        color: var(--cyan);
+        font-size: 0.82rem;
+        font-weight: 680;
+      }
+
+      .copy-button:hover,
+      .copy-button:focus-visible {
+        background: rgb(92 225 230 / 0.16);
+      }
+
+      .metrics {
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+        gap: 10px;
+        margin-top: 14px;
+      }
+
+      .metric {
+        min-width: 0;
+        padding: 13px;
+        border: 1px solid var(--line);
+        border-radius: 11px;
+        background: rgb(7 20 25 / 0.52);
+      }
+
+      .metric dt {
+        margin: 0 0 7px;
+        color: var(--muted);
+        font-size: 0.74rem;
+        line-height: 1.3;
+      }
+
+      .metric dd {
+        margin: 0;
+        color: #e8f7f8;
+        font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+        font-size: 0.96rem;
+        font-weight: 650;
+        line-height: 1.35;
+        overflow-wrap: anywhere;
+      }
+
+      .section-title {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        margin: 21px 0 10px;
+        color: #c8dadd;
+        font-size: 0.85rem;
+        font-weight: 720;
+      }
+
+      .section-title::after {
+        height: 1px;
+        flex: 1;
+        content: "";
+        background: var(--line);
+      }
+
+      .formula {
+        display: grid;
+        gap: 8px;
+      }
+
+      .formula-row {
+        padding: 11px 12px;
+        border: 1px solid var(--line);
+        border-radius: 9px;
+        background: rgb(7 20 25 / 0.42);
+        color: var(--muted);
+        font-size: 0.8rem;
+        line-height: 1.55;
+      }
+
+      .formula-row code {
+        color: #cbecee;
+        font-family: "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
+      }
+
+      .footer-note {
+        margin: 16px 0 0;
+        color: #718b91;
+        font-size: 0.76rem;
+        line-height: 1.55;
+      }
+
+      .sr-only {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        padding: 0;
+        margin: -1px;
+        overflow: hidden;
+        clip: rect(0, 0, 0, 0);
+        white-space: nowrap;
+        border: 0;
+      }
+
+      :focus-visible {
+        outline: 2px solid var(--cyan);
+        outline-offset: 3px;
+      }
+
+      @media (max-width: 840px) {
+        header {
+          display: block;
+        }
+
+        .intro {
+          margin-top: 13px;
+          text-align: left;
+        }
+
+        .layout {
+          grid-template-columns: 1fr;
+        }
+      }
+
+      @media (max-width: 560px) {
+        .shell {
+          width: min(100% - 20px, 1180px);
+          padding-top: 22px;
+        }
+
+        .field-grid,
+        .metrics {
+          grid-template-columns: 1fr;
+        }
+
+        .field.wide {
+          grid-column: auto;
+        }
+
+        .panel-heading,
+        .form-body,
+        .result-body {
+          padding-left: 14px;
+          padding-right: 14px;
+        }
+
+      }
+    </style>
+  </head>
+  <body>
+    <main class="shell">
+      <header>
+        <div>
+          <p class="eyebrow">Motion setup tool</p>
+          <h1>总线伺服电子齿轮计算器</h1>
+        </div>
+        <p class="intro">
+          支持旋转轴和直线轴，计算总线位置指令与电机编码器计数之间的换算关系，并检查位置值范围。
+        </p>
+      </header>
+
+      <div class="layout">
+        <section class="panel" aria-labelledby="input-title">
+          <div class="panel-heading">
+            <h2 id="input-title">轴参数</h2>
+            <button class="ghost-button" id="resetButton" type="button">恢复示例</button>
+          </div>
+          <div class="form-body">
+            <div class="field-grid">
+              <div class="field">
+                <label for="encoderBits">编码器位数</label>
+                <div class="control">
+                  <input id="encoderBits" type="number" min="1" max="40" step="1" value="23" inputmode="numeric" />
+                  <span class="suffix">bit</span>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="encoderCounts">每电机转计数</label>
+                <div class="control">
+                  <input id="encoderCounts" type="number" min="1" step="1" value="8388608" inputmode="numeric" />
+                  <span class="suffix">count</span>
+                </div>
+              </div>
+
+              <div class="field wide">
+                <label>轴类型</label>
+                <div class="mode-row" role="group" aria-label="选择轴类型">
+                  <button class="mode-button active" type="button" data-mode="rotary" aria-pressed="true">旋转轴 · °</button>
+                  <button class="mode-button" type="button" data-mode="linear" aria-pressed="false">直线轴 · mm</button>
+                </div>
+              </div>
+
+              <div class="field" id="reductionField">
+                <label for="reductionRatio">机械减速比</label>
+                <div class="control">
+                  <input id="reductionRatio" type="number" min="0.000001" step="any" value="10" inputmode="decimal" />
+                  <span class="suffix">: 1</span>
+                </div>
+                <p class="hint">电机转数 ÷ 输出轴转数</p>
+              </div>
+
+              <div class="field" id="pitchField" hidden>
+                <label for="linearPitch">输出轴每转位移</label>
+                <div class="control">
+                  <input id="linearPitch" type="number" min="0.000001" step="any" value="5" inputmode="decimal" />
+                  <span class="suffix">mm / rev</span>
+                </div>
+                <p class="hint">丝杆导程或输出轮每转移动距离</p>
+              </div>
+
+              <div class="field" id="speedField">
+                <label for="motorSpeed">电机轴转速</label>
+                <div class="control">
+                  <input id="motorSpeed" type="number" min="0" step="any" value="3000" inputmode="decimal" />
+                  <span class="suffix">RPM</span>
+                </div>
+                <p class="hint">用于换算输出轴实际速度</p>
+              </div>
+
+              <div class="field wide">
+                <label for="unitAngle" id="unitLabel">总线位置单位（1 个指令单位对应角度）</label>
+                <div class="control">
+                  <input id="unitAngle" type="number" min="0.000000001" step="any" value="0.001" inputmode="decimal" />
+                  <span class="suffix" id="unitSuffix">° / unit</span>
+                </div>
+                <div class="preset-row" aria-label="常用位置单位">
+                  <button class="preset" type="button" data-unit="0.01"><span>0.01</span><span class="preset-unit">°</span></button>
+                  <button class="preset active" type="button" data-unit="0.001"><span>0.001</span><span class="preset-unit">°</span></button>
+                  <button class="preset" type="button" data-unit="0.0001"><span>0.0001</span><span class="preset-unit">°</span></button>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="positionBits">总线位置值宽度</label>
+                <div class="control">
+                  <select id="positionBits">
+                    <option value="32" selected>32 位有符号</option>
+                    <option value="64">64 位有符号</option>
+                  </select>
+                </div>
+              </div>
+
+              <div class="field">
+                <label for="ratioLimit">齿轮参数最大值</label>
+                <div class="control">
+                  <input id="ratioLimit" type="number" min="1" step="1" value="2147483647" inputmode="numeric" />
+                </div>
+                <p class="hint">分子、分母允许的最大整数</p>
+              </div>
+            </div>
+
+            <p class="note">
+              总线模式没有物理脉冲频率限制。这里的“电子齿轮比”表示每增加 1 个总线位置单位，驱动器内部应前进多少编码器计数。
+            </p>
+          </div>
+        </section>
+
+        <section class="panel" aria-labelledby="result-title" aria-live="polite">
+          <div class="panel-heading">
+            <h2 id="result-title">计算结果</h2>
+            <span class="suffix" id="calculationStamp">实时计算</span>
+          </div>
+          <div class="result-body">
+            <div class="status" id="statusBox">
+              <span class="status-icon" id="statusIcon">✓</span>
+              <div>
+                <strong id="statusTitle">当前设置可用</strong>
+                <p id="statusText">电子齿轮参数和位置值范围已计算。</p>
+              </div>
+            </div>
+
+            <div class="gear-card">
+              <p class="gear-label">电子齿轮比 · 分子 / 分母</p>
+              <div class="ratio">
+                <span class="ratio-main" id="ratioFraction">262144 / 1125</span>
+                <span class="ratio-unit">分子 / 分母</span>
+              </div>
+              <div class="ratio-decimal" id="ratioDecimal">≈ 233.016888889 count / unit</div>
+              <button class="copy-button" id="copyButton" type="button">复制结果</button>
+            </div>
+
+            <dl class="metrics">
+              <div class="metric">
+                <dt id="outputRevLabel">输出轴每转指令单位</dt>
+                <dd id="unitsPerOutputRev">360,000</dd>
+              </div>
+              <div class="metric">
+                <dt>电机每转指令单位</dt>
+                <dd id="unitsPerMotorRev">36,000</dd>
+              </div>
+              <div class="metric">
+                <dt id="unitsPerDimensionLabel">每度指令单位</dt>
+                <dd id="unitsPerDegree">1,000</dd>
+              </div>
+              <div class="metric">
+                <dt id="maxDimensionLabel">单方向可表示角度</dt>
+                <dd id="maxAngle">2,147,483.647°</dd>
+              </div>
+              <div class="metric">
+                <dt>单方向可表示圈数</dt>
+                <dd id="maxTurns">5,965.232 圈</dd>
+              </div>
+              <div class="metric">
+                <dt id="axisSpeedLabel">输出轴角速度</dt>
+                <dd id="axisSpeed">1,800 °/s</dd>
+              </div>
+            </dl>
+
+            <h3 class="section-title">计算关系</h3>
+            <div class="formula">
+              <div class="formula-row">
+                <code id="gearFormula">内部计数 / 指令单位 = 编码器每转计数 × 减速比 × 位置单位角度 ÷ 360</code>
+              </div>
+              <div class="formula-row">
+                <code id="unitFormula">输出轴每转指令单位 = 360 ÷ 位置单位角度</code>
+              </div>
+              <div class="formula-row">
+                <code id="speedFormula">输出轴角速度 = 电机轴转速 ÷ 减速比 × 360 ÷ 60</code>
+              </div>
+            </div>
+
+            <p class="footer-note">
+              驱动器厂商对电子齿轮“分子/分母”的方向定义可能相反。如果手册定义为“指令单位/内部计数”，请使用页面复制结果中的倒数。
+            </p>
+          </div>
+        </section>
+      </div>
+      <p class="sr-only" id="announcement"></p>
+    </main>
+
+    <script>
+      (() => {
+        const $ = (id) => document.getElementById(id);
+        const fields = {
+          bits: $("encoderBits"),
+          counts: $("encoderCounts"),
+          ratio: $("reductionRatio"),
+          pitch: $("linearPitch"),
+          speed: $("motorSpeed"),
+          unit: $("unitAngle"),
+          positionBits: $("positionBits"),
+          ratioLimit: $("ratioLimit"),
+        };
+
+        const defaults = {
+          bits: 23,
+          counts: 8388608,
+          ratio: 10,
+          pitch: 5,
+          speed: 3000,
+          unit: 0.001,
+          positionBits: 32,
+          ratioLimit: 2147483647,
+        };
+
+        let syncingEncoder = false;
+        let lastCopyText = "";
+        let currentMode = "rotary";
+
+        function finitePositive(value) {
+          return Number.isFinite(value) && value > 0;
+        }
+
+        function formatNumber(value, maxFractionDigits = 6) {
+          if (!Number.isFinite(value)) return "—";
+          const abs = Math.abs(value);
+          if ((abs !== 0 && abs < 0.000001) || abs >= 1e15) {
+            return value.toExponential(6);
+          }
+          return new Intl.NumberFormat("zh-CN", {
+            maximumFractionDigits: maxFractionDigits,
+          }).format(value);
+        }
+
+        function gcd(a, b) {
+          while (b !== 0n) {
+            const temp = a % b;
+            a = b;
+            b = temp;
+          }
+          return a < 0n ? -a : a;
+        }
+
+        function exactDecimalFraction(text) {
+          const normalized = String(text).trim();
+          if (!/^\d+(?:\.\d+)?$/.test(normalized)) return null;
+          const [whole, fraction = ""] = normalized.split(".");
+          const denominator = 10n ** BigInt(fraction.length);
+          const numerator = BigInt(whole + fraction);
+          const divisor = gcd(numerator, denominator);
+          return [numerator / divisor, denominator / divisor];
+        }
+
+        function limitFraction(value, maxPart) {
+          if (!finitePositive(value) || !Number.isFinite(maxPart) || maxPart < 1) {
+            return null;
+          }
+
+          let x = value;
+          let hPrev = 0;
+          let h = 1;
+          let kPrev = 1;
+          let k = 0;
+          const limit = Math.floor(Math.min(maxPart, Number.MAX_SAFE_INTEGER));
+
+          for (let i = 0; i < 64; i += 1) {
+            const a = Math.floor(x);
+            const hNext = a * h + hPrev;
+            const kNext = a * k + kPrev;
+
+            if (hNext > limit || kNext > limit || !Number.isSafeInteger(hNext) || !Number.isSafeInteger(kNext)) {
+              const tNum = h === 0 ? 0 : Math.floor((limit - hPrev) / h);
+              const tDen = k === 0 ? 0 : Math.floor((limit - kPrev) / k);
+              const t = Math.max(0, Math.min(tNum, tDen));
+              if (t > 0) {
+                return [t * h + hPrev, t * k + kPrev];
+              }
+              return [h, k];
+            }
+
+            hPrev = h;
+            h = hNext;
+            kPrev = k;
+            k = kNext;
+
+            const remainder = x - a;
+            if (remainder < Number.EPSILON) break;
+            x = 1 / remainder;
+          }
+
+          return [h, k];
+        }
+
+        function deriveExactGearFraction(countsText, ratioText, unitText, dimensionText) {
+          const counts = exactDecimalFraction(countsText);
+          const ratio = exactDecimalFraction(ratioText);
+          const unit = exactDecimalFraction(unitText);
+          const dimension = exactDecimalFraction(dimensionText);
+          if (!counts || !ratio || !unit || !dimension) return null;
+
+          let numerator = counts[0] * ratio[0] * unit[0] * dimension[1];
+          let denominator = counts[1] * ratio[1] * unit[1] * dimension[0];
+          const divisor = gcd(numerator, denominator);
+          numerator /= divisor;
+          denominator /= divisor;
+          return [numerator, denominator];
+        }
+
+        function setStatus(type, title, text) {
+          const box = $("statusBox");
+          box.className = `status${type ? ` ${type}` : ""}`;
+          $("statusIcon").textContent = type === "error" ? "!" : type === "warn" ? "△" : "✓";
+          $("statusTitle").textContent = title;
+          $("statusText").textContent = text;
+        }
+
+        function updatePresetState(unit) {
+          document.querySelectorAll(".preset").forEach((button) => {
+            button.classList.toggle("active", Math.abs(Number(button.dataset.unit) - unit) < 1e-12);
+          });
+        }
+
+        function applyModeUi() {
+          const isRotary = currentMode === "rotary";
+          const symbol = isRotary ? "°" : "mm";
+          document.querySelectorAll(".mode-button").forEach((button) => {
+            const active = button.dataset.mode === currentMode;
+            button.classList.toggle("active", active);
+            button.setAttribute("aria-pressed", String(active));
+          });
+          $("pitchField").hidden = isRotary;
+          $("speedField").classList.toggle("wide", !isRotary);
+          $("unitLabel").textContent = isRotary
+            ? "总线位置单位（1 个指令单位对应角度）"
+            : "总线位置单位（1 个指令单位对应距离）";
+          $("unitSuffix").textContent = `${symbol} / unit`;
+          document.querySelectorAll(".preset-unit").forEach((node) => {
+            node.textContent = symbol;
+          });
+          $("unitsPerDimensionLabel").textContent = isRotary ? "每度指令单位" : "每毫米指令单位";
+          $("maxDimensionLabel").textContent = isRotary ? "单方向可表示角度" : "单方向可表示距离";
+          $("axisSpeedLabel").textContent = isRotary ? "输出轴角速度" : "输出轴线速度";
+          $("gearFormula").textContent = isRotary
+            ? "内部计数 / 指令单位 = 编码器每转计数 × 减速比 × 位置单位角度 ÷ 360"
+            : "内部计数 / 指令单位 = 编码器每转计数 × 减速比 × 位置单位距离 ÷ 每转位移";
+          $("unitFormula").textContent = isRotary
+            ? "输出轴每转指令单位 = 360 ÷ 位置单位角度"
+            : "输出轴每转指令单位 = 每转位移 ÷ 位置单位距离";
+          $("speedFormula").textContent = isRotary
+            ? "输出轴角速度 = 电机轴转速 ÷ 减速比 × 360 ÷ 60"
+            : "输出轴线速度 = 电机轴转速 ÷ 减速比 × 每转位移 ÷ 60";
+        }
+
+        function update() {
+          const counts = Number(fields.counts.value);
+          const ratio = Number(fields.ratio.value);
+          const pitch = Number(fields.pitch.value);
+          const motorSpeed = Number(fields.speed.value);
+          const unit = Number(fields.unit.value);
+          const positionBits = Number(fields.positionBits.value);
+          const ratioLimit = Number(fields.ratioLimit.value);
+          const isRotary = currentMode === "rotary";
+          const dimensionPerOutputRev = isRotary ? 360 : pitch;
+          const dimensionText = isRotary ? "360" : fields.pitch.value;
+          const symbol = isRotary ? "°" : " mm";
+          const dimensionName = isRotary ? "角度" : "距离";
+
+          const valid = finitePositive(counts) && finitePositive(ratio) && finitePositive(unit) &&
+            finitePositive(dimensionPerOutputRev) && Number.isFinite(motorSpeed) && motorSpeed >= 0 &&
+            [32, 64].includes(positionBits) && finitePositive(ratioLimit);
+
+          if (!valid) {
+            setStatus("error", "请输入有效参数", "编码器计数、减速比、位置单位和直线轴每转位移必须大于 0，电机转速不能小于 0。");
+            document.querySelectorAll("[id^='ratio'], .metric dd").forEach((node) => {
+              if (node.tagName !== "INPUT") node.textContent = "—";
+            });
+            return;
+          }
+
+          const maxPosition = positionBits === 32 ? 2147483647 : 9223372036854775807;
+          const internalPerUnit = counts * ratio * unit / dimensionPerOutputRev;
+          const unitsPerOutputRev = dimensionPerOutputRev / unit;
+          const unitsPerMotorRev = unitsPerOutputRev / ratio;
+          const unitsPerDimension = 1 / unit;
+          const maxDimension = maxPosition * unit;
+          const maxTurns = maxDimension / dimensionPerOutputRev;
+          const axisSpeed = motorSpeed / ratio * dimensionPerOutputRev / 60;
+
+          const exact = deriveExactGearFraction(fields.counts.value, fields.ratio.value, fields.unit.value, dimensionText);
+          let fraction;
+          if (exact && exact[0] <= BigInt(Math.floor(ratioLimit)) && exact[1] <= BigInt(Math.floor(ratioLimit))) {
+            fraction = [Number(exact[0]), Number(exact[1])];
+          } else {
+            fraction = limitFraction(internalPerUnit, ratioLimit);
+          }
+
+          const [numerator, denominator] = fraction || [NaN, NaN];
+          const inverseText = Number.isFinite(numerator) && numerator !== 0
+            ? `${formatNumber(denominator, 0)} / ${formatNumber(numerator, 0)}`
+            : "—";
+
+          $("ratioFraction").textContent = `${formatNumber(numerator, 0)} / ${formatNumber(denominator, 0)}`;
+          $("ratioDecimal").textContent = `≈ ${formatNumber(internalPerUnit, 9)} count / unit`;
+          $("unitsPerOutputRev").textContent = formatNumber(unitsPerOutputRev, 6);
+          $("unitsPerMotorRev").textContent = formatNumber(unitsPerMotorRev, 6);
+          $("unitsPerDegree").textContent = formatNumber(unitsPerDimension, 6);
+          $("maxAngle").textContent = `${formatNumber(maxDimension, 6)}${symbol}`;
+          $("maxTurns").textContent = `${formatNumber(maxTurns, 3)} 圈`;
+          $("axisSpeed").textContent = `${formatNumber(axisSpeed, 6)} ${isRotary ? "°/s" : "mm/s"}`;
+
+          const subCountUnit = internalPerUnit < 1;
+
+          if (subCountUnit) {
+            setStatus("warn", "位置单位细于单个编码器计数", `每个指令单位仅对应 ${formatNumber(internalPerUnit, 9)} 个内部计数。驱动器会量化指令，建议增大位置单位或确认厂商插补机制。`);
+          } else {
+            setStatus("", "当前设置可用", `每个指令单位对应 ${formatNumber(internalPerUnit, 9)} 个内部计数；${positionBits} 位单向可表示 ${formatNumber(maxDimension, 3)}${symbol}。`);
+          }
+
+          const relativeError = Math.abs(numerator / denominator - internalPerUnit) / internalPerUnit;
+          const errorLine = Number.isFinite(relativeError) && relativeError > 1e-12
+            ? `\n近似相对误差：${(relativeError * 100).toExponential(3)}%`
+            : "\n该分数可精确表示当前换算关系。";
+
+          lastCopyText = [
+            "总线伺服电子齿轮计算结果",
+            `轴类型：${isRotary ? "旋转轴" : "直线轴"}`,
+            `编码器：${formatNumber(counts, 0)} count/电机转（${fields.bits.value} bit）`,
+            `机械减速比：${formatNumber(ratio, 9)} : 1`,
+            ...(isRotary ? [] : [`输出轴每转位移：${formatNumber(pitch, 9)} mm/rev`]),
+            `电机轴转速：${formatNumber(motorSpeed, 6)} RPM`,
+            `输出轴速度：${formatNumber(axisSpeed, 6)} ${isRotary ? "°/s" : "mm/s"}`,
+            `位置单位：${formatNumber(unit, 9)}${symbol.trim()}/unit`,
+            `电子齿轮比（分子/分母）：${formatNumber(numerator, 0)} / ${formatNumber(denominator, 0)}`,
+            `若驱动器定义相反，请使用倒数：${inverseText}`,
+            `小数值：${formatNumber(internalPerUnit, 12)} count/unit`,
+            `输出轴每转：${formatNumber(unitsPerOutputRev, 6)} unit`,
+            `电机每转：${formatNumber(unitsPerMotorRev, 6)} unit`,
+            `单方向最大${dimensionName}：${formatNumber(maxDimension, 6)}${symbol}（${formatNumber(maxTurns, 3)} 圈）`,
+          ].join("\n") + errorLine;
+
+          updatePresetState(unit);
+        }
+
+        fields.bits.addEventListener("input", () => {
+          if (syncingEncoder) return;
+          const bits = Number(fields.bits.value);
+          if (Number.isInteger(bits) && bits > 0 && bits <= 52) {
+            syncingEncoder = true;
+            fields.counts.value = String(2 ** bits);
+            syncingEncoder = false;
+          }
+          update();
+        });
+
+        fields.counts.addEventListener("input", () => {
+          if (syncingEncoder) return;
+          const counts = Number(fields.counts.value);
+          if (finitePositive(counts)) {
+            const bits = Math.log2(counts);
+            if (Math.abs(bits - Math.round(bits)) < 1e-10) {
+              syncingEncoder = true;
+              fields.bits.value = String(Math.round(bits));
+              syncingEncoder = false;
+            }
+          }
+          update();
+        });
+
+        [fields.ratio, fields.pitch, fields.speed, fields.unit, fields.positionBits, fields.ratioLimit].forEach((field) => {
+          field.addEventListener("input", update);
+          field.addEventListener("change", update);
+        });
+
+        document.querySelectorAll(".mode-button").forEach((button) => {
+          button.addEventListener("click", () => {
+            currentMode = button.dataset.mode;
+            applyModeUi();
+            update();
+          });
+        });
+
+        document.querySelectorAll(".preset").forEach((button) => {
+          button.addEventListener("click", () => {
+            fields.unit.value = button.dataset.unit;
+            update();
+          });
+        });
+
+        $("resetButton").addEventListener("click", () => {
+          Object.entries(defaults).forEach(([key, value]) => {
+            fields[key].value = String(value);
+          });
+          currentMode = "rotary";
+          applyModeUi();
+          update();
+          $("announcement").textContent = "已恢复示例参数";
+        });
+
+        $("copyButton").addEventListener("click", async () => {
+          const button = $("copyButton");
+          try {
+            await navigator.clipboard.writeText(lastCopyText);
+            button.textContent = "已复制";
+            $("announcement").textContent = "计算结果已复制";
+          } catch {
+            const area = document.createElement("textarea");
+            area.value = lastCopyText;
+            area.style.position = "fixed";
+            area.style.opacity = "0";
+            document.body.appendChild(area);
+            area.select();
+            document.execCommand("copy");
+            area.remove();
+            button.textContent = "已复制";
+          }
+          window.setTimeout(() => {
+            button.textContent = "复制结果";
+          }, 1400);
+        });
+
+        applyModeUi();
+        update();
+      })();
+    </script>
+  </body>
+</html>

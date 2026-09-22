@@ -69,6 +69,24 @@ public interface IMachineConfigurationApplier
 }
 
 /// <summary>
+/// Replaces only the in-memory homing offsets used by subsequent homing commands. Persisting the
+/// values remains the configuration editor's responsibility; no motion is started by this operation.
+/// </summary>
+public interface IHomingOffsetConfigurationApplier
+{
+    Task ApplyHomingOffsetsAsync(IReadOnlyDictionary<EngineeringAxis, float> offsets, CancellationToken cancellationToken);
+}
+
+/// <summary>Enables the configured machine axes and verifies the controller-side enable readback.</summary>
+public interface IAxisEnableController
+{
+    Task EnableAxesAsync(CancellationToken cancellationToken);
+}
+
+/// <summary>A transient safety condition (alarm or motion) that requires waiting before auto-enable.</summary>
+public sealed class AxisEnableDeferredException(string message) : InvalidOperationException(message);
+
+/// <summary>
 /// Updates only the endpoint used for future connection attempts. This is deliberately separate
 /// from <see cref="IMachineConfigurationApplier"/>: changing an offline IP must never write axis
 /// settings, I/O, or any other value to a controller.

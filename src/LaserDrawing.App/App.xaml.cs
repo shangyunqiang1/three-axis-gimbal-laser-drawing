@@ -16,6 +16,7 @@ public partial class App : System.Windows.Application
     private DeviceMonitor? _deviceMonitor;
     private JobExecutionRunner? _jobRunner;
     private AutoConnectRunner? _autoConnect;
+    private AxisAutoEnableRunner? _axisAutoEnable;
     private JobCoordinator? _coordinator;
     private IMotionController? _controller;
 
@@ -88,6 +89,8 @@ public partial class App : System.Windows.Application
         // must not delay startup or block the UI thread (ZAux_OpenEth is a blocking, uncancellable call).
         _autoConnect = autoConnect;
         _autoConnect.Start();
+        _axisAutoEnable = new AxisAutoEnableRunner(coordinator);
+        _axisAutoEnable.Start();
     }
 
     private static IKinematicsModel? CreateKinematics(KinematicCalibration? calibration, JobCoordinator coordinator)
@@ -113,6 +116,7 @@ public partial class App : System.Windows.Application
         {
             // Stop automatic attempts first so nothing reopens the session while we are shutting down.
             if (_autoConnect is not null) await _autoConnect.DisposeAsync();
+            if (_axisAutoEnable is not null) await _axisAutoEnable.DisposeAsync();
             if (_jobRunner is not null) await _jobRunner.DisposeAsync();
             if (_deviceMonitor is not null) await _deviceMonitor.DisposeAsync();
             try

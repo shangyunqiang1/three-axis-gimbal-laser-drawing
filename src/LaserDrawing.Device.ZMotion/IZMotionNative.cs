@@ -39,9 +39,13 @@ public interface IZMotionNative
     int SetFwdIn(IntPtr handle, int axis, int input);
     int SetRevIn(IntPtr handle, int axis, int input);
     int SetAlmIn(IntPtr handle, int axis, int input);
+    int SetAxisEnable(IntPtr handle, int axis, int enabled);
+    int GetAxisEnable(IntPtr handle, int axis, ref int enabled);
     int SetCreep(IntPtr handle, int axis, float creep);
     int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity);
     int SingleDatum(IntPtr handle, int axis, int mode);
+    int SetDatumOffpos(IntPtr handle, uint axis, float offset);
+    int GetDatumOffpos(IntPtr handle, uint axis, ref float offset);
     int BusDatum(IntPtr handle, uint axis, uint mode);
     int SingleVmove(IntPtr handle, int axis, int direction);
     int SingleMoveAbs(IntPtr handle, int axis, float position);

@@ -77,6 +77,7 @@ $nativeLibraries = @(
     (Join-Path $repoRoot 'doc\库文件\zauxdll.dll'),
     (Join-Path $repoRoot 'doc\库文件\zmotion.dll')
 )
+$gearCalculator = Join-Path $repoRoot 'artifacts\servo-electronic-gear-calculator.html'
 
 if (-not (Test-Path $appProject)) { throw "未找到主程序工程：$appProject" }
 
@@ -145,6 +146,12 @@ if (-not $SkipTools) {
     }
 }
 
+Write-Step '复制现场辅助工具'
+if (-not (Test-Path $gearCalculator)) {
+    throw "缺少伺服电子齿轮计算器：$gearCalculator"
+}
+Copy-Item $gearCalculator (Join-Path $stage 'servo-electronic-gear-calculator.html') -Force
+
 Write-Step '校验发布产物完整性'
 $requiredFiles = @(
     'LaserDrawing.App.exe',
@@ -163,7 +170,8 @@ $requiredFiles = @(
     'zauxdll.dll',
     'zmotion.dll',
     'machine.sample.json',
-    'debug.settings.json'
+    'debug.settings.json',
+    'servo-electronic-gear-calculator.html'
 )
 if (-not $SkipTools) {
     $requiredFiles += @('LaserDrawing.HardwareProbe.exe', 'LaserDrawing.TrajectoryCli.exe')
@@ -218,6 +226,7 @@ if (-not $SkipTools) {
 }
 $info += '首启行为：在同目录生成 machine.json（来自 machine.sample.json），并建立本地登录账户。'
 $info += '配置位置：machine.json、recipes.json 在程序目录；图案库/批次清单/访问控制/运行历史在 %LocalAppData%\LaserDrawing。'
+$info += '现场工具：servo-electronic-gear-calculator.html（浏览器离线打开）。'
 $info | Set-Content -Path (Join-Path $stage 'build-info.txt') -Encoding UTF8
 
 Write-Step '统计发布目录'
