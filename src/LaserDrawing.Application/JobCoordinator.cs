@@ -570,6 +570,19 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    /// <summary>Updates the local endpoint used by future connection attempts; it never writes hardware.</summary>
+    public async Task UpdateControllerEndpointAsync(string controllerIp, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (controller is not IControllerEndpointConfigurationApplier applier)
+                throw new NotSupportedException("当前控制器不支持在运行时更新连接地址。");
+            await applier.UpdateControllerEndpointAsync(controllerIp, cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);

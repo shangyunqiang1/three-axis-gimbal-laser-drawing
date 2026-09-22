@@ -448,7 +448,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Engineering_and_maintenance_workspaces_require_a_connected_idle_controller()
+    public async Task Engineering_and_maintenance_workspaces_allow_offline_configuration_but_block_connected_motion()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -457,15 +457,11 @@ public sealed class MainWindowViewModelTests
 
         viewModel.SelectRoleCommand.Execute("设备工程师");
 
-        Assert.True(viewModel.IsOperator);
-        Assert.False(viewModel.CanEnterRestrictedWorkspace);
-        Assert.Contains("连接控制器", viewModel.Operator.Message);
+        Assert.True(viewModel.IsEngineer);
+        Assert.True(viewModel.CanEnterRestrictedWorkspace);
 
         await coordinator.ConnectAsync(CancellationToken.None);
         Assert.True(viewModel.CanEnterRestrictedWorkspace);
-
-        viewModel.SelectRoleCommand.Execute("设备工程师");
-        Assert.True(viewModel.IsEngineer);
 
         viewModel.CurrentRole = "演示操作员";
         var block = new BufferBlock(0,
@@ -487,6 +483,25 @@ public sealed class MainWindowViewModelTests
         await coordinator.RefreshAsync(CancellationToken.None);
         Assert.False(viewModel.CanEnterRestrictedWorkspace);
         Assert.Contains("正在运动", viewModel.RestrictedWorkspaceSwitchBlocker);
+    }
+
+    [Fact]
+    public async Task Saving_controller_endpoint_offline_persists_it_without_hardware_writes()
+    {
+        var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = new InMemoryTextFileStore("machine.json",
+            JsonSerializer.Serialize(new ZMotionOptions { ControllerIp = "192.168.0.9" }));
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = UserRoles.Engineer };
+        viewModel.ConfigurationEditor.Draft.ControllerIp = "10.0.0.88";
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveControllerEndpointCommand).ExecuteAsync(null);
+
+        Assert.Equal("10.0.0.88", ZMotionOptions.Parse(store.Contents).ControllerIp);
+        Assert.Contains("未向控制器写入任何参数", viewModel.ConfigurationEditor.Status);
     }
 
     [Fact]

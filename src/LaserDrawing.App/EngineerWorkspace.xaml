@@ -117,6 +117,22 @@
             </Border>
 
             <TabControl Grid.Row="2" Margin="0,18,0,0" SelectedValuePath="Header" SelectedValue="{Binding Engineer.EngineerTab, Mode=TwoWay}" SelectionChanged="EngineerTabs_SelectionChanged" RequestBringIntoView="EngineerTabs_RequestBringIntoView">
+                <TabItem Header="控制器连接">
+                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
+                        <Border Style="{StaticResource PanelCard}"><StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                            <TextBlock Text="控制器连接地址" Style="{StaticResource SectionTitle}"/>
+                            <TextBlock Text="设备未连接时可在此修正 IP。保存只更新本机 machine.json 和后续连接目标，不会向控制器写入轴参数、I/O 或运动命令。" Style="{StaticResource Caption}" Margin="0,5,0,12"/>
+                            <TextBlock Text="{Binding ConfigurationEditor.ConfigurationPath}" Foreground="#60738A" FontFamily="Consolas" FontSize="12" TextTrimming="CharacterEllipsis"/>
+                            <Grid Margin="0,14,0,0" HorizontalAlignment="Left"><Grid.ColumnDefinitions><ColumnDefinition Width="116"/><ColumnDefinition Width="280"/></Grid.ColumnDefinitions>
+                                <TextBlock Text="控制器 IP 地址" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.ControllerIp, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="控制器 IP 地址" VerticalContentAlignment="Center"/>
+                            </Grid>
+                            <WrapPanel Margin="0,12,0,0" HorizontalAlignment="Left"><Button Content="重新读取 machine.json" Command="{Binding ConfigurationEditor.ReloadCommand}" Margin="0,0,8,0"/><Button Content="保存控制器 IP" Command="{Binding ConfigurationEditor.SaveControllerEndpointCommand}" Style="{StaticResource PrimaryButton}"/></WrapPanel>
+                            <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                        </StackPanel></Border>
+                        <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
+                    </Grid>
+                </TabItem>
                 <TabItem Header="轴状态">
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
                         <StackPanel>

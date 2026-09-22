@@ -348,14 +348,10 @@ public sealed class MainWindowRenderingTests
                     Assert.All(Descendants(root).OfType<Button>().Where(button => button.Content?.ToString() == "刷新"),
                         button => Assert.Same(vm.Operator.RefreshCommand, button.Command));
 
-                    // Role navigation is blocked while offline, so the disabled look and the reachable reason matter:
-                    // the style's own Foreground otherwise outranks the theme's disabled brush and looks clickable.
+                    // Offline role navigation stays available so an engineer can repair a bad controller IP.
                     var engineer = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "设备工程师");
-                    Assert.False(engineer.IsEnabled);
-                    Assert.Equal((Color)ColorConverter.ConvertFromString("#F2F4F7")!, ((SolidColorBrush)engineer.Background).Color);
-                    Assert.Equal((Color)ColorConverter.ConvertFromString("#A9B4C2")!, ((SolidColorBrush)engineer.Foreground).Color);
-                    Assert.True(ToolTipService.GetShowOnDisabled(engineer));
-                    Assert.Contains("连接控制器", ToolTipService.GetToolTip(engineer)?.ToString());
+                    Assert.True(engineer.IsEnabled);
+                    Assert.Contains("设备未连接也可进入", ToolTipService.GetToolTip(engineer)?.ToString());
 
                     // An empty playlist cannot start, and a disabled primary button must not look clickable.
                     var batchStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");

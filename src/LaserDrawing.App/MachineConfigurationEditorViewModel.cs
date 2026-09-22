@@ -39,6 +39,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
 
         ValidateCommand = new RelayCommand(_ => ValidateDraft());
         ValidateKinematicsCommand = new RelayCommand(_ => ValidateKinematicsDraft());
+        SaveControllerEndpointCommand = new AsyncCommand(_ => SaveControllerEndpointAsync());
         SaveLaserConfigurationCommand = new AsyncCommand(_ => SaveLaserConfigurationAsync());
         SaveKinematicsCommand = new AsyncCommand(_ => SaveKinematicsAsync());
         SaveRecipesCommand = new AsyncCommand(_ => SaveRecipesAsync());
@@ -47,6 +48,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
 
     public ICommand ValidateCommand { get; }
     public ICommand ValidateKinematicsCommand { get; }
+    public ICommand SaveControllerEndpointCommand { get; }
     public ICommand SaveLaserConfigurationCommand { get; }
     public ICommand SaveKinematicsCommand { get; }
     public ICommand SaveRecipesCommand { get; }
@@ -113,6 +115,44 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}。");
         }
         catch (Exception error) { Status = $"工艺配方未保存：{error.Message}"; }
+    }
+
+    private async Task SaveControllerEndpointAsync()
+    {
+        try
+        {
+            _owner.RequireEngineerAccess();
+            if (!IsAvailable) throw new InvalidOperationException("未找到 machine.json。");
+            if (_textFileStore is null) throw new InvalidOperationException("当前运行未配置机器文件存储。");
+            if (_codec is null) throw new InvalidOperationException("当前运行未配置机器参数编解码器。");
+
+            var sourceJson = _textFileStore.ReadAllText(_configurationPath!);
+            var sourceDraft = _codec.ReadDraft(sourceJson);
+            sourceDraft.ControllerIp = Draft.ControllerIp;
+            var updatedJson = _codec.ApplyDraft(sourceJson, sourceDraft);
+            _codec.Validate(updatedJson);
+            _textFileStore.WriteAllTextAtomically(_configurationPath!, updatedJson);
+            _sourceJson = updatedJson;
+            Draft = _codec.ReadDraft(updatedJson);
+
+            try
+            {
+                await _coordinator.UpdateControllerEndpointAsync(Draft.ControllerIp, CancellationToken.None);
+                Status = "控制器 IP 已保存；后续自动连接将使用新地址。未向控制器写入任何参数。";
+            }
+            catch (NotSupportedException)
+            {
+                Status = "控制器 IP 已保存；请重启软件后按新地址连接。未向控制器写入任何参数。";
+            }
+            catch (Exception applyError)
+            {
+                Status = $"控制器 IP 已保存，但当前运行未切换地址：{applyError.Message}。请重启软件后连接。";
+            }
+
+            _owner.ReportMessage(Status);
+            await _owner.RecordAsync("ControllerEndpointSaved", $"已保存控制器 IP：{Draft.ControllerIp}；未向控制器写入任何参数。");
+        }
+        catch (Exception error) { Status = $"控制器 IP 未保存：{error.Message}"; }
     }
 
     private async Task SaveLaserConfigurationAsync()

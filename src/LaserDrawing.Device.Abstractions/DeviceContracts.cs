@@ -68,6 +68,16 @@ public interface IMachineConfigurationApplier
     Task<MachineConfigurationApplyResult> ApplyMachineConfigurationAsync(string configurationJson, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Updates only the endpoint used for future connection attempts. This is deliberately separate
+/// from <see cref="IMachineConfigurationApplier"/>: changing an offline IP must never write axis
+/// settings, I/O, or any other value to a controller.
+/// </summary>
+public interface IControllerEndpointConfigurationApplier
+{
+    Task UpdateControllerEndpointAsync(string controllerIp, CancellationToken cancellationToken);
+}
+
 public interface IMotionController : IAsyncDisposable
 {
     Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken);

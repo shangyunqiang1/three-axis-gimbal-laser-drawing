@@ -93,16 +93,21 @@ public sealed class MainWindowViewModel : ObservableViewModel
     public bool AllowRestrictedWorkspaceNavigation { get; }
 
     /// <summary>
-    /// Navigation is not a motion gate: it only requires a connected, idle machine. Buffer state is checked
-    /// where it matters — every engineering action and the preflight — so an unconfirmed buffer can no longer
-    /// lock the engineer and maintenance pages out entirely, which left no way to fix the configuration.
+    /// Navigation is not a motion gate. Offline access is required to repair a bad controller endpoint;
+    /// device actions and the preflight retain their own connected-controller safety checks.
     /// </summary>
-    public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigation || _coordinator.LatestSnapshot is
+    public bool CanEnterRestrictedWorkspace => AllowRestrictedWorkspaceNavigation || _coordinator.LatestSnapshot is not
     {
         Connection: ConnectionState.Connected,
-        X.Moving: false,
-        A.Moving: false,
-        B.Moving: false
+        X.Moving: true
+    } && _coordinator.LatestSnapshot is not
+    {
+        Connection: ConnectionState.Connected,
+        A.Moving: true
+    } && _coordinator.LatestSnapshot is not
+    {
+        Connection: ConnectionState.Connected,
+        B.Moving: true
     };
     public string RestrictedWorkspaceSwitchBlocker
     {
@@ -112,7 +117,7 @@ public sealed class MainWindowViewModel : ObservableViewModel
                 return "allowRestrictedWorkspaceNavigation 已放行工程页面导航；设备动作仍使用控制器状态检查。";
             var snapshot = _coordinator.LatestSnapshot;
             if (snapshot is not { Connection: ConnectionState.Connected })
-                return "需连接控制器并读取状态后，才能进入工程页面。";
+                return "设备未连接也可进入工程页面修改控制器 IP；所有设备动作仍需连接并读取真实状态。";
             if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
                 return "三轴正在运动，停止后才能进入工程页面。";
             return "";

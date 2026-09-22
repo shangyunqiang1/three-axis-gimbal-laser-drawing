@@ -9,7 +9,7 @@ namespace LaserDrawing.Device.ZMotion;
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
 /// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier
+public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier
 {
     private ZMotionOptions _options;
     private readonly IZMotionNative _native;
@@ -92,6 +92,25 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             }
 
             return new(reconnect, configuredProfiles.Length);
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Changes the endpoint for a subsequent connection attempt without touching the controller.
+    /// This is used to recover from a wrong IP while the controller is offline.
+    /// </summary>
+    public async Task UpdateControllerEndpointAsync(string controllerIp, CancellationToken cancellationToken)
+    {
+        if (!System.Net.IPAddress.TryParse(controllerIp?.Trim(), out _))
+            throw new InvalidOperationException("控制器 IP 必须是有效的 IPv4 或 IPv6 地址。");
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            if (_connected)
+                throw new InvalidOperationException("控制器已连接，不能在当前会话中更改连接地址。");
+            _options = _options with { ControllerIp = controllerIp.Trim() };
         }
         finally { _gate.Release(); }
     }
