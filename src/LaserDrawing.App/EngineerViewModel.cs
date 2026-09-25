@@ -43,6 +43,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         _jogMaxStepB = InitialJogMaxStep(EngineeringAxis.B);
         SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
         HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)), _ => CanHomeAxis);
+        ConfirmHomingCommand = new AsyncCommand(_ => ConfirmHomingAsync(), _ => CanHomeAxis);
         StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
         StartManualLaserCommand = new AsyncCommand(_ => StartManualLaserAsync(), _ => CanTurnManualLaserOn);
         StopManualLaserCommand = new AsyncCommand(_ => StopManualLaserAsync("手动关闭"));
@@ -55,6 +56,7 @@ public sealed class EngineerViewModel : ObservableViewModel
 
     public ICommand SelectEngineerTabCommand { get; }
     public ICommand HomeAxisCommand { get; }
+    public ICommand ConfirmHomingCommand { get; }
     public ICommand StopEngineeringAxisCommand { get; }
     public ICommand StartManualLaserCommand { get; }
     public ICommand StopManualLaserCommand { get; }
@@ -89,7 +91,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     {
         "轴状态" => ["• 只显示真实控制器快照。", "• 未配置或读取失败时保持“状态未知”。", "• 软件停止不等同于急停。"],
         "轴参数" => ["• 页面只读，不会向控制器写入参数。", "• 正负软限位是当前逆解与预检采用的范围。", "• 点击“刷新状态与软限位”可重新读取控制器参数。"],
-        "伺服回零" => ["• 回零由伺服本身完成。", "• 程序直接使用伺服返回坐标。", "• 下发后等待状态位确认。"],
+        "伺服回零" => ["• 回零由伺服本身完成。", "• 程序直接使用伺服返回坐标。", "• 下发后等待状态位确认。", "• 软件重启后若整机未断电，可点“确认已回零”。"],
         "手动动作" => ["• 按住 JOG 或定位按钮动作，松开立即停止。", "• 点动最大步进只限制 JOG；定位按软限位安全范围判断。", "• 定位需要该轴已回零；软件停止不能替代急停。"],
         "机构标定" => ["• 修改后先校验，再保存到 machine.json。", "• 保存后会立即替换后续规划模型。", "• 参数变化会使已有轨迹失效。"],
         "工艺配方" => ["• 配方值实际参与预检和轨迹规划。", "• 修改后必须重新预检。", "• 正式任务仍受控制器容量限制。"],
@@ -101,7 +103,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     {
         "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
         "轴参数" => "只读显示 X/A/B 的控制器轴号及当前生效的正负软限位；控制器读回成功时，逆解、预检和手动定位均使用同一组值。",
-        "伺服回零" => "回零由伺服本身完成，程序只下发指令并读回状态。未回零不阻止回零与点动，但会阻止进入预检与开始绘制。",
+        "伺服回零" => "回零由伺服本身完成，程序只下发指令并读回状态。未回零不阻止回零与点动，但会阻止进入预检与开始绘制。驱动器回零完成位是一次性读回，软件重启后即使整机未断电也会显示未确认；此时可用“确认已回零”恢复，整机断电后必须重新回零。",
         "手动动作" => "点动与定位会真实移动轴：按住按钮动作、松开按钮停止。点动受最大步进限制；定位只检查回零及预留裕量的软限位范围。未回零时可点动，但无法用坐标判断软限位；回零后两种动作都受安全范围约束。",
         "机构标定" => "按 X 直线轴、A 方位轴、B 俯仰轴和激光安装位姿建立射线模型；保存后的参数用于后续预检，逆解使用当前 Dp/Xc/ΔZ。",
         "工艺配方" => "此处修改会进入预检与轨迹规划；重新预检后才可用于真实任务。",
@@ -302,6 +304,25 @@ public sealed class EngineerViewModel : ObservableViewModel
             var message = $"{axis} 轴回零被拒绝：{ex.Message}";
             _owner.ReportMessage(message);
             await RecordAsync("HomingRejected", message);
+        }
+        finally { _owner.NotifyDeviceProperties(); Refresh(); }
+    }
+
+    private async Task ConfirmHomingAsync()
+    {
+        try
+        {
+            _owner.RequireEngineerAccess();
+            await _coordinator.ConfirmHomingAsync(CancellationToken.None);
+            var message = "已人工确认三轴回零（未产生任何运动）：当前坐标继续作为参考；整机断电后必须重新回零。";
+            _owner.ReportMessage(message);
+            await RecordAsync("HomingConfirmed", message);
+        }
+        catch (Exception ex)
+        {
+            var message = $"确认回零被拒绝：{ex.Message}";
+            _owner.ReportMessage(message);
+            await RecordAsync("HomingConfirmRejected", message);
         }
         finally { _owner.NotifyDeviceProperties(); Refresh(); }
     }

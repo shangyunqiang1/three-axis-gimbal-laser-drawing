@@ -77,6 +77,12 @@ internal sealed class FlakyMotionController : IMotionController, IJogDirectionCo
     public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task CancelAndClearAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+    public int ConfirmHomingCalls { get; private set; }
+    public Task ConfirmHomingAsync(CancellationToken cancellationToken)
+    {
+        ConfirmHomingCalls++;
+        return Task.CompletedTask;
+    }
     public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken)
     {

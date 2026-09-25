@@ -18,6 +18,8 @@ public interface IZMotionNative
     int GetRemainLineBuffer(IntPtr handle, int axis, ref int value);
     int GetMovesBuffered(IntPtr handle, int axis, ref int value);
     int GetVectorBuffered(IntPtr handle, int axis, ref float value);
+    int GetTable(IntPtr handle, int start, int count, float[] values);
+    int SetTable(IntPtr handle, int start, int count, float[] values);
     int MoveOp(IntPtr handle, int axis, int output, int value);
     int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions);
@@ -49,6 +51,7 @@ public interface IZMotionNative
     int GetDatumOffpos(IntPtr handle, uint axis, ref float offset);
     int BusDatum(IntPtr handle, uint axis, uint mode);
     int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status);
+    int GetBusHomeStatus2(IntPtr handle, uint axis, ref uint status);
     int SingleVmove(IntPtr handle, int axis, int direction);
     int SingleMoveAbs(IntPtr handle, int axis, float position);
     int SingleMove(IntPtr handle, int axis, float distance);

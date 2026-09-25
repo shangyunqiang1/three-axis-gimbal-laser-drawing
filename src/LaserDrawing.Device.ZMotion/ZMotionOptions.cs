@@ -26,6 +26,13 @@ public sealed record ZMotionOptions
     // ZAux_Direct_GetRemain_LineBuffer reports available line slots, not queued instructions.
     public bool ReportedLineBufferIsFreeSlots { get; init; } = true;
     public bool BufferedMoveAbsRequiresResume { get; init; }
+    /// <summary>
+    /// Line slots the controller keeps allocated after the queue has fully drained (verified on the field
+    /// ECI3428: idle axes, MOVES_BUFFERED=0, VECTOR_BUFFERED=0, yet REMAIN_LINE_BUFFER returns capacity-1 —
+    /// the last merged segment stays held for a potential continuation). Gates must not wait for the buffer
+    /// to read exactly full again; they prove a drain with the moves/vector readbacks plus this slack.
+    /// </summary>
+    public int DrainedLineSlotHold { get; init; } = 1;
     public int CancelMode { get; init; } = 2;
     public KinematicCalibration? Kinematics { get; init; }
     public EngineeringConfiguration? Engineering { get; init; }
@@ -87,6 +94,10 @@ public sealed record ZMotionOptions
             throw new InvalidOperationException("BufferCapacity 必须在 2 到 512 之间。");
         if (XAxis < 0 || AAxis < 0 || BAxis < 0 || BufferAnchorAxis < 0 || LaserOutput < 0)
             throw new InvalidOperationException("轴号、缓冲锚定轴和 TTL 输出号必须为非负整数。");
+        if (DrainedLineSlotHold is < 0 or > 64)
+            throw new InvalidOperationException("drainedLineSlotHold 必须在 0 到 64 之间。");
+        if (DrainedLineSlotHold >= BufferCapacity)
+            throw new InvalidOperationException("drainedLineSlotHold 必须小于 bufferCapacity。");
         if (XAxis == AAxis || XAxis == BAxis || AAxis == BAxis)
             throw new InvalidOperationException("X、A、B 必须映射到三个不同的物理轴，不能重复配置轴号。");
     }

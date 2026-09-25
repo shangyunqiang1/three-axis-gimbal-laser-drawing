@@ -146,6 +146,16 @@ public interface IMotionController : IAsyncDisposable
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
     Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken);
+    /// <summary>
+    /// Marks all axes as homing-confirmed without any motion. Bus drives report their homing outcome only
+    /// until the next stop or mode change, so after an application restart a still-powered machine reads back
+    /// unhomed although the datum from the earlier homing is intact; this lets the operator acknowledge that
+    /// state. Implementations must refuse while an axis is moving, alarmed or in a soft limit, and must scope
+    /// the acknowledgement to the current connection: after the machine itself loses power the axes must
+    /// re-home for real.
+    /// </summary>
+    Task ConfirmHomingAsync(CancellationToken cancellationToken) =>
+        Task.FromException(new NotSupportedException("当前控制器不支持人工确认回零。"));
     Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken);
     /// <summary>
     /// Starts the bounded half of a hold-to-run jog: a relative move of <paramref name="distance"/> (negative

@@ -48,6 +48,8 @@ public sealed class ZMotionNative : IZMotionNative
     public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) => NativeGetRemainLineBuffer(handle, axis, ref value);
     public int GetMovesBuffered(IntPtr handle, int axis, ref int value) => NativeGetMovesBuffered(handle, axis, ref value);
     public int GetVectorBuffered(IntPtr handle, int axis, ref float value) => NativeGetVectorBuffered(handle, axis, ref value);
+    public int GetTable(IntPtr handle, int start, int count, float[] values) => NativeGetTable(handle, start, count, values);
+    public int SetTable(IntPtr handle, int start, int count, float[] values) => NativeSetTable(handle, start, count, values);
     public int MoveOp(IntPtr handle, int axis, int output, int value) => NativeMoveOp(handle, axis, output, value);
     public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
     public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbsSp(handle, axisCount, axes, positions);
@@ -79,6 +81,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) => NativeGetDatumOffpos(handle, axis, ref offset);
     public int BusDatum(IntPtr handle, uint axis, uint mode) => NativeBusDatum(handle, axis, mode);
     public int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status) => NativeGetBusHomeStatus(handle, axis, ref status);
+    public int GetBusHomeStatus2(IntPtr handle, uint axis, ref uint status) => NativeGetBusHomeStatus2(handle, axis, ref status);
     public int SingleVmove(IntPtr handle, int axis, int direction) => NativeSingleVmove(handle, axis, direction);
     public int SingleMoveAbs(IntPtr handle, int axis, float position) => NativeSingleMoveAbs(handle, axis, position);
     public int SingleMove(IntPtr handle, int axis, float distance) => NativeSingleMove(handle, axis, distance);
@@ -109,6 +112,10 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeGetMovesBuffered(IntPtr handle, int axis, ref int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetVectorBuffered", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetVectorBuffered(IntPtr handle, int axis, ref float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_GetTable", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetTable(IntPtr handle, int start, int count, float[] values);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetTable", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeSetTable(IntPtr handle, int start, int count, float[] values);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveOp", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveOp(IntPtr handle, int axis, int output, int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbs", CallingConvention = CallingConvention.StdCall)]
@@ -171,6 +178,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeBusDatum(IntPtr handle, uint axis, uint mode);
     [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_GetHomeStatus", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeGetBusHomeStatus(IntPtr handle, uint axis, ref uint status);
+    [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_GetHomeStatus2", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetBusHomeStatus2(IntPtr handle, uint axis, ref uint status);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Vmove", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSingleVmove(IntPtr handle, int axis, int direction);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_MoveAbs", CallingConvention = CallingConvention.StdCall)]

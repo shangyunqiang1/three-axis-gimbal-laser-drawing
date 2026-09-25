@@ -14,6 +14,7 @@
   "bufferStateVerified": false,
   "reportedLineBufferIsFreeSlots": true,
   "bufferedMoveAbsRequiresResume": false,
+  "drainedLineSlotHold": 1,
   "cancelMode": 2,
   "engineering": {
     "x": {

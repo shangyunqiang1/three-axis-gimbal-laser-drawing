@@ -563,9 +563,9 @@ public sealed class MainWindowRenderingTests
                         Assert.True(batch.ActualWidth >= width - 80, $"批量横幅应横跨整页，实际 {batch.ActualWidth:F0}（{width}x{height}）");
                         Assert.True(batch.ActualHeight <= 150, $"批量横幅应保持单行高度，实际 {batch.ActualHeight:F0}（{width}x{height}）");
 
-                        // The run actions left the banner for the paper column, enlarged and gated by the
-                        // batch precheck: an un-prechecked list cannot start.
-                        foreach (var caption in new[] { "批量预检", "开始批量演示", "停止批量演示" })
+                        // The run actions left the banner for the paper column, enlarged: the batch
+                        // precheck runs inside 开始批量演示, so the standalone 批量预检 button is gone.
+                        foreach (var caption in new[] { "开始批量演示", "停止批量演示" })
                         {
                             var action = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
                             var actionAt = action.TranslatePoint(new Point(0, 0), root);
@@ -578,9 +578,10 @@ public sealed class MainWindowRenderingTests
                             if (width >= 1440)
                                 Assert.True(actionAt.Y + action.ActualHeight <= height, $"{caption} 应在首屏内（{width}x{height}）");
                         }
+                        // 预检已并入演示按钮：清单非空即可点击（点击后先自动批量预检），独立预检按钮不复存在。
+                        Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "批量预检");
                         var batchStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
-                        Assert.False(batchStart.IsEnabled);
-                        Assert.Contains("请先批量预检", ToolTipService.GetToolTip(batchStart)?.ToString());
+                        Assert.True(batchStart.IsEnabled);
                         Assert.False(Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "停止批量演示").IsEnabled);
 
                         // The single-job controls fold away: collapsed by default so the preview keeps its height.
@@ -591,7 +592,7 @@ public sealed class MainWindowRenderingTests
                         Assert.False(singleExpander.IsExpanded);
                         singleExpander.IsExpanded = true;
                         root.UpdateLayout();
-                        foreach (var caption in new[] { "进入预检", "开始本次演示", "暂停当前作业" })
+                        foreach (var caption in new[] { "开始本次演示", "暂停当前作业" })
                         {
                             var folded = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
                             Assert.True(folded.ActualHeight <= 34, $"{caption} 应缩小，实际 {folded.ActualHeight:F0}（{width}x{height}）");

@@ -139,6 +139,9 @@ public sealed class BatchDemoRunner : IAsyncDisposable
             switch (_coordinator.State)
             {
                 case JobState.Completed: return null;
+                case JobState.Ready: return "演示已被手动停止。";
+                // Stopping keeps being observed until the operator's stop readback settles the state;
+                // the runner's own cancellation is what ends this wait on a requested stop.
                 case JobState.Running:
                 case JobState.Preloading:
                 case JobState.Stopping:

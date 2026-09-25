@@ -575,12 +575,68 @@ public class JobCoordinatorTests
     public async Task Stop_requires_a_connected_idle_readback_before_reporting_ready()
     {
         await using var controller = new MovingReadbackController();
-        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var coordinator = new JobCoordinator(controller, new PreflightService(),
+            stopConfirmationTimeout: TimeSpan.FromMilliseconds(150), stopPollInterval: TimeSpan.FromMilliseconds(20));
         await coordinator.ConnectAsync(CancellationToken.None);
 
         await coordinator.StopAsync(CancellationToken.None);
 
         Assert.Equal(JobState.Unknown, coordinator.State);
+    }
+
+    [Fact]
+    public async Task Stop_polls_until_two_consecutive_readbacks_confirm_the_stop()
+    {
+        await using var controller = new StopReadbackController { MovingReadsRemaining = 1 };
+        var coordinator = new JobCoordinator(controller, new PreflightService(), stopPollInterval: TimeSpan.FromMilliseconds(1));
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        // 首次读回轴仍在减速，随后连续两次读回满足停止条件才确认；关光发生两次，取消清缓冲一次。
+        Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.Equal(2, controller.LaserOffRequests);
+        Assert.Equal(1, controller.CancelRequests);
+        Assert.Equal(3, controller.Reads);
+        Assert.True(coordinator.LatestSnapshot!.Buffer.IsEmpty);
+    }
+
+    [Fact]
+    public async Task Stop_timeout_reports_unconfirmed_and_keeps_the_last_readback()
+    {
+        await using var controller = new StopReadbackController { MovingReadsRemaining = int.MaxValue };
+        var coordinator = new JobCoordinator(controller, new PreflightService(),
+            stopConfirmationTimeout: TimeSpan.FromMilliseconds(200), stopPollInterval: TimeSpan.FromMilliseconds(20));
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        // 超时不算成功：保留最后一次真实读回（轴仍在运动），禁止自动续传，启动被拒绝直到显式重连。
+        Assert.Equal(JobState.Unknown, coordinator.State);
+        Assert.NotNull(coordinator.LatestSnapshot);
+        Assert.True(coordinator.LatestSnapshot!.X.Moving);
+        Assert.Contains("停止未确认", coordinator.LastExecutionError);
+        Assert.Contains("运动中", coordinator.LastExecutionError);
+        var rejected = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), Plan(Block(0)), CancellationToken.None);
+        Assert.False(rejected.Passed);
+        Assert.Contains(rejected.Failures, failure => failure.Contains("重新连接"));
+    }
+
+    [Fact]
+    public async Task Stop_reports_confirmed_with_the_cancel_error_when_the_readback_proves_the_stop()
+    {
+        await using var controller = new StopReadbackController { FailCancelAndClear = true };
+        var coordinator = new JobCoordinator(controller, new PreflightService(), stopPollInterval: TimeSpan.FromMilliseconds(1));
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.StopAsync(CancellationToken.None);
+
+        // 取消指令失败仍尽力完成关光-取消-再关光；读回证明停止后报就绪，但错误必须保留给界面。
+        Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.Equal(2, controller.LaserOffRequests);
+        Assert.Equal(1, controller.CancelRequests);
+        Assert.NotNull(coordinator.LastStopIssue);
+        Assert.Contains("取消运动并清空缓冲未确认", coordinator.LastStopIssue);
     }
 
     [Fact]
@@ -684,6 +740,31 @@ public class JobCoordinatorTests
         Assert.Equal(OutputState.Off, coordinator.LatestSnapshot?.Laser);
     }
 
+    [Fact]
+    public async Task Confirm_homing_delegates_to_the_controller_and_refreshes_the_snapshot()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.ConfirmHomingAsync(CancellationToken.None);
+
+        Assert.Equal(1, controller.ConfirmHomingCalls);
+        Assert.NotNull(coordinator.LatestSnapshot);
+    }
+
+    [Fact]
+    public async Task Confirm_homing_is_rejected_by_the_simulator()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => coordinator.ConfirmHomingAsync(CancellationToken.None));
+
+        Assert.Contains("模拟控制器不支持", error.Message);
+    }
+
     private static PaperSetup Setup() => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     private static PlanSnapshot Plan(params BufferBlock[] blocks) => new("test", "hash", blocks, TimeSpan.Zero);
@@ -716,9 +797,50 @@ public class JobCoordinatorTests
         public void Advance() { }
     }
 
-    private sealed class MovingReadbackController : IMotionController, IMachineConfigurationApplier
+    /// <summary>
+    /// Controller double for the stop confirmation: reports a moving axis for the first
+    /// <see cref="MovingReadsRemaining"/> reads (the deceleration window) and idle afterwards, and can
+    /// refuse the cancel-and-clear command to model one axis failing the stop while others take it.
+    /// </summary>
+    private sealed class StopReadbackController : IMotionController
     {
-        private readonly bool _moving;
+        private OutputState _laser = OutputState.Off;
+        public int MovingReadsRemaining { get; set; }
+        public bool FailCancelAndClear { get; set; }
+        public int LaserOffRequests { get; private set; }
+        public int CancelRequests { get; private set; }
+        public int Reads { get; private set; }
+
+        public Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken) => Task.FromResult(new DeviceIdentity("test", "test", 512));
+
+        public Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken)
+        {
+            Reads++;
+            var moving = MovingReadsRemaining > 0;
+            if (moving) MovingReadsRemaining--;
+            var axis = new AxisSnapshot(new AxisPoint(new(0), new(0), new(0)), Homed: true, Alarm: false, Moving: moving);
+            return Task.FromResult(new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis,
+                _laser, new BufferSnapshot(512, 0, true)));
+        }
+
+        public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) => Task.FromResult(new AcceptedBlock(block.Index, block.Commands.Count));
+        public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken) { LaserOffRequests++; _laser = OutputState.Off; return Task.CompletedTask; }
+        public Task CancelAndClearAsync(CancellationToken cancellationToken)
+        {
+            CancelRequests++;
+            if (FailCancelAndClear) throw new InvalidOperationException("cancel failed on one axis");
+            return Task.CompletedTask;
+        }
+        public Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StartJogAsync(EngineeringAxis axis, double distance, CancellationToken cancellationToken) => Task.CompletedTask;
+        public Task StopAxisAsync(EngineeringAxis axis, CancellationToken cancellationToken) => Task.CompletedTask;
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+
+    private sealed class MovingReadbackController : IMotionController, IMachineConfigurationApplier
+    {        private readonly bool _moving;
         private readonly OutputState _laser;
 
         public MovingReadbackController(bool moving = true, OutputState laser = OutputState.Off)

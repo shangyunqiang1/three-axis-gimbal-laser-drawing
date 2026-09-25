@@ -140,6 +140,33 @@ public sealed class StreamingExecutionTests
         Assert.Equal(appendAttemptsBeforeFailure, controller.AppendAttempts.Count);
     }
 
+    [Fact]
+    public async Task Completion_tolerates_the_controllers_held_line_slot()
+    {
+        // 现场 ECI3428：队列排空后控制器仍保留最后一段的一个直线槽位（MERGE 保持），
+        // 占用读回 1 而不是 0；队列排空信号（运动数 0）才是完成判据。
+        await using var controller = new StreamingController { AppendAllowed = true, HeldSlotsAfterDrain = 1 };
+        var coordinator = await StartAsync(controller, Plan(2));
+
+        controller.Drain();
+        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.Completed, coordinator.State);
+        Assert.Equal(1, coordinator.LatestSnapshot!.Buffer.AcceptedItems);
+    }
+
+    [Fact]
+    public async Task Stop_confirms_when_only_the_controllers_held_slot_remains()
+    {
+        await using var controller = new StreamingController { AppendAllowed = false, HeldSlotsAfterDrain = 1 };
+        var coordinator = await StartAsync(controller, Plan(2));
+
+        controller.Drain();
+        await coordinator.StopAsync(CancellationToken.None);
+
+        Assert.Equal(JobState.Ready, coordinator.State);
+    }
+
     private static async Task<JobCoordinator> StartAsync(StreamingController controller, PlanSnapshot plan)
     {
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -169,6 +196,8 @@ public sealed class StreamingExecutionTests
         public bool AppendAllowed { get; set; }
         public bool ReturnPartialAck { get; set; }
         public bool ThrowOnRead { get; set; }
+        /// <summary>Line slots the controller keeps allocated after a full drain (field ECI3428 keeps one).</summary>
+        public int HeldSlotsAfterDrain { get; set; }
         public bool QueueCleared { get; private set; }
         public int LaserOffRequests { get; private set; }
         public List<int> ResumedBlocks { get; } = [];
@@ -184,7 +213,7 @@ public sealed class StreamingExecutionTests
             var point = new AxisPoint(new(0), new(0), new(0));
             var axis = new AxisSnapshot(point, Homed: true, Alarm: false, Moving: _moving);
             return Task.FromResult(new DeviceSnapshot(DateTimeOffset.UtcNow, ConnectionState.Connected, axis, axis, axis,
-                _laser, new BufferSnapshot(512, _occupied, _occupied == 0)));
+                _laser, new BufferSnapshot(512, _occupied, _occupied <= HeldSlotsAfterDrain)));
         }
 
         public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken)
@@ -233,7 +262,7 @@ public sealed class StreamingExecutionTests
         public void Drain()
         {
             _moving = false;
-            _occupied = 0;
+            _occupied = HeldSlotsAfterDrain;
             _laser = OutputState.Off;
         }
         public ValueTask DisposeAsync() => ValueTask.CompletedTask;

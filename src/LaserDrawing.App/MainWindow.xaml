@@ -226,7 +226,7 @@
                                 <Border Grid.Row="1" Background="#F1F7FF" BorderBrush="#D7E7FA" BorderThickness="1" Padding="12" Visibility="{Binding Operator.IsCustomPatternSource, Converter={StaticResource BoolToVisibility}}">
                                     <ScrollViewer VerticalScrollBarVisibility="Auto">
                                         <StackPanel>
-                                        <TextBlock Text="请导入 ASCII DXF 图案。导入成功后，预览将显示解析后的轨迹；再核对纸面参数并进入预检。" TextWrapping="Wrap" Foreground="#536A83"/>
+                                        <TextBlock Text="请导入 ASCII DXF 图案。导入成功后，预览将显示解析后的轨迹；核对纸面参数后点击开始演示，软件会先自动预检。" TextWrapping="Wrap" Foreground="#536A83"/>
                                         <Button Content="保存到图案库" Command="{Binding Operator.SaveCustomPatternCommand}" Margin="0,10,0,10"/>
                                         <TextBlock Text="{Binding Operator.CustomPatternSaveBlocker}" FontSize="10" Foreground="#B45309" TextWrapping="Wrap" Margin="0,-4,0,8"/>
                                         <ItemsControl ItemsSource="{Binding Operator.CustomPatterns}">
@@ -260,10 +260,9 @@
                                     <TextBlock Foreground="#3E566F" FontSize="11" TextWrapping="Wrap"><Run Text="绘制轨迹 · 等比预览　"/><Run Text="{Binding Operator.TheoreticalDrawingDuration, Mode=OneWay}"/></TextBlock>
                                     <Expander AutomationProperties.AutomationId="SingleDemoPanel" Header="单张图演示" Margin="0,6,0,0">
                                         <Grid Margin="0,6,0,0">
-                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
-                                            <Button Grid.Column="0" Content="进入预检" Command="{Binding Operator.PrecheckCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" Style="{StaticResource PrimaryButton}" MinHeight="32" FontSize="12" Margin="0,0,6,0"/>
-                                            <Button Grid.Column="1" Content="开始本次演示" Command="{Binding Operator.StartCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" Style="{StaticResource PrimaryButton}" MinHeight="32" FontSize="12" Margin="0,0,6,0"/>
-                                            <Button Grid.Column="2" Content="暂停当前作业" Command="{Binding Operator.PauseCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" MinHeight="32" FontSize="12"/>
+                                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                            <Button Grid.Column="0" Content="开始本次演示" Command="{Binding Operator.StartCommand}" IsEnabled="{Binding Operator.CanStartDemo}" Style="{StaticResource PrimaryButton}" MinHeight="32" FontSize="12" Margin="0,0,6,0" ToolTip="点击后先自动预检：预检通过立即开始演示，未通过则给出原因且不会启动。"/>
+                                            <Button Grid.Column="1" Content="暂停当前作业" Command="{Binding Operator.PauseCommand}" IsEnabled="{Binding Operator.IsManualControlEnabled}" MinHeight="32" FontSize="12"/>
                                         </Grid>
                                     </Expander>
                                     <ItemsControl ItemsSource="{Binding Operator.Failures}" Margin="0,6,0,0"><ItemsControl.ItemTemplate><DataTemplate><TextBlock Text="{Binding}" Foreground="#C13D3D" TextWrapping="Wrap" Margin="0,2"/></DataTemplate></ItemsControl.ItemTemplate></ItemsControl>
@@ -301,7 +300,6 @@
                                     <Border Height="1" Background="#DCE4EE" Margin="0,4,0,12"/>
                                     <TextBlock Text="批量演示" Style="{StaticResource CardTitle}"/>
                                     <TextBlock Text="{Binding Operator.BatchPrecheckMessage}" TextWrapping="Wrap" Foreground="#718197" FontSize="11" Margin="0,6,0,0"><TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
-                                    <Button Content="批量预检" Command="{Binding Operator.PrecheckBatchCommand}" MinHeight="46" Margin="0,8,0,0"/>
                                     <Button Content="开始批量演示" Command="{Binding Operator.StartBatchCommand}" Style="{StaticResource PrimaryButton}" MinHeight="46" FontSize="15" ToolTip="{Binding Operator.StartBatchBlocker}" ToolTipService.ShowOnDisabled="True" Margin="0,8,0,0"/>
                                     <Button Content="停止批量演示" Command="{Binding Operator.StopBatchCommand}" MinHeight="46" FontSize="15" Margin="0,8,0,0"/>
                                     <Button Content="工程设置" Command="{Binding EngineerCommand}" Foreground="#0B63D9" BorderThickness="0" Background="Transparent" Margin="0,12,0,0"/>

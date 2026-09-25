@@ -162,7 +162,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Successful_precheck_enables_command_and_source_change_revokes_it()
+    public async Task Successful_precheck_builds_the_plan_and_source_change_revokes_it()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -177,14 +177,16 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("SP 前瞻", viewModel.Operator.MotionPlanText);
         Assert.Contains("MERGE 开启", viewModel.Operator.MotionPlanText);
         Assert.Contains("拐角降速", viewModel.Operator.TheoreticalDrawingDuration);
+        // 预检已并入演示按钮：按钮常可用，点击后会自动重新预检，因此不再由预检结果决定可用性。
         Assert.True(viewModel.Operator.StartCommand.CanExecute(null));
         Assert.True(notifications > 0);
         viewModel.Operator.PatternSource = "自定义图案";
         Assert.False(viewModel.Operator.CanStart);
         Assert.False(viewModel.Operator.HasPrechecked);
-        Assert.False(viewModel.Operator.StartCommand.CanExecute(null));
         await ((AsyncCommand)viewModel.Operator.StartCommand).ExecuteAsync();
+        // 撤销后的预检结果让自动预检失败（自定义图案源没有可用图稿），所以不会真正启动。
         Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.False(viewModel.Operator.CanStart);
     }
 
     [Fact]
@@ -1271,9 +1273,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(2, first.BatchPlaylistCards.Count);
         Assert.Equal(1, first.BatchPlaylistCards[0].Position);
         Assert.Equal("内置图案", first.BatchPlaylistCards[0].Kind);
-        // A non-empty list is not enough to start any more: the batch needs its own passing precheck.
-        Assert.False(first.CanStartBatch);
-        Assert.Contains("请先批量预检", first.BatchPrecheckMessage);
+        // A non-empty list is startable again: the batch precheck now runs inside 开始批量演示.
+        Assert.True(first.CanStartBatch);
+        Assert.Contains("自动预检", first.BatchPrecheckMessage);
 
         first.BatchLoop = true;
         first.BatchDwellSeconds = "9";
@@ -1439,7 +1441,7 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Batch_start_waits_for_a_passing_batch_precheck()
+    public async Task Batch_start_prechecks_automatically_then_plays_and_reprechecks_after_edits()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -1449,35 +1451,53 @@ public sealed class MainWindowViewModelTests
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
 
-        Assert.False(viewModel.CanStartBatch);
+        // 演示按钮不再要求先批量预检：预检并入按钮，首次点击即先预检再播放。
+        Assert.True(viewModel.CanStartBatch);
         Assert.False(viewModel.HasBatchPrechecked);
-        Assert.Contains("请先批量预检", viewModel.BatchPrecheckMessage);
-        Assert.Contains("请先批量预检", viewModel.StartBatchBlocker!);
 
-        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+        var drawing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewModel.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(OperatorViewModel.BatchProgressText) &&
+                viewModel.BatchProgressText.StartsWith("正在绘制")) drawing.TrySetResult();
+        };
+        var running = ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
+        await drawing.Task.WaitAsync(TimeSpan.FromSeconds(5));
 
-        Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
         Assert.True(viewModel.HasBatchPrechecked);
         Assert.Contains("批量预检通过", viewModel.BatchPrecheckMessage);
         Assert.Contains("实际轨迹点", viewModel.BatchPrecheckMessage);
-        Assert.Null(viewModel.StartBatchBlocker);
+        Assert.True(viewModel.IsBatchRunning);
+        Assert.False(viewModel.IsManualControlEnabled);
 
-        // Editing a frozen input (paper setup or recipe) makes the result stale again.
+        // The simulator never finishes a block on its own, so the batch stays inside the image.
+        await ((AsyncCommand)viewModel.StopBatchCommand).ExecuteAsync();
+        await running;
+        Assert.False(viewModel.IsBatchRunning);
+
+        // Editing a frozen input (paper setup or recipe) makes the result stale again, and the next
+        // start re-prechecks automatically instead of asking the operator for a separate precheck.
         viewModel.Width = "700";
-        Assert.False(viewModel.CanStartBatch);
         Assert.False(viewModel.HasBatchPrechecked);
-        Assert.Contains("重新批量预检", viewModel.BatchPrecheckMessage);
+        Assert.Contains("自动重新预检", viewModel.BatchPrecheckMessage);
 
-        // So does editing the playlist itself.
-        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
-        Assert.True(viewModel.CanStartBatch, viewModel.BatchPrecheckMessage);
-        viewModel.BatchDwellSeconds = "3";
-        Assert.False(viewModel.CanStartBatch);
-        Assert.Contains("重新批量预检", viewModel.BatchPrecheckMessage);
+        var drawingAgain = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewModel.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(OperatorViewModel.BatchProgressText) &&
+                viewModel.BatchProgressText.StartsWith("正在绘制")) drawingAgain.TrySetResult();
+        };
+        var runningAgain = ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
+        await drawingAgain.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Contains("批量预检通过", viewModel.BatchPrecheckMessage);
+        Assert.True(viewModel.IsBatchRunning);
+        await ((AsyncCommand)viewModel.StopBatchCommand).ExecuteAsync();
+        await runningAgain;
     }
 
     [Fact]
-    public async Task Batch_precheck_reports_the_blocker_and_keeps_the_start_disabled()
+    public async Task Batch_start_does_not_run_when_the_automatic_precheck_fails()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -1487,13 +1507,12 @@ public sealed class MainWindowViewModelTests
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
         viewModel.Width = "0";   // 纸面无效：规划阶段就会失败
 
-        await ((AsyncCommand)viewModel.PrecheckBatchCommand).ExecuteAsync();
+        await ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
 
         Assert.True(viewModel.HasBatchPrechecked);
-        Assert.False(viewModel.CanStartBatch);
         Assert.StartsWith("批量预检未通过", viewModel.BatchPrecheckMessage);
         Assert.Contains("打印区域", viewModel.BatchPrecheckMessage);
-        Assert.Contains("预检未通过", viewModel.StartBatchBlocker!);
+        Assert.False(viewModel.IsBatchRunning);
     }
 
     [Fact]

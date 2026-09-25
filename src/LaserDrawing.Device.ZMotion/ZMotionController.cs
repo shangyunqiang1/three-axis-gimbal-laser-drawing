@@ -15,6 +15,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private const int PausedStatusMask = 0x800000;
     private const int StreamingBlockInstructionLimit = 128;
     private const int StreamingReserveLineSlots = 2;
+    /// <summary>Remaining buffered vector distance at or below this counts as drained; same value as the
+    /// coordinator's stop-confirmation tolerance — the queue holds no executable motion.</summary>
+    private const double VectorDrainTolerance = 0.05;
     private ZMotionOptions _options;
     private readonly IZMotionNative _native;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -31,6 +34,12 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private DateTimeOffset? _lastSoftLimitReadAttemptedAt;
     private bool? _lastSoftLimitReadSucceeded;
     private readonly HashSet<EngineeringAxis> _confirmedDriveHoming = [];
+
+    /// <summary>
+    /// TABLE(90..92) 记录 X/A/B 的回零确认。TABLE 是控制器掉电即失的易失区：软件重启后标记仍在（控制器
+    /// 未断电，坐标基准有效），整机断电后自动清零（强制重新回零）。RTSys 工程如占用这些单元，整体调整此基址。
+    /// </summary>
+    private const int HomingStateTableBase = 90;
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
     {
@@ -76,6 +85,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             _confirmedDriveHoming.Clear();
             try
             {
+                // 配置变更后回零基准的来源不再可信（回零偏移、轴号等都可能变化），同步清掉易失标记，
+                // 防止下次连接把旧基准自动恢复成已确认。先清标记再重连，重连内的恢复才不会把旧值带回来。
+                WriteHomingMarkersChecked(HomingStateTableBase, [0, 0, 0]);
                 if (reconnect)
                 {
                     CloseHandle();
@@ -436,6 +448,13 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Cancels the current move and clears the buffered moves on every configured axis. Cancel mode 2
+    /// (the configured default) is the controller's "cancel current + buffered motion" path; ordinary
+    /// Cancel would leave the queue running. One failing axis never skips the others: every axis is
+    /// attempted, the streaming session and start tokens are dropped regardless, and the collected
+    /// failures are reported so the caller can re-check the readback instead of trusting the cancel.
+    /// </summary>
     public async Task CancelAndClearAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -443,10 +462,17 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         {
             InvalidateStreamingSession();
             EnsureConnected();
+            var failures = new List<string>();
             foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
-                Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode));
+            {
+                try { Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode)); }
+                catch (Exception error) { failures.Add($"轴 {axis}：{error.Message}"); }
+            }
             _preloadedSemanticCommands = 0;
             _preloadedControllerInstructions = 0;
+            if (failures.Count > 0)
+                throw new InvalidOperationException(
+                    $"取消运动并清空缓冲存在失败（Cancel 模式 {_options.CancelMode}）：{string.Join("；", failures)}。请读回确认缓冲与轴状态。");
         }
         finally { _gate.Release(); }
     }
@@ -500,7 +526,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         uint output = 0;
         Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
         var freeSlots = ReadFreeLineSlots();
-        if (x.Idle == -1 && a.Idle == -1 && b.Idle == -1 && freeSlots == _options.BufferCapacity)
+        if (x.Idle == -1 && a.Idle == -1 && b.Idle == -1 && freeSlots + _options.DrainedLineSlotHold >= _options.BufferCapacity)
             throw new InvalidOperationException("流式补给耗尽：控制器已停顿且缓冲为空，拒绝重新开光续写。请停止作业并重新预检。");
     }
 
@@ -583,6 +609,8 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             if (profile.UseDriveHoming)
             {
                 _confirmedDriveHoming.Remove(axis);
+                // 先清标记再启动回零：回零若失败或被中断，残留的标记会在下次连接把未完成的回零自动恢复成已确认。
+                WriteHomingMarkersChecked(HomingMarkerCell(axis), [0]);
                 Check("ZAux_BusCmd_SetDatumOffpos", _native.SetDatumOffpos(_handle, (uint)axisNumber, profile.Offset));
                 var actualOffset = 0f;
                 Check("ZAux_BusCmd_GetDatumOffpos", _native.GetDatumOffpos(_handle, (uint)axisNumber, ref actualOffset));
@@ -598,6 +626,40 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                 Check("ZAux_DirectCommand", _native.DirectCommand(_handle, $"DATUM_OFFSET({axisNumber}) = {offset}", response, response.Capacity));
                 Check("ZAux_Direct_Single_Datum", _native.SingleDatum(_handle, axisNumber, profile.Mode));
             }
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Acknowledges the current coordinates as a valid datum without any motion. The drive's homing outcome is
+    /// a one-shot readback that stops being reported after the next stop or mode change, so a machine that kept
+    /// power across an application restart reads back unhomed although the datum from the earlier homing holds.
+    /// The acknowledgement feeds the same in-connection cache as a real homing and never survives a disconnect,
+    /// so a machine power cycle still forces a real re-homing.
+    /// </summary>
+    public async Task ConfirmHomingAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            var axes = new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B };
+            foreach (var axis in axes)
+                if (_options.Engineering?.ForAxis(axis).Homing?.UseDriveHoming != true)
+                    throw new InvalidOperationException($"{axis} 轴未使用总线驱动器回零，回零状态由控制器状态位实时判定，无需人工确认。");
+            EnsureEngineeringIdle();
+            foreach (var axis in axes)
+            {
+                var status = 0;
+                Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, AxisNumber(axis), ref status));
+                if (_options.AlarmStatusMask != 0 && (status & _options.AlarmStatusMask) != 0)
+                    throw new InvalidOperationException($"{axis} 轴伺服报警，拒绝确认回零。请先排除报警。");
+                if ((status & SoftLimitStatusMask) != 0)
+                    throw new InvalidOperationException($"{axis} 轴已触发软限位，拒绝确认回零。请先排除限位状态。");
+            }
+            _confirmedDriveHoming.UnionWith(axes);
+            // 人工确认与真实回零同等记录到易失标记，软件重启后自动恢复；整机断电后标记消失。
+            WriteHomingMarkersChecked(HomingStateTableBase, [1, 1, 1]);
         }
         finally { _gate.Release(); }
     }
@@ -809,6 +871,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             // Soft limits are read from the controller on every connect: RTSys owns them there, and the
             // configuration file only carries the offline fallback.
             ReadSoftLimitsCore();
+            RestoreHomingFromTableUnsafe();
             return Identity();
         }
         catch
@@ -857,16 +920,56 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     {
         if (_options.Engineering?.ForAxis(axis).Homing?.UseDriveHoming == true)
         {
+            // 2026-09-25 现场对比:GetHomeStatus 只报 0/1 且演示中的停止会清掉它;GetHomeStatus2 直接读驱动器
+            // 回零完成状态,三态 0-未成功 / 1-成功 / 2-回零运动中(仅 1 算完成,2 期间保持未确认)。
+            // 若现场固件不支持,此调用会带 "ZAux_BusCmd_GetHomeStatus2" 字样报错;回退只需换回 GetBusHomeStatus。
             uint homeStatus = 0;
-            Check("ZAux_BusCmd_GetHomeStatus", _native.GetBusHomeStatus(_handle, (uint)AxisNumber(axis), ref homeStatus));
+            Check("ZAux_BusCmd_GetHomeStatus2", _native.GetBusHomeStatus2(_handle, (uint)AxisNumber(axis), ref homeStatus));
             // The SDK reports the last homing outcome. A subsequent soft-limit stop may clear it
             // without invalidating the coordinate reference established by that successful home.
-            if (homeStatus == 1) _confirmedDriveHoming.Add(axis);
+            if (homeStatus == 1 && _confirmedDriveHoming.Add(axis)) TryWriteHomingMarker(axis, 1);
             return _confirmedDriveHoming.Contains(axis);
         }
 
         return _options.HomedStatusMask != 0 &&
             (axisStatus & _options.HomedStatusMask) == _options.HomedStatusMask;
+    }
+
+    private int HomingMarkerCell(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => HomingStateTableBase,
+        EngineeringAxis.A => HomingStateTableBase + 1,
+        EngineeringAxis.B => HomingStateTableBase + 2,
+        _ => throw new ArgumentOutOfRangeException(nameof(axis))
+    };
+
+    /// <summary>
+    /// 快照路径上的标记写入是尽力而为：驱动器读回播种时顺带落一笔。写失败不中断读回——本次连接内的
+    /// 确认不受影响，只退化为"软件重启后需要人工确认一次"。
+    /// </summary>
+    private void TryWriteHomingMarker(EngineeringAxis axis, float value)
+    {
+        try { WriteHomingMarkersChecked(HomingMarkerCell(axis), [value]); }
+        catch { /* 保留连接内确认，跨重启恢复退化为人工确认。 */ }
+    }
+
+    private void WriteHomingMarkersChecked(int start, float[] values) =>
+        Check("ZAux_Direct_SetTable", _native.SetTable(_handle, start, values.Length, values));
+
+    /// <summary>
+    /// 连接时从 TABLE 易失区恢复回零确认。控制器没断电时标记仍在：软件重启后即使驱动器的一次性完成位
+    /// 已被 CANCEL 停止清掉，也按已确认处理（坐标基准并未被破坏）。整机断电会清零 TABLE，此时必须重新
+    /// 回零；读取失败按未确认处理，宁可重新确认也不凭空恢复。
+    /// </summary>
+    private void RestoreHomingFromTableUnsafe()
+    {
+        var markers = new float[3];
+        Check("ZAux_Direct_GetTable", _native.GetTable(_handle, HomingStateTableBase, markers.Length, markers));
+        foreach (var axis in new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B })
+        {
+            if (_options.Engineering?.ForAxis(axis).Homing?.UseDriveHoming != true) continue;
+            if (markers[HomingMarkerCell(axis) - HomingStateTableBase] == 1f) _confirmedDriveHoming.Add(axis);
+        }
     }
 
     private AxisInputs? ReadAxisInputs(EngineeringAxis axis)
@@ -888,6 +991,13 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         return value != 0;
     }
 
+    /// <summary>
+    /// Translates the raw readbacks into queue state. "Empty" means the queue holds no executable motion:
+    /// zero buffered moves, remaining vector distance inside the tolerance, and line occupancy within the
+    /// controller's post-drain reservation (<see cref="ZMotionOptions.DrainedLineSlotHold"/>). Requiring the
+    /// line buffer to read exactly full again would deadlock every gate after a completed run, because the
+    /// controller keeps the last merged segment's slot allocated.
+    /// </summary>
     private BufferSnapshot TranslateBuffer(int reportedValue, int? movesBuffered = null, double? remainingVectorDistance = null)
     {
         if (!_options.BufferStateVerified)
@@ -895,7 +1005,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         var accepted = _options.ReportedLineBufferIsFreeSlots
             ? Math.Clamp(_options.BufferCapacity - reportedValue, 0, _options.BufferCapacity)
             : Math.Clamp(reportedValue, 0, _options.BufferCapacity);
-        var empty = accepted == 0 && movesBuffered.GetValueOrDefault() == 0;
+        var drained = movesBuffered.GetValueOrDefault() == 0 &&
+            (remainingVectorDistance is not { } vector || Math.Abs(vector) <= VectorDrainTolerance);
+        var empty = drained && accepted <= _options.DrainedLineSlotHold;
         return new BufferSnapshot(_options.BufferCapacity, accepted, empty, movesBuffered, remainingVectorDistance);
     }
 
@@ -914,14 +1026,16 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         var a = ReadAxisTelemetry(_options.AAxis);
         var b = ReadAxisTelemetry(_options.BAxis);
         var buffer = 0;
+        var moves = 0;
         Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref buffer));
+        Check("ZAux_Direct_GetMovesBuffered", _native.GetMovesBuffered(_handle, _options.BufferAnchorAxis, ref moves));
         if (x.Idle != -1 || a.Idle != -1 || b.Idle != -1)
             throw new InvalidOperationException("三轴仍在运动，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。");
         // Only a queue known to be non-empty may refuse a commissioning move. An unverified buffer must not:
         // this path cannot have queued anything itself (drawing is refused by ValidateForMotion until the
         // semantics are frozen), and treating it as busy would leave the machine impossible to home or jog
         // exactly while it is being commissioned. Drawing keeps the conservative reading.
-        var queue = TranslateBuffer(buffer);
+        var queue = TranslateBuffer(buffer, moves);
         if (queue.Verified && !queue.IsEmpty)
             throw new InvalidOperationException("运动缓冲不为空，拒绝执行工程回零/点动。请先执行软件停止并确认三轴静止。");
     }

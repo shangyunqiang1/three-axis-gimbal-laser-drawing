@@ -106,6 +106,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     private bool _batchLoop;
     private string _batchDwellSeconds = "5";
     private bool _isBatchRunning;
+    private bool _isStopInProgress;
+    private bool _stoppedByOperator;
     private bool _hasBatchPrechecked;
     private bool _batchPrecheckPassed;
     private string _batchPrecheckMessage = "";
@@ -225,7 +227,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         StopBatchCommand = new AsyncCommand(_ => { _batchRunner.RequestStop(); return Task.CompletedTask; }, _ => IsBatchRunning);
         PrecheckBatchCommand = new AsyncCommand(_ => PrecheckBatchAsync(), _ => CanPrecheckBatch);
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
-        StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStart);
+        StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStartDemo);
         StopCommand = new AsyncCommand(_ => StopAsync());
         PauseCommand = new AsyncCommand(_ => PauseAsync(), _ => CanPause);
         RefreshCommand = new AsyncCommand(_ => RefreshAsync());
@@ -308,8 +310,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     };
     public string BufferText => _coordinator.LatestSnapshot is { } snapshot
         ? !snapshot.Buffer.Verified ? $"未核验 · 容量 {snapshot.Buffer.Capacity}" :
-          snapshot.Buffer.IsEmpty ? $"空 · 容量 {snapshot.Buffer.Capacity}" :
-          $"指令 {snapshot.Buffer.AcceptedItems} · 运动 {snapshot.Buffer.MovesBuffered?.ToString() ?? "?"} · 剩余矢量 {snapshot.Buffer.RemainingVectorDistance?.ToString("F2") ?? "?"}"
+          !snapshot.Buffer.IsEmpty ? $"占用 {snapshot.Buffer.AcceptedItems} · 剩余容量 {snapshot.Buffer.Capacity - snapshot.Buffer.AcceptedItems} · 运动 {snapshot.Buffer.MovesBuffered?.ToString() ?? "?"} · 剩余矢量 {snapshot.Buffer.RemainingVectorDistance?.ToString("F2") ?? "?"}" :
+          snapshot.Buffer.AcceptedItems == 0 ? $"空 · 占用 0 · 剩余容量 {snapshot.Buffer.Capacity}" :
+          $"空 · 控制器保留 {snapshot.Buffer.AcceptedItems} 槽 · 剩余容量 {snapshot.Buffer.Capacity - snapshot.Buffer.AcceptedItems}"
         : "状态未知";
     public string XAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.X.Position.X.Value:+0.00;-0.00;0.00} mm" : "状态未知";
     public string AAxisPosition => _coordinator.LatestSnapshot is { } snapshot ? $"{snapshot.A.Position.A.Value:+0.00;-0.00;0.00} °" : "状态未知";
@@ -344,7 +347,7 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private static string BufferCompact(DeviceSnapshot snapshot) => !snapshot.Buffer.Verified ? "缓冲未核验" :
         snapshot.Buffer.IsEmpty ? "缓冲空" :
-        $"缓冲指令 {snapshot.Buffer.AcceptedItems}";
+        $"缓冲占用 {snapshot.Buffer.AcceptedItems}";
 
     /// <summary>Long-form device state: the header tooltip and the wording the design documents pin.</summary>
     public string DeviceStatusSummary => $"坐标 {CoordinateText} · 零点 {HomeText} · 激光 {LaserText} · 缓冲 {BufferText}";
@@ -363,9 +366,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         JobState.Completed => "已完成",
         _ => _coordinator.State.ToString()
     };
-    public bool CanPause => _coordinator.State == JobState.Running;
+    public bool CanPause => _coordinator.State == JobState.Running && !_isStopInProgress;
     public string ExecutionProgressText => _coordinator.TotalBlockCount == 0 ? "尚无执行记录" :
-        $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成 · 已提交 {_coordinator.SubmittedBlockCount} 块";
+        $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成 · 已提交 {_coordinator.SubmittedBlockCount} 块"
+        + (_stoppedByOperator ? " · 已停止（保留当前位置，未回待机点）" : "");
 
     public string PatternSource
     {
@@ -448,6 +452,13 @@ public sealed class OperatorViewModel : ObservableViewModel
             NotifyCommandState();
         }
     }
+
+    /// <summary>
+    /// 预检已并入演示按钮（点击后先预检、通过即自动演示），所以可用性不再要求已有通过的预检结果；
+    /// 只在批量占用设备、停止确认中或协调器正在执行/切换作业时禁用。
+    /// </summary>
+    public bool CanStartDemo => IsManualControlEnabled && !_isStopInProgress &&
+        _coordinator.State is not (JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping);
     public PatternCard? SelectedPattern
     {
         get => _selectedPattern;
@@ -521,6 +532,23 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// <summary>Paper and single-job controls are disabled while a batch owns the device.</summary>
     public bool IsManualControlEnabled => !_isBatchRunning;
 
+    /// <summary>
+    /// True while a stop request is being executed and confirmed against the controller's own readback.
+    /// Start, pause, batch start and batch precheck stay disabled for the whole window — not just while
+    /// the coordinator gate is held — so nothing can slip in between the stop request and its confirmation.
+    /// </summary>
+    public bool IsStopInProgress
+    {
+        get => _isStopInProgress;
+        private set
+        {
+            if (!Set(ref _isStopInProgress, value)) return;
+            OnPropertyChanged(nameof(StartBatchBlocker));
+            OnPropertyChanged(nameof(CanPause));
+            NotifyCommandState();
+        }
+    }
+
     public bool BatchLoop
     {
         get => _batchLoop;
@@ -538,18 +566,18 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// <summary>A batch owns the device while it runs, and its own precheck must have passed before it may start.</summary>
     public bool HasBatchPrechecked { get => _hasBatchPrechecked; private set => Set(ref _hasBatchPrechecked, value); }
     public string BatchPrecheckMessage { get => _batchPrecheckMessage; private set => Set(ref _batchPrecheckMessage, value); }
-    public bool CanPrecheckBatch => !_isBatchRunning && _batchPlaylist.Count > 0;
-    public bool CanStartBatch => !_isBatchRunning && _batchPlaylist.Count > 0 && _batchPrecheckPassed;
+    public bool CanPrecheckBatch => !_isBatchRunning && !_isStopInProgress && _batchPlaylist.Count > 0;
+    public bool CanStartBatch => !_isBatchRunning && !_isStopInProgress && _batchPlaylist.Count > 0;
 
     /// <summary>Why 开始批量演示 is unavailable; a disabled button drops tooltips unless asked not to.</summary>
     public string? StartBatchBlocker
     {
         get
         {
+            if (_isStopInProgress) return "停止处理中：正在等待控制器读回确认，暂不能启动。";
             if (_isBatchRunning) return "批量演示进行中；请先停止当前批次。";
             if (_batchPlaylist.Count == 0) return "播放清单为空，请先加入图案。";
-            if (_batchPrecheckPassed) return null;
-            return HasBatchPrechecked ? "批量预检未通过，请按提示处理后重新批量预检。" : "请先批量预检，再开始批量演示。";
+            return null;
         }
     }
     public string BatchPlaylistStatus => _batchPlaylistStore is null
@@ -593,7 +621,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(CanSaveCustomPattern));
             NotifyCommandState();
             InvalidatePrecheck();
-            Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；请进入预检。" : $"导入失败：{ImportStatus}";
+            Message = artwork.IsUsable ? $"已导入 {artwork.SourceName}；点击开始演示将先自动预检。" : $"导入失败：{ImportStatus}";
         }
         catch (OperationCanceledException) when (operation.IsCancellationRequested)
         {
@@ -670,7 +698,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(CanSaveCustomPattern));
         NotifyCommandState();
         InvalidatePrecheck();
-        Message = $"已选择图案库中的 {saved.SourceFileName}；请进入预检。";
+        Message = $"已选择图案库中的 {saved.SourceFileName}；点击开始演示将先自动预检。";
     }
 
     private async Task DeleteCustomPatternAsync()
@@ -883,6 +911,14 @@ public sealed class OperatorViewModel : ObservableViewModel
             var items = ResolveBatchItems();
             if (items.Count == 0) throw new InvalidOperationException("播放清单中没有可解析的图案，请重新添加。");
 
+            // 批量预检并入演示按钮：清单尚未预检或结果已失效时先逐张预检，未通过则不启动。
+            // 已通过的重复播放（同一清单、参数未变）不再重复预检。
+            if (!_batchPrecheckPassed)
+            {
+                await PrecheckBatchAsync();
+                if (!_batchPrecheckPassed) return;
+            }
+
             // Freeze the paper setup and recipe now: the batch plays these values whatever is edited later.
             var setup = BuildSetup();
             var recipe = Recipe();
@@ -907,8 +943,8 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     /// <summary>
     /// Plans and preflights every playlist image without moving anything, mirroring the single-job precheck.
-    /// The runner repeats this per image as it draws, so a passing result is a gate for the operator, not a
-    /// substitute for the per-image check.
+    /// 开始批量演示 calls this before playing; the runner repeats the check per image as it draws, so a
+    /// passing result is a gate for the auto start, not a substitute for the per-image check.
     /// </summary>
     private async Task PrecheckBatchAsync()
     {
@@ -931,7 +967,7 @@ public sealed class OperatorViewModel : ObservableViewModel
                 var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, CancellationToken.None);
                 if (version != _precheckVersion)
                 {
-                    BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新批量预检。";
+                    BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新开始批量演示。";
                     return;
                 }
                 if (!preparation.Preflight.Passed)
@@ -954,7 +990,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (version != _precheckVersion)
             {
-                BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新批量预检。";
+                BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新开始批量演示。";
                 return;
             }
             HasBatchPrechecked = true;
@@ -1032,9 +1068,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
+        Message = "正在预检…";
         try
         {
-            if (IsImporting) throw new InvalidOperationException("CAD 正在导入，请等待导入完成后再预检。");
+            if (IsImporting) throw new InvalidOperationException("CAD 正在导入，请等待导入完成后再开始演示。");
             var artwork = CurrentArtwork();
             if (artwork.Count == 0 || artwork.Any(contour => contour.Count < 2))
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
@@ -1062,7 +1099,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             CanStart = result.Passed;
             HasPrechecked = true;
             CurrentStep = 3;
-            Message = result.Passed ? "预检通过：可以开始本次演示" : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
+            Message = result.Passed ? "预检通过：自动开始演示" : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
         }
         catch (Exception ex)
         {
@@ -1093,6 +1130,9 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private async Task StartAsync()
     {
+        if (!CanStartDemo) return;
+        // 预检并入演示按钮：先规划轨迹并核对参数与设备状态，未通过时给出原因且不启动。
+        await PrecheckAsync();
         if (!CanStart || _plan is null) return;
         CanStart = false;
         try
@@ -1101,6 +1141,11 @@ public sealed class OperatorViewModel : ObservableViewModel
             Failures = result.Failures;
             CanStart = false;
             Message = result.Passed ? "演示已开始：控制器正在执行受控轨迹" : $"无法启动：{result.Failures.FirstOrDefault() ?? "状态不满足"}";
+            if (result.Passed)
+            {
+                _stoppedByOperator = false;
+                OnPropertyChanged(nameof(ExecutionProgressText));
+            }
             await RecordAsync(result.Passed ? "Started" : "StartRejected", Message);
         }
         catch (Exception ex)
@@ -1112,31 +1157,50 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private async Task StopAsync()
     {
+        if (_isStopInProgress) return;
+        // 立即进入停止处理中：禁用开始、暂停与批量启动，并让批量演示退出——动态补给、
+        // 下一块上传、批量下一张与循环演示随之取消。确认条件由协调器用控制器读回判定。
+        IsStopInProgress = true;
+        CanStart = false;
+        _batchRunner.RequestStop();
         try
         {
             await _coordinator.StopAsync(CancellationToken.None);
-            CanStart = false;
             if (_coordinator.State == JobState.Ready && _coordinator.LatestSnapshot is { Connection: ConnectionState.Connected, Laser: OutputState.Off } snapshot)
             {
-                // Report the verified facts separately from the queue: an unverified queue is a
-                // configuration gap, not an unconfirmed laser-off.
-                Message = snapshot.Buffer.Verified
-                    ? "已确认软件停止：TTL 已关闭，运动缓冲已清空。"
-                    : "已确认软件停止：TTL 已关闭，三轴已停止；运动缓冲状态未核验（请在 machine.json 中确认缓冲语义）。";
+                // 逐项给出实际读回值：停止成功不是把界面数字改成 0，而是控制器读回的结论。
+                var bufferText = !snapshot.Buffer.Verified
+                    ? "运动缓冲状态未核验（请在 machine.json 中确认缓冲语义）"
+                    : snapshot.Buffer.IsEmpty
+                        ? $"缓冲空（占用 {snapshot.Buffer.AcceptedItems} · 剩余容量 {snapshot.Buffer.Capacity - snapshot.Buffer.AcceptedItems}）"
+                        : $"缓冲未排空（占用 {snapshot.Buffer.AcceptedItems}）";
+                Message = $"已确认停止：三轴静止，激光已关闭，{bufferText}。"
+                    + "剩余轨迹已丢弃，当前位置保留、未回待机点；重新启动需重新预检。";
+                if (_coordinator.LastStopIssue is { } issue)
+                    Message += $"（注意：{issue}）";
+                _stoppedByOperator = true;
+                OnPropertyChanged(nameof(ExecutionProgressText));
                 await RecordAsync("Stopped", Message);
             }
             else
             {
-                Message = "软件停止状态未知；未能确认 TTL 关闭和运动缓冲清空。";
+                // 停止未确认：协调器保留最后一次成功读回并禁止自动续传；读不到则显示未知。
+                Message = _coordinator.LastExecutionError ?? "软件停止状态未知；未能确认 TTL 关闭和运动缓冲清空。";
+                OnPropertyChanged(nameof(ExecutionProgressText));
                 await RecordAsync("StopUnconfirmed", Message);
             }
         }
         catch (Exception ex)
         {
             Message = $"软件停止未确认：{ex.Message}";
+            OnPropertyChanged(nameof(ExecutionProgressText));
             await RecordAsync("StopFailed", Message);
         }
-        finally { NotifyDeviceProperties(); }
+        finally
+        {
+            IsStopInProgress = false;
+            NotifyDeviceProperties();
+        }
     }
 
     private async Task PauseAsync()
@@ -1145,7 +1209,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             await _coordinator.PauseAsync(CancellationToken.None);
             Message = _coordinator.State == JobState.Paused
-                ? "已暂停：TTL 已关闭，运动缓冲已清空。恢复前必须重新预检与规划。"
+                ? "已暂停：三轴静止，激光已关闭，运动缓冲已清空（控制器读回确认）。恢复前必须重新预检与规划。"
                 : "暂停状态未能确认。";
             await RecordAsync(_coordinator.State == JobState.Paused ? "Paused" : "PauseUnconfirmed", Message);
         }
@@ -1205,11 +1269,11 @@ public sealed class OperatorViewModel : ObservableViewModel
         if (HasBatchPrechecked)
         {
             HasBatchPrechecked = false;
-            BatchPrecheckMessage = "参数或设备状态已更改，请重新批量预检。";
+            BatchPrecheckMessage = "参数或设备状态已更改，开始批量演示时会自动重新预检。";
         }
         else if (_batchPlaylist.Count > 0)
         {
-            BatchPrecheckMessage = "请先批量预检，再开始批量演示。";
+            BatchPrecheckMessage = "开始批量演示时会先自动预检清单中的全部图案。";
         }
         else
         {
@@ -1234,7 +1298,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         HasPrechecked = false;
         CanStart = false;
         Failures = [];
-        if (hadPrecheckResult) Message = "图案或参数已更改，请重新进入预检。";
+        if (hadPrecheckResult) Message = "图案或参数已更改，开始演示时会自动重新预检。";
     }
 
     public RecipeConfiguration CreateRecipeConfiguration()

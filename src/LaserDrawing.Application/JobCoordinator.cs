@@ -92,7 +92,7 @@ public sealed class PreflightService
     {
         var failures = new List<string>();
         if (snapshot.Connection != ConnectionState.Connected) failures.Add("控制器未连接或状态未知。");
-        if (!snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed) failures.Add("X/A/B 伺服回零未完成。");
+        if (!snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed) failures.Add("X/A/B 伺服回零未完成。软件重启后若控制器与伺服未断电，可由设备工程师在“伺服回零”页确认已回零。");
         if (snapshot.X.SoftLimitActive || snapshot.A.SoftLimitActive || snapshot.B.SoftLimitActive) failures.Add("存在轴触发软限位，请先排除限位状态。");
         if (snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm) failures.Add("存在伺服报警。");
         if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving) failures.Add("存在轴正在运动。");
@@ -136,11 +136,25 @@ public sealed class PreflightService
     }
 }
 
-public sealed class JobCoordinator(IMotionController controller, PreflightService preflight, IJobClock? clock = null)
+public sealed class JobCoordinator(IMotionController controller, PreflightService preflight, IJobClock? clock = null, TimeSpan? stopConfirmationTimeout = null, TimeSpan? stopPollInterval = null)
 {
     public const double SoftLimitSafetyMargin = 2.0;
+    /// <summary>Poll interval while waiting for the controller's own readback to prove the stop.</summary>
+    public static readonly TimeSpan DefaultStopPollInterval = TimeSpan.FromMilliseconds(100);
+    /// <summary>
+    /// How long the stop confirmation may keep polling before the stop is reported unconfirmed. It has to
+    /// cover the axes' deceleration (FASTDEC) plus one serial round trip per readback; the defaults are for
+    /// the local Ethernet controller and can be tightened per machine after field measurements.
+    /// </summary>
+    public static readonly TimeSpan DefaultStopConfirmationTimeout = TimeSpan.FromSeconds(5);
+    /// <summary>Remaining buffered vector distance at or below this counts as drained.</summary>
+    public const double RemainingVectorDistanceTolerance = 0.05;
+    /// <summary>Consecutive readbacks that must agree before a stop counts as confirmed.</summary>
+    public const int StopConfirmationsRequired = 2;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly IJobClock _clock = clock ?? SystemJobClock.Instance;
+    private readonly TimeSpan _stopConfirmationTimeout = stopConfirmationTimeout ?? DefaultStopConfirmationTimeout;
+    private readonly TimeSpan _stopPollInterval = stopPollInterval ?? DefaultStopPollInterval;
     private BufferBlock? _pendingBlock;
     private PlanSnapshot? _executionPlan;
     private int _activeBlockPosition = -1;
@@ -432,19 +446,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             if (IsManualLaserTestActive)
                 await StopManualLaserTestCoreAsync("软件停止");
             Transition(JobState.Stopping);
-            ClearExecutionPlan();
-            await controller.RequestImmediateLaserOffAsync(cancellationToken);
-            await controller.CancelAndClearAsync(cancellationToken);
-            await controller.RequestImmediateLaserOffAsync(cancellationToken);
-            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
-            LatestSnapshot = snapshot;
-            if (IsStopped(snapshot))
+            await RunControlledStopAsync(reachFinalState: () =>
             {
                 _connectionUncertain = false;
                 Transition(JobState.Ready);
-            }
-            else
-                MarkConnectionUncertain();
+            }, cancellationToken);
         }
         catch { LatestSnapshot = null; MarkConnectionUncertain(); throw; }
         finally { _gate.Release(); }
@@ -463,22 +469,134 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 FinishHoldMotion("暂停结束按住动作", autoStopped: true);
             }
             Transition(JobState.Stopping);
-            ClearExecutionPlan();
-            await controller.RequestImmediateLaserOffAsync(cancellationToken);
-            await controller.CancelAndClearAsync(cancellationToken);
-            await controller.RequestImmediateLaserOffAsync(cancellationToken);
-            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
-            LatestSnapshot = snapshot;
-            if (IsStopped(snapshot))
+            await RunControlledStopAsync(reachFinalState: () =>
             {
                 _connectionUncertain = false;
                 Transition(JobState.Paused);
-            }
-            else
-                MarkConnectionUncertain();
+            }, cancellationToken);
         }
         catch { LatestSnapshot = null; MarkConnectionUncertain(); throw; }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>Best-effort stop-command failures that the readback nonetheless confirmed; null when none.</summary>
+    public string? LastStopIssue { get; private set; }
+
+    /// <summary>
+    /// The controlled stop, run under the job gate after <see cref="JobState.Stopping"/>: the execution plan
+    /// and every queued supply are dropped first so no late append can reach the buffer, the laser is turned
+    /// off, current and buffered motion are cancelled per axis (best effort — one failing axis never skips
+    /// the others), the laser is turned off again so a buffered laser-on cannot outlive the first off, and
+    /// only then does a bounded poll wait for the controller's own readback to prove the stop on two
+    /// consecutive reads. The stop interface returning is never the finish condition.
+    /// </summary>
+    private async Task RunControlledStopAsync(Action reachFinalState, CancellationToken cancellationToken)
+    {
+        ClearExecutionPlan();
+        LastStopIssue = null;
+        var issues = new List<string>();
+        await TryStopStepAsync(issues, "关闭激光", () => controller.RequestImmediateLaserOffAsync(cancellationToken));
+        await TryStopStepAsync(issues, "取消运动并清空缓冲", () => controller.CancelAndClearAsync(cancellationToken));
+        await TryStopStepAsync(issues, "再次关闭激光", () => controller.RequestImmediateLaserOffAsync(cancellationToken));
+
+        bool confirmed;
+        DeviceSnapshot lastRead;
+        try
+        {
+            (confirmed, lastRead) = await WaitForStopConfirmationAsync(cancellationToken);
+        }
+        catch
+        {
+            // Communication failed during the readback: nothing trustworthy remains to display.
+            LatestSnapshot = null;
+            MarkConnectionUncertain();
+            throw;
+        }
+
+        if (confirmed)
+        {
+            if (issues.Count > 0)
+                LastStopIssue = $"{string.Join("；", issues)}；停止条件已由控制器读回确认，请检查设备。";
+            reachFinalState();
+            return;
+        }
+
+        // Unconfirmed: keep the last successful readback visible (the UI shows the actual values, and an
+        // unreadable buffer is never forced to "0" nor a laser claimed off), refuse every automatic
+        // follow-up, and require an explicit reconnect before anything may start again.
+        LastExecutionError = DescribeUnconfirmedStop(lastRead, issues);
+        _connectionUncertain = true;
+        Transition(JobState.Unknown);
+    }
+
+    private static async Task TryStopStepAsync(List<string> issues, string step, Func<Task> action)
+    {
+        try { await action(); }
+        catch (Exception error) { issues.Add($"{step}未确认（{error.Message}）"); }
+    }
+
+    /// <summary>
+    /// Polls the controller until the stop conditions hold on <see cref="StopConfirmationsRequired"/>
+    /// consecutive readbacks or the timeout expires. Every read is stored in <see cref="LatestSnapshot"/>
+    /// so the UI always shows the most recent actual values.
+    /// </summary>
+    private async Task<(bool Confirmed, DeviceSnapshot LastRead)> WaitForStopConfirmationAsync(CancellationToken cancellationToken)
+    {
+        var consecutive = 0;
+        var deadline = _clock.UtcNow + _stopConfirmationTimeout;
+        while (true)
+        {
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            consecutive = IsConfirmedStopped(snapshot) ? consecutive + 1 : 0;
+            if (consecutive >= StopConfirmationsRequired)
+                return (true, snapshot);
+            if (_clock.UtcNow + _stopPollInterval >= deadline)
+                return (false, snapshot);
+            await _clock.DelayAsync(_stopPollInterval, cancellationToken);
+        }
+    }
+
+    /// <summary>
+    /// Whether one readback proves the stop: connected, all three axes idle, TTL read back off, and the queue
+    /// provably drained — <see cref="BufferSnapshot.IsEmpty"/> already means zero buffered moves, remaining
+    /// vector distance inside the tolerance and occupancy within the controller's post-drain slot reservation,
+    /// and the checks below re-verify the reported values. A queue whose semantics were never verified cannot
+    /// prove emptiness; the motion gates already treat it as non-empty, so an unverified buffer is not reported
+    /// as a failed stop, and the UI says "未核验" instead of claiming a zero it cannot read.
+    /// </summary>
+    private bool IsConfirmedStopped(DeviceSnapshot snapshot)
+    {
+        if (snapshot.Connection != ConnectionState.Connected) return false;
+        if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving) return false;
+        if (snapshot.Laser != OutputState.Off) return false;
+        var buffer = snapshot.Buffer;
+        if (!buffer.Verified) return true;
+        if (buffer.Capacity != Identity?.BufferCapacity) return false;
+        if (!buffer.IsEmpty) return false;
+        if (buffer.MovesBuffered is { } moves && moves != 0) return false;
+        if (buffer.RemainingVectorDistance is { } distance && Math.Abs(distance) > RemainingVectorDistanceTolerance) return false;
+        return true;
+    }
+
+    private static string DescribeUnconfirmedStop(DeviceSnapshot snapshot, List<string> issues)
+    {
+        var axes = $"X {(snapshot.X.Moving ? "运动中" : "静止")} / A {(snapshot.A.Moving ? "运动中" : "静止")} / B {(snapshot.B.Moving ? "运动中" : "静止")}";
+        var laser = snapshot.Laser switch
+        {
+            OutputState.Off => "已关闭",
+            OutputState.On => "仍开启",
+            _ => "未知"
+        };
+        var buffer = !snapshot.Buffer.Verified
+            ? "缓冲语义未核验"
+            : $"缓冲占用 {snapshot.Buffer.AcceptedItems} / 剩余容量 {snapshot.Buffer.Capacity - snapshot.Buffer.AcceptedItems}"
+              + (snapshot.Buffer.MovesBuffered is { } moves ? $" / 缓冲运动 {moves}" : "")
+              + (snapshot.Buffer.RemainingVectorDistance is { } vector ? $" / 剩余矢量 {vector:F2}" : "");
+        return "停止未确认：等待超时后控制器读回仍未全部满足停止条件。"
+            + $"最后读回：{axes}；激光{laser}；{buffer}。"
+            + (issues.Count > 0 ? $"停止指令错误：{string.Join("；", issues)}。" : "")
+            + "已禁止自动续传与自动重启，请确认设备后重新连接。";
     }
 
     /// <summary>
@@ -544,6 +662,19 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             RejectEngineeringMotionDuringExecution();
             RejectWhileHoldMotionActive("回零");
             await controller.StartHomingAsync(axis, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task ConfirmHomingAsync(CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive("确认回零");
+            await controller.ConfirmHomingAsync(cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
         finally { _gate.Release(); }
@@ -978,6 +1109,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         try
         {
             if (!HasActiveExecution) return;
+            if (State == JobState.Stopping) return; // A stop is in progress: no late supply may enter the buffer.
             if (_abortPending)
             {
                 await AbortExecutionToFaultAsync(cancellationToken);
@@ -1069,18 +1201,6 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     private bool HasActiveExecution => _executionPlan is not null;
 
     private bool IsLastActiveBlock => _executionPlan is not null && _activeBlockPosition == _executionPlan.Blocks.Count - 1;
-
-    /// <summary>
-    /// Whether a confirmed stop may be claimed. Connection, idle axes and TTL off are read back from the
-    /// controller; the queue can only be confirmed cleared once its semantics are frozen. An unverified
-    /// queue must not be reported as a failed stop: the motion gates already treat it as non-empty, so
-    /// nothing can start from this state either, and claiming Unknown would cost a reconnect for nothing.
-    /// </summary>
-    private static bool IsStopped(DeviceSnapshot snapshot) =>
-        snapshot.Connection == ConnectionState.Connected &&
-        !snapshot.X.Moving && !snapshot.A.Moving && !snapshot.B.Moving &&
-        snapshot.Laser == OutputState.Off &&
-        (!snapshot.Buffer.Verified || snapshot.Buffer.IsEmpty);
 
     private static bool CanAdvanceFrom(DeviceSnapshot snapshot) =>
         snapshot.Connection == ConnectionState.Connected &&

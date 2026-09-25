@@ -84,7 +84,7 @@ public sealed class RoleViewModelTests
 
         await ((AsyncCommand)owner.Operator.StopCommand).ExecuteAsync();
 
-        Assert.Equal("已确认软件停止：TTL 已关闭，运动缓冲已清空。", owner.Operator.Message);
+        Assert.Equal("已确认停止：三轴静止，激光已关闭，缓冲空（占用 0 · 剩余容量 512）。剩余轨迹已丢弃，当前位置保留、未回待机点；重新启动需重新预检。", owner.Operator.Message);
         Assert.True(history.RecordAttempted);
     }
 
