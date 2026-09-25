@@ -8,9 +8,27 @@ namespace LaserDrawing.Application.Tests;
 public class JobCoordinatorTests
 {
     [Fact]
+    public async Task Dynamic_limits_come_from_the_controller_or_are_absent_without_one()
+    {
+        // 仿真控制器报告各轴驱动参数：规划据此核验各轴速度/加速度。
+        await using var simulator = new SimulatedMotionController();
+        var withSimulator = new JobCoordinator(simulator, new PreflightService());
+        await withSimulator.ConnectAsync(CancellationToken.None);
+        var limits = withSimulator.TryGetAxisDynamicLimits();
+        Assert.NotNull(limits);
+        Assert.Equal(575, limits!.XSpeedMmPerSecond, 6);
+        Assert.Equal(180, limits.ASpeedDegreesPerSecond, 6);
+
+        // 控制器无法报告时不虚构：返回 null，规划跳过动态核验。
+        await using var controller = new FlakyMotionController();
+        var without = new JobCoordinator(controller, new PreflightService());
+        Assert.Null(without.TryGetAxisDynamicLimits());
+    }
+
+    [Fact]
     public async Task A4_plan_at_x75_passes_positive_travel_limits_with_centered_standby()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.SoftLimits[EngineeringAxis.X] = (150, 0);
@@ -43,13 +61,13 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Soft_limit_fault_keeps_homing_but_blocks_preflight()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         await controller.ConnectAsync(CancellationToken.None);
         var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
         var limited = snapshot with { X = snapshot.X with { SoftLimitActive = true } };
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         var result = new PreflightService().Validate(limited, setup, recipe, plan);
 
@@ -62,11 +80,11 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Start_requires_connection_and_then_preloads_a_valid_block()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         var offline = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
         Assert.False(offline.Passed);
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -78,12 +96,12 @@ public class JobCoordinatorTests
     [Fact]
     public async Task A_demo_plan_reaches_the_controller_with_laser_off_and_the_standby_legs()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         var started = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 
@@ -99,12 +117,12 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Soft_limits_come_from_the_controller_and_reject_a_plan_a_wide_config_would_allow()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         // 控制器把 X 限位收紧到 ±1 mm：计划是按更宽的限位算出来的，启动前必须按控制器现值拒绝。
         controller.SoftLimits[EngineeringAxis.X] = (1, -1);
@@ -120,7 +138,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Plan_preflight_uses_the_same_two_unit_margin_as_manual_motion()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         Assert.Equal(73, coordinator.AxisSoftLimits.XMax.Value);
@@ -142,7 +160,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Positioning_uses_the_controller_limits_not_the_local_configuration()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
@@ -383,7 +401,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Start_rejects_a_duplicate_request_without_replacing_the_running_job()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var plan = Plan(Block(0));
@@ -399,7 +417,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Connect_rejects_a_running_job_without_resetting_its_state()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var plan = Plan(Block(0));
@@ -487,7 +505,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Software_stop_is_idempotent()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await coordinator.StopAsync(CancellationToken.None);
@@ -498,7 +516,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Refresh_reads_and_publishes_the_controller_snapshot_without_motion()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var notifications = 0;
@@ -515,11 +533,11 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Running_job_becomes_completed_only_after_the_controller_reports_idle_empty_and_ttl_off()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
         await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 
@@ -537,11 +555,11 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Pause_performs_the_same_ttl_off_clear_and_readback_gate_as_a_controlled_stop()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
         await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 
@@ -558,7 +576,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Refresh_preserves_fault_lock_when_the_snapshot_is_otherwise_ready()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
@@ -729,7 +747,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Manual_laser_test_is_rejected_by_the_simulator_without_faking_physical_output()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
@@ -756,7 +774,7 @@ public class JobCoordinatorTests
     [Fact]
     public async Task Confirm_homing_is_rejected_by_the_simulator()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
 
@@ -771,9 +789,10 @@ public class JobCoordinatorTests
 
     private static BufferBlock Block(int index) => new(
         index,
+        // 40 位于旧 ±73 与新 2～148 两种有效范围的交集，两种仿真控制器都能接受。
         [
-            new MotionCommand(new AxisPoint(new(0), new(0), new(0)), LaserGate.Off),
-            new MotionCommand(new AxisPoint(new(1), new(0), new(0)), LaserGate.Off, true)
+            new MotionCommand(new AxisPoint(new(40 + index), new(0), new(0)), LaserGate.Off),
+            new MotionCommand(new AxisPoint(new(41 + index), new(0), new(0)), LaserGate.Off, true)
         ],
         "hash");
 

@@ -17,12 +17,13 @@ public class SegmentLengthTests
         var path = System.IO.Path.GetFullPath("recipes-test.json");
         var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, json));
         Assert.All(store.Load().Recipes, recipe => Assert.Equal("5.00", recipe.MaxSegmentLength));
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
             recipeConfigurationStore: store).Operator;
+        vm.XReciprocationEnabled = false; // 该测试锁定固定 X 规划路径的既有行为。
         vm.CenterX = "0";
         await ((AsyncCommand)vm.PrecheckCommand).ExecuteAsync();
         Assert.True(vm.CanStart, string.Join(" ", vm.Failures));
@@ -51,7 +52,7 @@ public class SegmentLengthTests
     public void Dense_contour_is_split_without_silently_dropping_points()
     {
         var setup = new PaperSetup(new(1000), new(0), new(210), new(297), new(0), new(0), "test");
-        var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide));
         var plan = planner.Plan(
             [new(new(-100),new(0)), new(new(100),new(0))], setup,
             new("test", 120, .2, MaxSegmentLengthMm: .1));

@@ -14,14 +14,28 @@ public sealed class SimulatedMotionController : IMotionController
 
     /// <summary>
     /// The soft limits this simulated controller reports, as the real one would after RTSys wrote them.
-    /// Defaults match <see cref="SoftLimits.Default"/> so existing tests keep their expectations; the
-    /// app must follow these values rather than its own configuration.
+    /// Defaults mirror the shipped machine configuration (<see cref="SoftLimits.Default"/>: X 0～150 mm);
+    /// the app must follow these values rather than its own configuration. Tests emulating a machine whose
+    /// controller still carries the older ±75 travel set this dictionary explicitly.
     /// </summary>
     public Dictionary<EngineeringAxis, (double Forward, double Reverse)> SoftLimits { get; } = new()
     {
-        [EngineeringAxis.X] = (75, -75),
+        [EngineeringAxis.X] = (150, 0),
         [EngineeringAxis.A] = (38, -38),
         [EngineeringAxis.B] = (25, -25)
+    };
+
+    /// <summary>
+    /// The drive profiles this simulated machine reports (matching the shipped machine.sample.json:
+    /// X 575 mm/s · 1000 mm/s², A/B 180 °/s · 360 °/s²), so planning verifies the same dynamic
+    /// constraints it would on the real controller.
+    /// </summary>
+    public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => new(575, 1000),
+        EngineeringAxis.A => new(180, 360),
+        EngineeringAxis.B => new(180, 360),
+        _ => null
     };
 
     /// <summary>How often the app re-read the limits from this controller; used to prove the read happens.</summary>
@@ -107,7 +121,7 @@ public sealed class SimulatedMotionController : IMotionController
     public Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
         Task.FromException(new InvalidOperationException("模拟控制器不支持手动真实激光开光；不会伪造物理输出。"));
 
-    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, int laserOnDelayMs, int laserOffDelayMs, CancellationToken cancellationToken)
     {
         if (output < 0) throw new InvalidOperationException("TTL 输出号必须为非负整数。");
         await _gate.WaitAsync(cancellationToken);

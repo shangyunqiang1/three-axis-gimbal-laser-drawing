@@ -5,8 +5,12 @@ namespace LaserDrawing.Application;
 /// <summary>One image in a batch demo. The artwork is planned and preflighted fresh for every pass.</summary>
 public sealed record BatchDemoItem(string Name, ArtworkDocument Artwork);
 
-/// <summary>The paper setup and recipe are shared by the whole list; only the laser-off dwell varies per gap.</summary>
-public sealed record BatchDemoSettings(PaperSetup Setup, Recipe Recipe, bool Loop, TimeSpan DwellBetweenImages);
+/// <summary>
+/// The paper setup, recipe and X reciprocation settings are shared by the whole list; only the laser-off
+/// dwell varies per gap. The frozen settings are the task snapshot every image of the batch plays.
+/// </summary>
+public sealed record BatchDemoSettings(PaperSetup Setup, Recipe Recipe, bool Loop, TimeSpan DwellBetweenImages,
+    XReciprocationSettings? XReciprocation = null);
 
 public sealed record BatchDemoProgress(int CompletedImages, int TotalImages, string CurrentName, string Status);
 
@@ -75,7 +79,8 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                     JobPreparationResult prepared;
                     try
                     {
-                        prepared = await _preparation.PrepareAndCheckAsync(item.Artwork, settings.Setup, settings.Recipe, stopping.Token)
+                        prepared = await _preparation.PrepareAndCheckAsync(item.Artwork, settings.Setup, settings.Recipe,
+                                settings.XReciprocation, stopping.Token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)

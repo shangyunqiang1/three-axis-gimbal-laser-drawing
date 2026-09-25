@@ -24,7 +24,9 @@ public sealed record MachineConfigurationSummary(
     int BufferCapacity,
     int HomedStatusMask,
     bool IsConnectionConfigured,
-    KinematicCalibration? Kinematics = null)
+    KinematicCalibration? Kinematics = null,
+    int LaserOnDelayMs = 0,
+    int LaserOffDelayMs = 0)
 {
     public static MachineConfigurationSummary Unconfigured { get; } = new(
         "未加载",

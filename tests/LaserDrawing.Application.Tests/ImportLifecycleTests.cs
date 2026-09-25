@@ -12,12 +12,13 @@ public sealed class ImportLifecycleTests
     [Fact]
     public async Task Starting_import_revokes_old_plan_and_prevents_prechecking_old_artwork()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var importer = new ControlledImporter();
         var vm = Create(coordinator, importer);
-        vm.Operator.CenterX = "0"; // Keep the standby inside the simulator's centered X travel.
+        vm.Operator.XReciprocationEnabled = false; // 锁定固定 X 规划路径。
+        vm.Operator.CenterX = "0"; // Keep the standby inside the legacy simulator centered X travel.
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
         Assert.True(vm.Operator.CanStart);
         var import = vm.Operator.ImportCadAsync("new.dxf");
@@ -36,7 +37,7 @@ public sealed class ImportLifecycleTests
     [Fact]
     public async Task Older_import_finishing_last_cannot_overwrite_latest_selection()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
         var old = vm.Operator.ImportCadAsync("old.dxf");
@@ -57,7 +58,7 @@ public sealed class ImportLifecycleTests
     [Fact]
     public async Task Selecting_builtin_pattern_cancels_pending_import_without_late_override()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
         var import = vm.Operator.ImportCadAsync("old.dxf");
@@ -74,7 +75,7 @@ public sealed class ImportLifecycleTests
     [Fact]
     public async Task Import_exception_is_reported_and_does_not_escape_window_event_handler()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var importer = new ControlledImporter();
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
         var import = vm.Operator.ImportCadAsync("failure.dxf");
@@ -86,7 +87,7 @@ public sealed class ImportLifecycleTests
     }
 
     private static MainWindowViewModel Create(JobCoordinator coordinator, IArtworkImporter importer) =>
-        new(coordinator, importer, new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+        new(coordinator, importer, new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
     private static ArtworkDocument Document(string name) => new(name, [[new(new(0), new(0)), new(new(1), new(1))]], []);
 
     private sealed record Request(CancellationToken Token, TaskCompletionSource<ArtworkDocument> Result);

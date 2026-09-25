@@ -7,7 +7,7 @@ namespace LaserDrawing.Application.Tests;
 public sealed class ArtworkPlanningServiceTests
 {
     private static readonly PaperSetup Setup = new(new(1000), new(1000), new(400), new(400), new(0), new(0), "test");
-    private static readonly IKinematicsModel Model = new DemoKinematicsModel(SoftLimits.Default);
+    private static readonly IKinematicsModel Model = new DemoKinematicsModel(TestLimits.Wide);
     private const string Circle = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n";
 
     [Fact]
@@ -35,6 +35,28 @@ public sealed class ArtworkPlanningServiceTests
                 new((.1 * Math.Sin(angle) - centerV) * prepared.Layout.Scale));
             Assert.InRange(segments.Min(segment => Distance(exact, segment.Item1, segment.Item2)), 0, .2 + 1e-8);
         }
+    }
+
+    [Fact]
+    public async Task Import_planning_carries_laser_gate_delays_into_the_plan()
+    {
+        // 导入图形与内置图形共用同一规划输入：等待参数随配方进入计划，不允许遗漏的规划分支。
+        var artwork = await Import(Circle);
+        var prepared = new ArtworkPlanningService().Prepare(artwork, Setup,
+            new("test", 20, .2, LaserOnDelayMs: 5, LaserOffDelayMs: 8), Model);
+
+        Assert.Equal(new LaserGateTiming(5, 8), prepared.Plan.LaserTiming);
+        var blocks = prepared.Plan.Blocks;
+        Assert.All(blocks, block =>
+        {
+            var currentGate = LaserGate.Off;
+            foreach (var command in block.Commands)
+            {
+                if (command.Laser == currentGate) continue;
+                Assert.Equal(command.Laser == LaserGate.On ? 5 : 8, command.GateDelayMs);
+                currentGate = command.Laser;
+            }
+        });
     }
 
     [Fact]

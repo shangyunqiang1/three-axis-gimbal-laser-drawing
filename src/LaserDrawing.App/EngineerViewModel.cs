@@ -21,7 +21,8 @@ public sealed class EngineerViewModel : ObservableViewModel
     private string _jogMaxStepX = "1.00";
     private string _jogMaxStepA = "1.00";
     private string _jogMaxStepB = "1.00";
-    private string _positionTargetX = "0.00";
+    // X 定位默认目标取随包行程 0～150 的中心（与 Xc 一致）；旧 ±75 行程机器按现场实际改写。
+    private string _positionTargetX = "75.00";
     private string _positionTargetA = "0.00";
     private string _positionTargetB = "0.00";
     private string _lastHoldMessage = "尚未执行按住动作。";
@@ -126,7 +127,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         "工艺配方" => $"{_owner.Operator.SelectedRecipeName} · {_owner.Operator.CurrentRecipe.Version} · {_owner.Operator.DrawingSpeed} mm/s · 容差 {_owner.Operator.SegmentTolerance} mm · 缓冲 {_owner.Operator.EffectiveBufferCapacity} 项",
         "激光控制" => _configuration is null
             ? $"未加载 machine.json；输出读回：{_owner.Operator.LaserText}"
-            : $"输出 {_configuration.LaserOutput} · {(_configuration.LaserActiveHigh ? "高电平有效" : "低电平有效")} · 读回：{_owner.Operator.LaserText}",
+            : $"输出 {_configuration.LaserOutput} · {(_configuration.LaserActiveHigh ? "高电平有效" : "低电平有效")} · 等待 开光 {_configuration.LaserOnDelayMs} ms / 关光 {_configuration.LaserOffDelayMs} ms · 读回：{_owner.Operator.LaserText}",
         "机构标定" => _owner.Operator.KinematicsModelVersion is null
             ? "尚未保存用于预检的机构标定；真实轨迹规划保持锁定。"
             : $"版本 {_owner.Operator.KinematicsModelVersion} · 已加载并用于预检与轨迹规划。",
@@ -161,7 +162,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         [
             new("标定版本", _owner.Operator.KinematicsModelVersion ?? "未加载", Calibration is null ? "在“机构标定”页填写、校验并保存" : $"ray-plane-v{Calibration.SchemaVersion}"),
             new("轴系 / 零位", "X 直线 · A 方位 · B 俯仰；X=A=B=0", "纸面中心 U=V=0"),
-            new("行程", "X ±75 mm · A ±38° · B ±25°", "逆解越界即拒绝"),
+            new("行程", "X 0～150 mm · A ±38° · B ±25°", "随包默认；实际生效限位以控制器读回为准"),
             new("纸面", $"Dp {_owner.Operator.PaperDistance} mm · ΔD {_owner.Operator.PaperDistanceCorrectionText} mm · Dcorr {_owner.Operator.CorrectedPaperDistanceText} mm", $"W×H {_owner.Operator.Width}×{_owner.Operator.Height} mm · Xc {_owner.Operator.CenterX} mm · ΔZ {_owner.Operator.VerticalOffset} mm · n = −dL"),
             new("激光安装 tL", Calibration is null ? "未配置" : $"[{Calibration.LaserOffsetX:F3}, {Calibration.LaserOffsetY:F3}, {Calibration.LaserOffsetZ:F3}] mm", Calibration is null ? "machine.json" : $"RL yaw/pitch/roll = {Calibration.LaserYawDegrees:F3}/{Calibration.LaserPitchDegrees:F3}/{Calibration.LaserRollDegrees:F3}°"),
             new("轴系误差", Calibration is null ? "未配置" : $"Δp=[{Calibration.AxisOffsetX:F3}, {Calibration.AxisOffsetY:F3}, {Calibration.AxisOffsetZ:F3}] mm · εAB={Calibration.AxisOrthogonalityErrorDegrees:F4}°", "实测后写入受控配置"),
@@ -180,6 +181,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         [
             new("TTL 输出", IsConnectedConfiguration ? $"输出 {_configuration!.LaserOutput}" : "未配置", "来自 machine.json"),
             new("有效电平", _configuration is { LaserActiveHigh: true } ? "高电平有效" : "低电平有效", "来自 machine.json"),
+            new("开关光等待", _configuration is null ? "未配置" : $"开光 {_configuration.LaserOnDelayMs} ms · 关光 {_configuration.LaserOffDelayMs} ms", "0 与现状一致；非零时在控制器运动队列中等待，下一次预检生效"),
             new("实际读回", _owner.Operator.LaserText, "控制器数字输出读回"),
             new("手动输出", _coordinator.IsManualLaserTestActive ? "已开启" : "已关闭", "点击按钮控制，按实际读回确认")
         ],

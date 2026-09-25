@@ -13,7 +13,7 @@ public sealed class RoleViewModelTests
     public async Task Role_tabs_are_owned_by_their_independent_view_models()
     {
         await using var controller = new SimulatedMotionController();
-        var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(SoftLimits.Default));
+        var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(TestLimits.Wide));
 
         Assert.Equal(7, owner.Engineer.EngineerTabs.Count);
         Assert.Contains("轴参数", owner.Engineer.EngineerTabs);
@@ -40,7 +40,7 @@ public sealed class RoleViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var configuration = MachineConfigurationSummary.Unconfigured with { XAxis = 4, AAxis = 5, BAxis = 6 };
-        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default), configuration: configuration);
+        var owner = Create(coordinator, new DemoKinematicsModel(TestLimits.Wide), configuration: configuration);
 
         owner.Engineer.EngineerTab = "轴参数";
 
@@ -57,7 +57,7 @@ public sealed class RoleViewModelTests
     public async Task Recipe_and_paper_changes_refresh_engineering_detail_rows()
     {
         await using var controller = new SimulatedMotionController();
-        var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(SoftLimits.Default));
+        var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(TestLimits.Wide));
         owner.Engineer.EngineerTab = "机构标定";
         var changes = 0;
         owner.Engineer.PropertyChanged += (_, eventArgs) =>
@@ -80,7 +80,7 @@ public sealed class RoleViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var history = new RefreshFailingHistoryStore();
-        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default), new MaintenanceService(history));
+        var owner = Create(coordinator, new DemoKinematicsModel(TestLimits.Wide), new MaintenanceService(history));
 
         await ((AsyncCommand)owner.Operator.StopCommand).ExecuteAsync();
 
@@ -94,7 +94,7 @@ public sealed class RoleViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default));
+        var owner = Create(coordinator, new DemoKinematicsModel(TestLimits.Wide));
         owner.CurrentRole = "设备工程师";
 
         await ((AsyncCommand)owner.Engineer.HomeAxisCommand).ExecuteAsync("X");
@@ -123,7 +123,7 @@ public sealed class RoleViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var configuration = new MachineConfigurationSummary(
             "ECI3428", "configured", 0, 1, 2, 0, true, 512, 1, true);
-        var owner = Create(coordinator, new DemoKinematicsModel(SoftLimits.Default), configuration: configuration);
+        var owner = Create(coordinator, new DemoKinematicsModel(TestLimits.Wide), configuration: configuration);
         owner.CurrentRole = "设备工程师";
         owner.Engineer.EngineerTab = "激光控制";
 

@@ -64,6 +64,7 @@ public sealed class MainWindowViewModel : ObservableViewModel
     {
         _machineConfiguration = configuration;
         Engineer.UpdateConfiguration(configuration);
+        Operator.UpdateMachineOptions(configuration);
         OnPropertyChanged(nameof(MachineConfiguration));
     }
 

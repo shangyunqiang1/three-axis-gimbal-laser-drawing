@@ -30,13 +30,16 @@ public sealed class JobPreparationService(
         ArtworkDocument artwork,
         PaperSetup setup,
         Recipe recipe,
-        CancellationToken cancellationToken)
+        XReciprocationSettings? xReciprocation = null,
+        CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var model = _kinematics ?? throw new InvalidOperationException(
             "未加载有效的机构标定；请在 machine.json 中填写并保存后再进行规划或真实运动。");
+        // 各轴动态参数取自控制器当前生效来源；无法报告时为 null，规划不声称已核验动态约束。
+        var dynamicLimits = coordinator.TryGetAxisDynamicLimits();
         var prepared = await Task.Run(
-            () => planner.Prepare(artwork, setup, recipe, model, cancellationToken),
+            () => planner.Prepare(artwork, setup, recipe, model, xReciprocation, dynamicLimits, cancellationToken),
             cancellationToken).ConfigureAwait(false);
         cancellationToken.ThrowIfCancellationRequested();
         // Let an issued device read finish: cancelling RefreshAsync would mark the connection

@@ -6,34 +6,89 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.App;
 
 /// <summary>
-/// The operator's paper entry (纸面距离 / W / H / Xc / ΔZ) as last used, kept as decimal text so the box shows
-/// back exactly what was typed. These are the next start's defaults: <see cref="Default"/> only seeds the first run.
+/// The operator's paper entry (纸面距离 / W / H / Xc / ΔZ) and X reciprocation settings (往返开关 / X 最小与最大
+/// 位置 / 每张图往返次数) as last used, kept as decimal text so the box shows back exactly what was typed.
+/// These are the next start's defaults: <see cref="Default"/> only seeds the first run.
 /// </summary>
 public sealed record PaperSetupConfiguration(
-    int SchemaVersion, string PaperDistance, string Width, string Height, string CenterX, string VerticalOffset)
+    int SchemaVersion,
+    string PaperDistance,
+    string Width,
+    string Height,
+    string CenterX,
+    string VerticalOffset,
+    bool? XReciprocationEnabled = null,
+    string? XMinPosition = null,
+    string? XMaxPosition = null,
+    string? XRoundTrips = null)
 {
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
-    /// <summary>A4 portrait at the paper distance the machine draws at.</summary>
-    public static PaperSetupConfiguration Default { get; } = new(CurrentSchemaVersion, "1000.00", "210.00", "297.00", "75.00", "0.00");
+    /// <summary>A4 portrait at the paper distance the machine draws at, with the shipped X reciprocation defaults.</summary>
+    public static PaperSetupConfiguration Default { get; } = new(
+        CurrentSchemaVersion, "1000.00", "210.00", "297.00", "75.00", "0.00",
+        XReciprocationEnabled: XReciprocationSettings.Default.Enabled,
+        XMinPosition: XReciprocationSettings.Default.MinX.Value.ToString("0.00", CultureInfo.InvariantCulture),
+        XMaxPosition: XReciprocationSettings.Default.MaxX.Value.ToString("0.00", CultureInfo.InvariantCulture),
+        XRoundTrips: XReciprocationSettings.Default.RoundTrips.ToString(CultureInfo.InvariantCulture));
 
     /// <summary>
-    /// Parses the five fields and applies the domain rules the operator page enforces, so a file edited by hand
-    /// cannot seed a setup that the precheck would reject. The calibration version is a placeholder here: this
-    /// value only ever initialises the input boxes, and planning rebuilds the setup with the loaded model version.
+    /// Old files (schema 1) predate the reciprocation fields: they deserialize into nulls, which this method
+    /// fills with the shipped defaults while keeping every stored paper value — a missing field never wipes
+    /// what the operator saved. Hand-edited schema-2 files missing a field are normalized the same way.
     /// </summary>
-    public static bool TryParse(PaperSetupConfiguration configuration, out PaperSetup setup)
+    [System.Text.Json.Serialization.JsonIgnore]
+    public PaperSetupConfiguration Normalized => SchemaVersion switch
+    {
+        1 => this with
+        {
+            SchemaVersion = CurrentSchemaVersion,
+            XReciprocationEnabled = XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled,
+            XMinPosition = XMinPosition ?? Default.XMinPosition,
+            XMaxPosition = XMaxPosition ?? Default.XMaxPosition,
+            XRoundTrips = XRoundTrips ?? Default.XRoundTrips
+        },
+        CurrentSchemaVersion => this with
+        {
+            XReciprocationEnabled = XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled,
+            XMinPosition = XMinPosition ?? Default.XMinPosition,
+            XMaxPosition = XMaxPosition ?? Default.XMaxPosition,
+            XRoundTrips = XRoundTrips ?? Default.XRoundTrips
+        },
+        _ => this
+    };
+
+    /// <summary>
+    /// Parses the paper fields plus the reciprocation fields and applies the domain rules the operator page
+    /// enforces, so a file edited by hand cannot seed a setup that the precheck would reject on format. The
+    /// calibration version is a placeholder here: this value only ever initialises the input boxes, and
+    /// planning rebuilds the setup with the loaded model version. Whether Xc and the reciprocation range fit
+    /// the machine's actual travel is deliberately not checked here — that is the precheck's machine-validity
+    /// job against the controller's live limits.
+    /// </summary>
+    public static bool TryParse(PaperSetupConfiguration configuration, out PaperSetup setup, out XReciprocationSettings reciprocation)
     {
         setup = null!;
+        reciprocation = XReciprocationSettings.Default;
+        var enabled = configuration.XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled;
+        var minX = configuration.XMinPosition ?? "50.00";
+        var maxX = configuration.XMaxPosition ?? "100.00";
+        var roundTrips = configuration.XRoundTrips ?? "1";
         if (!TryParseField(configuration.PaperDistance, out var paperDistance) ||
             !TryParseField(configuration.Width, out var width) ||
             !TryParseField(configuration.Height, out var height) ||
             !TryParseField(configuration.CenterX, out var centerX) ||
-            !TryParseField(configuration.VerticalOffset, out var verticalOffset))
+            !TryParseField(configuration.VerticalOffset, out var verticalOffset) ||
+            !TryParseField(minX, out var minXValue) ||
+            !TryParseField(maxX, out var maxXValue))
             return false;
         var candidate = new PaperSetup(new(paperDistance), new(0), new(width), new(height), new(centerX), new(verticalOffset), "paper-setup");
         if (candidate.Validate().Count > 0) return false;
+        if (!int.TryParse(roundTrips, NumberStyles.Integer, CultureInfo.InvariantCulture, out var trips)) return false;
+        var settings = new XReciprocationSettings(enabled, new(minXValue), new(maxXValue), trips);
+        if (settings.Validate().Count > 0) return false;
         setup = candidate;
+        reciprocation = settings;
         return true;
     }
 
@@ -70,7 +125,8 @@ public sealed class PaperSetupStore(string path, ITextFileStore textFileStore) :
         {
             var configuration = JsonSerializer.Deserialize<PaperSetupConfiguration>(textFileStore.ReadAllText(Path), JsonOptions)
                 ?? throw new InvalidOperationException("纸面参数文件为空或无效。");
-            return new(Validate(configuration), null);
+            // 旧版本文件在此迁移到当前结构：只补齐缺失的新字段，其余保存值原样保留。
+            return new(Validate(configuration.Normalized), null);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
         {
@@ -85,8 +141,9 @@ public sealed class PaperSetupStore(string path, ITextFileStore textFileStore) :
     {
         if (configuration.SchemaVersion != PaperSetupConfiguration.CurrentSchemaVersion)
             throw new InvalidOperationException("不支持的纸面参数文件版本。");
-        if (!PaperSetupConfiguration.TryParse(configuration, out _))
-            throw new InvalidOperationException("纸面参数无效：纸面距离需为 500–2000 mm、W/H 需大于 0、Xc 需在 ±75 mm 内，且全部为有限数值。");
+        if (!PaperSetupConfiguration.TryParse(configuration, out _, out _))
+            throw new InvalidOperationException(
+                "纸面参数无效：纸面距离需为 500–2000 mm、W/H 需大于 0，X 往返范围与次数需为合法数值，且全部为有限数值。");
         return configuration;
     }
 }

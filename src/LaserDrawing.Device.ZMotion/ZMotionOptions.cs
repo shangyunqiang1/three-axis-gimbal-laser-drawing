@@ -19,6 +19,13 @@ public sealed record ZMotionOptions
     public int BufferAnchorAxis { get; init; } = 0;
     public int LaserOutput { get; init; } = 0;
     public bool LaserActiveHigh { get; init; } = true;
+    /// <summary>
+    /// 发出开光信号后，控制器运动队列在开始绘制前等待的毫秒数（0 与现状一致）。属于规划输入，
+    /// 经配方快照进入计划；在线修改只影响下一次预检规划，不向控制器写入任何参数。
+    /// </summary>
+    public int LaserOnDelayMs { get; init; } = 0;
+    /// <summary>发出关光信号后，运动队列在下一条运动前等待的毫秒数（0 与现状一致）。</summary>
+    public int LaserOffDelayMs { get; init; } = 0;
     public int BufferCapacity { get; init; } = 512;
     public int AlarmStatusMask { get; init; } = 0x400000;
     public int HomedStatusMask { get; init; }
@@ -94,6 +101,8 @@ public sealed record ZMotionOptions
             throw new InvalidOperationException("BufferCapacity 必须在 2 到 512 之间。");
         if (XAxis < 0 || AAxis < 0 || BAxis < 0 || BufferAnchorAxis < 0 || LaserOutput < 0)
             throw new InvalidOperationException("轴号、缓冲锚定轴和 TTL 输出号必须为非负整数。");
+        ValidateLaserDelay("开光等待时间 laserOnDelayMs", LaserOnDelayMs);
+        ValidateLaserDelay("关光等待时间 laserOffDelayMs", LaserOffDelayMs);
         if (DrainedLineSlotHold is < 0 or > 64)
             throw new InvalidOperationException("drainedLineSlotHold 必须在 0 到 64 之间。");
         if (DrainedLineSlotHold >= BufferCapacity)
@@ -147,6 +156,13 @@ public sealed record ZMotionOptions
     }
 
     private static string AxisPropertyName(EngineeringAxis axis) => axis switch { EngineeringAxis.X => "x", EngineeringAxis.A => "a", EngineeringAxis.B => "b", _ => "unknown" };
+
+    /// <summary>界面、配置文件与运行时共用的等待参数校验：非负整数毫秒，上限与配方一致，不静默截断。</summary>
+    internal static void ValidateLaserDelay(string fieldName, int milliseconds)
+    {
+        if (milliseconds is < 0 or > Recipe.MaxLaserDelayMs)
+            throw new InvalidOperationException($"{fieldName} 必须为 0～{Recipe.MaxLaserDelayMs} 之间的整数毫秒。");
+    }
 }
 
 public sealed record MachineConfigurationLoadResult(

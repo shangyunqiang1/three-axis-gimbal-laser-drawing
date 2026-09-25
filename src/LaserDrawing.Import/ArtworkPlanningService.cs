@@ -11,7 +11,8 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
     private readonly IArtworkRetessellator _retessellator = retessellator ?? new ArtworkImportService();
 
     public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
-        IKinematicsModel kinematics, CancellationToken cancellationToken = default)
+        IKinematicsModel kinematics, XReciprocationSettings? xReciprocation = null,
+        AxisDynamicLimits? dynamicLimits = null, CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
@@ -31,7 +32,8 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
                 var projectionTolerance = recipe.SegmentToleranceMm - cadError;
                 cancellationToken.ThrowIfCancellationRequested();
                 var plan = new TrajectoryPlanner(kinematics).PlanContours(layout.Contours, setup,
-                    recipe with { SegmentToleranceMm = projectionTolerance }, cancellationToken);
+                    recipe with { SegmentToleranceMm = projectionTolerance },
+                    xReciprocation, dynamicLimits, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 var provenance = new ArtworkPlanProvenance(current.Source?.Sha256, layout.Scale,
                     cadError, projectionTolerance, recipe.SegmentToleranceMm);

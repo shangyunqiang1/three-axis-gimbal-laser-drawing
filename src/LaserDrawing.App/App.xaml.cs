@@ -54,7 +54,8 @@ public partial class App : System.Windows.Application
             machineOptions.LaserOutput, machineOptions.LaserActiveHigh,
             machineOptions.BufferCapacity, machineOptions.HomedStatusMask,
             machineOptions.IsConnectionConfigured,
-            machineOptions.Kinematics);
+            machineOptions.Kinematics,
+            machineOptions.LaserOnDelayMs, machineOptions.LaserOffDelayMs);
         var autoConnect = new AutoConnectRunner(coordinator);
         var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.IsRestrictedWorkspaceNavigationAllowed, recipeConfigurationStore, customPatternStore, autoConnect, batchPlaylistStore, paperSetupStore);
         var mainWindow = new MainWindow(viewModel);

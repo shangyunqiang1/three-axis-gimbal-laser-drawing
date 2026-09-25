@@ -415,24 +415,28 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     /// <summary>
     /// Switches the TTL output channel/active level in place. Both the previous and the new output are
     /// forced OFF, and the new mapping is read back, so a stale ON level cannot leak across the change.
+    /// The laser on/off delays never touch the controller: they only update the local options so the next
+    /// plan (precheck) is built with the new values.
     /// </summary>
-    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, int laserOnDelayMs, int laserOffDelayMs, CancellationToken cancellationToken)
     {
         if (output < 0) throw new InvalidOperationException("TTL 输出号必须为非负整数。");
+        ZMotionOptions.ValidateLaserDelay("开光等待时间", laserOnDelayMs);
+        ZMotionOptions.ValidateLaserDelay("关光等待时间", laserOffDelayMs);
         await _gate.WaitAsync(cancellationToken);
         try
         {
             var previous = _options;
             if (!_connected)
             {
-                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh };
+                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh, LaserOnDelayMs = laserOnDelayMs, LaserOffDelayMs = laserOffDelayMs };
                 return;
             }
 
             try
             {
                 SetLaserImmediately(false);
-                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh };
+                _options = previous with { LaserOutput = output, LaserActiveHigh = activeHigh, LaserOnDelayMs = laserOnDelayMs, LaserOffDelayMs = laserOffDelayMs };
                 SetLaserImmediately(false);
                 EnsureLaserOutputOff(output, activeHigh);
             }
@@ -534,6 +538,8 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     {
         if (!block.IsValid(_options.BufferCapacity) || block.ControllerInstructionCount > StreamingBlockInstructionLimit)
             throw new InvalidOperationException($"流式缓冲块必须首尾关闭激光、有效且不超过 {StreamingBlockInstructionLimit} 条控制器指令。");
+        if (block.Commands.Any(command => command.GateDelayMs is < 0 or > Recipe.MaxLaserDelayMs))
+            throw new InvalidOperationException($"缓冲块携带的激光等待时间必须为 0～{Recipe.MaxLaserDelayMs} 的整数毫秒，拒绝加载整个缓冲块。");
         if (block.Commands.Any(command => !float.IsFinite((float)command.Target.X.Value) ||
             !float.IsFinite((float)command.Target.A.Value) || !float.IsFinite((float)command.Target.B.Value)))
             throw new InvalidOperationException("轨迹坐标超出控制器单精度数值范围，拒绝加载整个缓冲块。");
@@ -559,6 +565,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                 if (command.Laser != currentGate)
                 {
                     Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(command.Laser == LaserGate.On)));
+                    // 门控转换后的缓冲等待与 MOVE_OP、后续插补进入同一运动队列；值为 0 不下发。
+                    if (command.GateDelayMs > 0)
+                        Check("ZAux_Direct_MoveDelay", _native.MoveDelay(_handle, _options.BufferAnchorAxis, command.GateDelayMs));
                     currentGate = command.Laser;
                 }
 
@@ -721,6 +730,17 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             Check("ZAux_Direct_Single_MoveAbs", _native.SingleMoveAbs(_handle, axisNumber, target));
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Reports the drive speed/acceleration profile currently in force for the axis (machine.json values as
+    /// applied to the controller), in the axis's own engineering unit. Planning reuses this source to verify
+    /// per-axis dynamic constraints instead of assuming separate numbers.
+    /// </summary>
+    public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis)
+    {
+        var drive = _options.Engineering?.ForAxis(axis).Drive;
+        return drive is null ? null : new(drive.Speed, drive.Accel);
     }
 
     /// <summary>

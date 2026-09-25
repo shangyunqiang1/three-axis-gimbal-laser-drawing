@@ -263,6 +263,9 @@ public sealed class MainWindowRenderingTests
                     ["PaperWidthInput"] = ("W（宽度）", "Operator.Width"),
                     ["PaperHeightInput"] = ("H（高度）", "Operator.Height"),
                     ["PaperCenterXInput"] = ("Xc（中心 X）", "Operator.CenterX"),
+                    ["XRecipMinInput"] = ("X 最小位置", "Operator.XMinPosition"),
+                    ["XRecipMaxInput"] = ("X 最大位置", "Operator.XMaxPosition"),
+                    ["XRecipRoundTripsInput"] = ("每张图往返次数", "Operator.XRoundTrips"),
                     ["PaperVerticalOffsetInput"] = ("ΔZ（上下偏移）", "Operator.VerticalOffset")
                 };
                 var paperInputs = Descendants(root).OfType<TextBox>()
@@ -276,6 +279,24 @@ public sealed class MainWindowRenderingTests
                     .ToArray();
 
                 Assert.Equal(expectedInputs.Count, paperInputs.Length);
+                // 往返开关是复选框：绑定与名称同样受自动化约束，且位于 Xc 与范围输入之间。
+                var toggle = Descendants(root).OfType<CheckBox>().Single(box =>
+                    AutomationProperties.GetAutomationId(box) == "XReciprocationToggle");
+                Assert.Equal("绘图时 X 往返", AutomationProperties.GetName(toggle));
+                var toggleBinding = BindingOperations.GetBindingExpression(toggle, CheckBox.IsCheckedProperty);
+                Assert.NotNull(toggleBinding);
+                Assert.Equal("Operator.XReciprocationEnabled", toggleBinding.ParentBinding.Path?.Path);
+
+
+                // 界面顺序：Xc 之后是往返开关，随后才是 X 范围与次数输入。
+                var tree = Descendants(root).ToArray();
+                var toggleTreeIndex = Array.IndexOf(tree, toggle);
+                var minXTreeIndex = Array.IndexOf(tree,
+                    tree.OfType<TextBox>().First(input => AutomationProperties.GetAutomationId(input) == "XRecipMinInput"));
+                var centerTreeIndex = Array.IndexOf(tree,
+                    tree.OfType<TextBox>().First(input => AutomationProperties.GetAutomationId(input) == "PaperCenterXInput"));
+                Assert.True(centerTreeIndex < toggleTreeIndex && toggleTreeIndex < minXTreeIndex,
+                    "往返开关必须位于 Xc 与 X 范围输入之间");
                 Assert.Equal(paperInputs.Length, paperInputs.Select(input => input.Id).Distinct().Count());
                 foreach (var paperInput in paperInputs)
                 {
@@ -636,7 +657,7 @@ public sealed class MainWindowRenderingTests
                 var controller = new SimulatedMotionController();
                 var coordinator = new JobCoordinator(controller, new PreflightService());
                 var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-                    new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
                 vm.Operator.AddCurrentArtworkToBatchCommand.Execute(null);
 
                 var window = new MainWindow(vm);

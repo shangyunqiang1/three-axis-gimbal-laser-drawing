@@ -60,8 +60,8 @@ public sealed class JobExecutionRunnerTests
     private static PlanSnapshot Plan(params BufferBlock[] blocks) => new("test", "hash", blocks, TimeSpan.Zero);
     private static BufferBlock Block(int index) => new(index,
         [
-            new MotionCommand(new AxisPoint(new(0), new(0), new(0)), LaserGate.Off),
-            new MotionCommand(new AxisPoint(new(1), new(0), new(0)), LaserGate.Off, true)
+            new MotionCommand(new AxisPoint(new(75 + index), new(0), new(0)), LaserGate.Off),
+            new MotionCommand(new AxisPoint(new(76 + index), new(0), new(0)), LaserGate.Off, true)
         ],
         "hash");
 }

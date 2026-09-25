@@ -42,6 +42,15 @@ public sealed record DeviceSnapshot(
 public sealed record DeviceIdentity(string ControllerModel, string Firmware, int BufferCapacity);
 public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
 
+/// <summary>
+/// 一个轴在控制器上当前生效的驱动速度/加速度参数（用该轴自身的工程单位：X 为 mm，A/B 为 °）。
+/// 轨迹规划用它核验各轴速度与加减速需求；null 表示控制器无法报告该参数——此时不做该核验，也不假装已核验。
+/// </summary>
+public sealed record AxisDynamicProfile(double Speed, double Accel)
+{
+    public bool IsUsable => double.IsFinite(Speed) && Speed > 0 && double.IsFinite(Accel) && Accel > 0;
+}
+
 /// <summary>Appends complete, laser-off-terminated blocks while motion consumes the queue.
 /// Null means insufficient space and guarantees that no instruction was written.</summary>
 public interface IStreamingMotionController
@@ -138,10 +147,12 @@ public interface IMotionController : IAsyncDisposable
     Task RequestManualLaserOnAsync(CancellationToken cancellationToken) =>
         Task.FromException(new NotSupportedException("当前控制器不支持手动真实激光测试。"));
     /// <summary>
-    /// Updates the TTL output channel and active level at runtime without restarting the application.
-    /// Implementations must leave the output de-energized and verify the new mapping before reporting success.
+    /// Updates the TTL output channel, active level and the laser on/off delays at runtime without
+    /// restarting the application. The delays never touch the controller: they are planning inputs that
+    /// take effect with the next precheck. Implementations must leave the output de-energized and verify
+    /// the new mapping before reporting success.
     /// </summary>
-    Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken) =>
+    Task ApplyLaserConfigurationAsync(int output, bool activeHigh, int laserOnDelayMs, int laserOffDelayMs, CancellationToken cancellationToken) =>
         Task.FromException(new NotSupportedException("当前控制器不支持在线更新 TTL 配置。"));
     Task RequestImmediateLaserOffAsync(CancellationToken cancellationToken);
     Task CancelAndClearAsync(CancellationToken cancellationToken);
@@ -157,6 +168,11 @@ public interface IMotionController : IAsyncDisposable
     Task ConfirmHomingAsync(CancellationToken cancellationToken) =>
         Task.FromException(new NotSupportedException("当前控制器不支持人工确认回零。"));
     Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken);
+    /// <summary>
+    /// 该轴当前生效的驱动速度/加速度参数（轴自身工程单位），无法报告时返回 null。
+    /// 实现应反映最近一次 ApplyAxisProfileAsync / machine.json 应用后的实际生效值，供规划核验动态约束。
+    /// </summary>
+    AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) => null;
     /// <summary>
     /// Starts the bounded half of a hold-to-run jog: a relative move of <paramref name="distance"/> (negative
     /// moves the other way) at the commissioning (jog) speed. The controller decelerates into the offset and stops

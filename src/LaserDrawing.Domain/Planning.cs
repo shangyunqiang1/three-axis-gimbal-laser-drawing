@@ -16,10 +16,30 @@ public sealed record MotionCommand(
     AxisPoint Target,
     LaserGate Laser,
     bool IsContourBoundary = false,
-    SegmentSpeedProfile? SpeedProfile = null);
+    SegmentSpeedProfile? SpeedProfile = null)
+{
+    /// <summary>
+    /// 本条命令引发门控转换时（仅上传层在它前面补发 MOVE_OP 的那次转换），随后插入控制器运动队列的
+    /// MOVE_DELAY 毫秒数；0 表示不插入。它只属于"实际开关状态转换"：计划与分块层保证只有门控真正
+    /// 变化的命令携带该值，上传层仅在补发 MOVE_OP 的同一判断里下发它。
+    /// </summary>
+    public int GateDelayMs { get; init; }
+}
+
+/// <summary>本次计划的激光开关等待时间快照（毫秒），规划输入的一部分；0 与无等待行为一致。</summary>
+public sealed record LaserGateTiming(int OnDelayMs, int OffDelayMs)
+{
+    public static LaserGateTiming Zero { get; } = new(0, 0);
+    public static LaserGateTiming From(Recipe recipe) => new(recipe.LaserOnDelayMs, recipe.LaserOffDelayMs);
+    public bool IsZero => OnDelayMs is 0 && OffDelayMs is 0;
+}
 public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Commands, string Sha256)
 {
-    /// <summary>Number of controller queue instructions: every move plus each queued MOVE_OP transition.</summary>
+    /// <summary>
+    /// Number of controller queue instructions: every move plus each queued MOVE_OP transition, plus one
+    /// MOVE_DELAY for every transition that carries a non-zero gate delay.  The count must match exactly
+    /// what the upload layer issues for the same block.
+    /// </summary>
     public int ControllerInstructionCount
     {
         get
@@ -28,9 +48,13 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
             var count = 0;
             foreach (var command in Commands)
             {
-                if (command.Laser != currentGate) count++;
+                if (command.Laser != currentGate)
+                {
+                    count++;
+                    if (command.GateDelayMs > 0) count++;
+                    currentGate = command.Laser;
+                }
                 count++;
-                currentGate = command.Laser;
             }
             return count;
         }
@@ -47,9 +71,26 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
 public sealed record ArtworkPlanProvenance(string? SourceSha256, double LayoutScale,
     double CadErrorBoundMm, double ProjectionToleranceMm, double RequestedToleranceMm);
 
+/// <summary>
+/// 计划中 X 往返的可追溯摘要：实际计划 X 范围、往返次数、整图累计绘制长度与同步降速比例。
+/// SpeedScale 小于 1 表示为满足各轴动态参数对同步轨迹整体降速；null（计划未携带）表示往返关闭。
+/// </summary>
+public sealed record XReciprocationPlanInfo(
+    double MinX, double MaxX, int RoundTrips, double TotalDrawingLengthMm, double SpeedScale = 1.0)
+{
+    public static XReciprocationPlanInfo From(XReciprocationSettings settings, double totalDrawingLengthMm, double speedScale) =>
+        new(settings.MinX.Value, settings.MaxX.Value, settings.RoundTrips, totalDrawingLengthMm, speedScale);
+}
+
 public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration)
 {
     public ArtworkPlanProvenance? ArtworkProvenance { get; init; }
+
+    /// <summary>规划本计划时使用的激光开关等待时间；预检用它拒绝与当前配方不一致的过期计划。</summary>
+    public LaserGateTiming LaserTiming { get; init; } = LaserGateTiming.Zero;
+
+    /// <summary>X 往返摘要；null 表示本次计划未启用往返（X 固定为 Xc 的兼容路径）。</summary>
+    public XReciprocationPlanInfo? XReciprocation { get; init; }
 
     /// <summary>
     /// Final paper-space points whose inverse-kinematic axis targets are executed.  Each contour includes its
@@ -72,6 +113,16 @@ public interface IPaperSetupKinematicsModel : IKinematicsModel
 {
     KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous);
     KinematicsResult<PaperPoint> Forward(AxisPoint axes, PaperSetup setup);
+}
+
+/// <summary>
+/// 逆解入口的 X 扩展：为纸面点在“指定 X 轴坐标”下求 A、B。纸面中心的几何定义仍使用 Xc，
+/// 不得以当前 X 替代 Xc；previous 只作为 A、B 连续解的初值。X 往返绘图依赖该入口；
+/// 不支持的模型（如演示映射）在开启往返时必须显式报错，而不是静默退回固定 X。
+/// </summary>
+public interface IXSpecifiedKinematicsModel
+{
+    KinematicsResult<AxisPoint> InverseAtX(PaperPoint point, PaperSetup setup, double xMillimeters, AxisPoint? previous);
 }
 
 public sealed record KinematicsResult<T>(T? Value, string? Error)
@@ -134,7 +185,8 @@ public sealed record KinematicCalibration(
     }
 }
 
-public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, Func<SoftLimits> limitsProvider) : IPaperSetupKinematicsModel
+public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, Func<SoftLimits> limitsProvider) :
+    IPaperSetupKinematicsModel, IXSpecifiedKinematicsModel
 {
     /// <summary>Fixed-limit construction for tests and single-shot tooling.</summary>
     public CalibratedKinematicsModel(KinematicCalibration calibration, SoftLimits limits) : this(calibration, () => limits) { }
@@ -150,15 +202,19 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
 
     public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous) => Inverse(point, NominalSetup, previous);
 
-    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous)
+    public KinematicsResult<AxisPoint> Inverse(PaperPoint point, PaperSetup setup, AxisPoint? previous) =>
+        InverseAtX(point, setup, setup.CenterX.Value, previous);
+
+    public KinematicsResult<AxisPoint> InverseAtX(PaperPoint point, PaperSetup setup, double x, AxisPoint? previous)
     {
         try
         {
             calibration.Validate();
             if (setup.Validate().Count != 0) return KinematicsResult<AxisPoint>.Failure("纸面参数无效，无法执行结构逆解。" );
-            var x = setup.CenterX.Value;
+            if (!double.IsFinite(x)) return KinematicsResult<AxisPoint>.Failure("指定的 X 轴坐标必须为有限数值。" );
             var distance = setup.CorrectedDistance.Value;
-            var du = point.U.Value - setup.CenterX.Value;
+            // 初值按激光当前 X 世界坐标到目标点的水平偏移估计；纸面平面与法向仍由 Xc 处的基准射线定义。
+            var du = point.U.Value - x;
             var dv = point.V.Value - setup.VerticalOffsetZ.Value;
             var a = previous?.A.Value ?? RadiansToDegrees(Math.Atan2(du, distance));
             var b = previous?.B.Value ?? RadiansToDegrees(Math.Atan2(dv, Math.Sqrt(distance * distance + du * du)));
@@ -286,8 +342,31 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
     public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken = default)
         => PlanContours([contour], setup, recipe, cancellationToken);
 
+    public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe,
+        XReciprocationSettings? xReciprocation, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken = default)
+        => PlanContours([contour], setup, recipe, xReciprocation, dynamicLimits, cancellationToken);
+
     /// <summary>Plans each imported contour independently so laser-on motion never bridges separate CAD entities.</summary>
     public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken = default)
+        => PlanContours(contours, setup, recipe, null, null, cancellationToken);
+
+    /// <summary>
+    /// Plans with optional X reciprocation. When the settings are enabled, drawing X follows the cosine
+    /// allocation over each image's accumulated drawing length while A/B compensate per sampled point;
+    /// the travel legs hold the current X, and standby stays (Xc, 0, 0). When disabled (or null) the plan is
+    /// the unchanged fixed-X path. Dynamic axis limits, when provided and usable, are verified per drawing
+    /// segment and the whole synchronized trajectory is slowed down together until they hold.
+    /// Every laser-off travel leg (approach to standby, contour positioning, return to standby) carries an
+    /// SP profile so it moves at the demo drawing pace instead of the axes' default speed.
+    /// </summary>
+    public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
+        XReciprocationSettings? xReciprocation, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken = default)
+    {
+        if (xReciprocation is not { Enabled: true }) return PlanFixedX(contours, setup, recipe, cancellationToken);
+        return PlanReciprocated(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken);
+    }
+
+    private PlanSnapshot PlanFixedX(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
@@ -298,11 +377,16 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         var commands = new List<MotionCommand>();
         var executionContours = new List<IReadOnlyList<PaperPoint>>(contours.Count);
         var executionPointCount = 0;
+        var laserTiming = LaserGateTiming.From(recipe);
         // 演示动作序列：先关激光（本命令为 TTL 关闭状态）并回到待机位，再开始绘制；绘制结束后按同一规则回到待机位。
         // 空移腿与绘制命令同属一份计划，所以预检会按控制器软限位一并校验待机点，而不是只在演示中途才发现不可达。
         var standby = new AxisPoint(setup.CenterX, new(0), new(0));
-        commands.Add(new MotionCommand(standby, LaserGate.Off));
+        // 开场去待机腿的起始位姿在规划期未知，按 X 平移与纸面 1:1 的映射取绘制速度，
+        // 使空移与绘制同节奏，而不是按轴默认速度突进；段首段尾零速与轮廓首尾结点衔接。
+        commands.Add(new MotionCommand(standby, LaserGate.Off,
+            SpeedProfile: new SegmentSpeedProfile(recipe.DrawingSpeedMmPerSecond, 0, 0)));
         AxisPoint? previous = null;
+        var previousPaper = StandbyPaperPoint(setup);
         var drawingSeconds = 0.0;
         foreach (var contour in contours)
         {
@@ -321,11 +405,18 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                     throw new InvalidOperationException("轨迹点超出本次纸面打印区域。");
                 var result = Inverse(point, setup, previous);
                 if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
-                if (index == 0) commands.Add(new(result.Value!, LaserGate.Off));
+                if (index == 0)
+                    commands.Add(new(result.Value!, LaserGate.Off,
+                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.DrawingSpeedMmPerSecond)));
                 else AppendSegment(contour[index - 1], point, previous!, result.Value!, 0);
                 previous = commands[^1].Target;
+                previousPaper = point;
             }
-            commands.Add(new(commands[^1].Target, LaserGate.Off, true));
+            // 轮廓末尾的关光是一次真实门控转换：发出关光信号后先按配置等待，再开始后续空移。
+            commands.Add(new(commands[^1].Target, LaserGate.Off, true)
+            {
+                GateDelayMs = commands[^1].Laser == LaserGate.On ? laserTiming.OffDelayMs : 0
+            });
             drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe);
 
             void AppendSegment(PaperPoint start, PaperPoint end, AxisPoint startAxes, AxisPoint endAxes, int depth)
@@ -354,7 +445,11 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                     // safe streaming blocks.  Do not apply a per-block limit here: it would reject valid dense
                     // paths before the streaming coordinator has a chance to replenish the controller queue.
                     EnsureExecutionPointCapacity(ref executionPointCount, cancellationToken);
-                    commands.Add(new(endAxes, LaserGate.On));
+                    // 只有真正的门控转换（前一条仍是关光）才携带开光等待；连续亮光小线段之间不重复等待。
+                    commands.Add(new(endAxes, LaserGate.On)
+                    {
+                        GateDelayMs = commands[^1].Laser == LaserGate.Off ? laserTiming.OnDelayMs : 0
+                    });
                     contourSegments.Add(new PlannedSegment(commands.Count - 1, start, end, startAxes, endAxes));
                     executionContour.Add(end);
                     return;
@@ -373,20 +468,24 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         }
         // 收尾空移并入最后一块：保留轮廓的关闭命令，再补一条回待机的空移，由它承担块边界。缓冲块必须以
         // TTL 关闭开始和结束，且不允许只剩一个命令的尾块，所以边界标记随空移腿一起后移。
+        // 回待机腿的纸面几何已知：光点按绘制速度从最后一个轨迹点滑回纸面中心。
         commands[^1] = commands[^1] with { IsContourBoundary = false };
-        commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true));
+        commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true,
+            SpeedProfile: TravelProfile(commands[^1].Target, standby, previousPaper, StandbyPaperPoint(setup),
+                recipe.DrawingSpeedMmPerSecond)));
         cancellationToken.ThrowIfCancellationRequested();
         var compiler = new BufferCompiler();
-        var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);
+        var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity, laserTiming);
         // Include the planning inputs: identical points with a different recipe are a different plan.
         var material = System.Text.Json.JsonSerializer.Serialize(new { setup, recipe, kinematics.ModelVersion, Blocks = blocks.Select(x => x.Sha256).ToArray() });
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
         if (!double.IsFinite(drawingSeconds) || drawingSeconds <= 0 || drawingSeconds >= TimeSpan.MaxValue.TotalSeconds)
             throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
         cancellationToken.ThrowIfCancellationRequested();
-        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds))
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds + GateDelaySeconds(blocks)))
         {
-            ExecutionContours = executionContours.ToArray()
+            ExecutionContours = executionContours.ToArray(),
+            LaserTiming = laserTiming
         };
     }
 
@@ -397,6 +496,383 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             throw new InvalidOperationException($"轨迹规划点数超过 {MaximumExecutionPointCount:N0} 点上限；请增大最大线段长度或放宽容差后重新预检。");
         pointCount++;
     }
+
+    /// <summary>
+    /// X 往返规划：以整张图的累计有效绘制长度驱动余弦位置分配 X(p)，每个纸面采样点用其全局进度求 X，
+    /// 再以指定 X 的结构逆解求 A、B（纸面中心始终用 Xc）。在所有 p=k/(2N) 换向进度处显式插入采样；
+    /// 递归细分同时受纸面投影容差与 X 采样容差约束。X、A、B 进入同一份命令与缓冲序列。
+    /// </summary>
+    private PlanSnapshot PlanReciprocated(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
+        XReciprocationSettings settings, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var errors = setup.Validate().Concat(recipe.Validate()).Concat(settings.Validate()).ToArray();
+        if (errors.Length > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        if (contours.Count == 0 || contours.Any(contour => contour.Count < 2))
+            throw new InvalidOperationException("每个轨迹轮廓至少需要两个点。");
+        var specified = kinematics as IXSpecifiedKinematicsModel
+            ?? throw new InvalidOperationException("当前机构模型不支持指定 X 的逆解，无法执行 X 往返绘图；请使用结构标定模型。");
+
+        // 预算每个轮廓的绘制长度与全局进度基准：进度 p=s/L 只累计绘制长度，不包含关光空移。
+        var contourLengths = new double[contours.Count];
+        var contourOffsets = new double[contours.Count];
+        var totalDrawingLength = 0.0;
+        for (var contourIndex = 0; contourIndex < contours.Count; contourIndex++)
+        {
+            var contour = contours[contourIndex];
+            var length = 0.0;
+            for (var index = 1; index < contour.Count; index++)
+            {
+                var deltaU = contour[index].U.Value - contour[index - 1].U.Value;
+                var deltaV = contour[index].V.Value - contour[index - 1].V.Value;
+                var segment = Math.Sqrt(deltaU * deltaU + deltaV * deltaV);
+                if (!double.IsFinite(segment)) throw new InvalidOperationException("轨迹坐标必须为有限数值。");
+                length += segment;
+            }
+            if (!double.IsFinite(length) || length <= 1e-9)
+                throw new InvalidOperationException("轨迹不能包含零长度或无效的绘制轮廓。");
+            contourOffsets[contourIndex] = totalDrawingLength;
+            contourLengths[contourIndex] = length;
+            totalDrawingLength += length;
+        }
+
+        double ProgressOf(int contourIndex, double lengthWithinContour) =>
+            (contourOffsets[contourIndex] + lengthWithinContour) / totalDrawingLength;
+
+        // 换向/端点进度 p=k/(2N) 严格落在某个绘制段内部时，把该进度对应的纸面点显式插入采样序列
+        //（共线插入不改变纸面几何），保证全部换向端点在计划中真实存在。
+        var sampledContours = new List<List<(PaperPoint Point, double Progress)>>(contours.Count);
+        for (var contourIndex = 0; contourIndex < contours.Count; contourIndex++)
+        {
+            var contour = contours[contourIndex];
+            var samples = new List<(PaperPoint, double)> { (contour[0], ProgressOf(contourIndex, 0)) };
+            var accumulated = 0.0;
+            for (var index = 1; index < contour.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var start = contour[index - 1];
+                var end = contour[index];
+                var deltaU = end.U.Value - start.U.Value;
+                var deltaV = end.V.Value - start.V.Value;
+                var segmentLength = Math.Sqrt(deltaU * deltaU + deltaV * deltaV);
+                var startProgress = ProgressOf(contourIndex, accumulated);
+                accumulated += segmentLength;
+                var endProgress = ProgressOf(contourIndex, accumulated);
+                if (segmentLength > 1e-9)
+                {
+                    for (var k = 1; k < 2 * settings.RoundTrips; k++)
+                    {
+                        var reversal = settings.ReversalProgress(k);
+                        if (reversal <= startProgress + 1e-12 || reversal >= endProgress - 1e-12) continue;
+                        var t = (reversal - startProgress) / (endProgress - startProgress);
+                        samples.Add((LerpPoint(start, end, t), reversal));
+                    }
+                }
+                samples.Add((end, endProgress));
+            }
+            sampledContours.Add(samples);
+        }
+
+        // 各轴动态约束不满足时对同步轨迹整体降速重规划；降速比例记录进计划，不缩小行程、不减少往返。
+        var speedScale = 1.0;
+        List<MotionCommand> commands;
+        List<IReadOnlyList<PaperPoint>> executionContours;
+        List<(PlannedSegment Segment, double StartProgress, double EndProgress)> drawingSegments;
+        double drawingSeconds;
+        const int maximumSlowdownAttempts = 6;
+        for (var attempt = 0; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            (commands, executionContours, drawingSegments, drawingSeconds) = BuildReciprocatedDrawing(
+                sampledContours, setup, ScaleRecipe(recipe, speedScale), settings, specified, cancellationToken);
+            if (dynamicLimits is not { IsUsable: true }) break;
+            var violations = FindDynamicViolations(commands, drawingSegments, ScaleRecipe(recipe, speedScale), settings, totalDrawingLength, dynamicLimits);
+            if (violations.Count == 0) break;
+            var factor = violations.Min(violation => violation.Limit / violation.Demand);
+            if (attempt >= maximumSlowdownAttempts || speedScale * factor <= 0.01)
+            {
+                var described = string.Join("；", violations.Select(violation =>
+                    $"{violation.Axis} 轴需要 {violation.Demand:F1}（上限 {violation.Limit:F1}）"));
+                throw new InvalidOperationException(
+                    $"即使同步降速也无法满足各轴动态参数：{described}。请降低绘制速度、减少往返次数或增大图案长度。");
+            }
+            speedScale *= factor;
+        }
+
+        // 收尾空移并入最后一块（与固定 X 规划同一规则）：保留轮廓的关闭命令，再补一条回待机的空移。
+        // 光点按（可能同步降速后的）绘制速度从最后一个轨迹点滑回纸面中心。
+        var standby = new AxisPoint(setup.CenterX, new(0), new(0));
+        commands[^1] = commands[^1] with { IsContourBoundary = false };
+        commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true,
+            SpeedProfile: TravelProfile(commands[^1].Target, standby, sampledContours[^1][^1].Point,
+                StandbyPaperPoint(setup), ScaleRecipe(recipe, speedScale).DrawingSpeedMmPerSecond)));
+        cancellationToken.ThrowIfCancellationRequested();
+        var laserTiming = LaserGateTiming.From(recipe);
+        var blocks = new BufferCompiler().Compile(commands, recipe.EffectiveBufferCapacity, laserTiming);
+        // 规划输入全部进入哈希：相同几何在不同往返设置或动态参数下是不同的计划。
+        var material = System.Text.Json.JsonSerializer.Serialize(new
+        {
+            setup,
+            recipe = ScaleRecipe(recipe, speedScale),
+            kinematics.ModelVersion,
+            XReciprocation = settings,
+            DynamicLimits = dynamicLimits,
+            SpeedScale = speedScale,
+            Blocks = blocks.Select(block => block.Sha256).ToArray()
+        });
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(material)));
+        if (!double.IsFinite(drawingSeconds) || drawingSeconds <= 0 || drawingSeconds >= TimeSpan.MaxValue.TotalSeconds)
+            throw new InvalidOperationException("轨迹长度或理论绘制时长超出有效范围。");
+        cancellationToken.ThrowIfCancellationRequested();
+        return new PlanSnapshot(Guid.NewGuid().ToString("N"), hash, blocks, TimeSpan.FromSeconds(drawingSeconds + GateDelaySeconds(blocks)))
+        {
+            ExecutionContours = executionContours.ToArray(),
+            XReciprocation = XReciprocationPlanInfo.From(settings, totalDrawingLength, speedScale),
+            LaserTiming = laserTiming
+        };
+    }
+
+    /// <summary>
+    /// 按最终下发的缓冲块统计门控等待耗时：分块新增的关光/重新开光同样是状态转换，必须计入。
+    /// 停顿引起的额外加减速时间不在现有估算能力内，按纯等待时长计。
+    /// </summary>
+    private static double GateDelaySeconds(IReadOnlyList<BufferBlock> blocks)
+    {
+        var seconds = 0.0;
+        foreach (var block in blocks)
+        {
+            var currentGate = LaserGate.Off;
+            foreach (var command in block.Commands)
+            {
+                if (command.Laser != currentGate)
+                {
+                    seconds += command.GateDelayMs / 1000.0;
+                    currentGate = command.Laser;
+                }
+            }
+        }
+        return seconds;
+    }
+
+    private static Recipe ScaleRecipe(Recipe recipe, double speedScale) => speedScale is 1.0
+        ? recipe
+        : recipe with { DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * speedScale };
+
+    private (List<MotionCommand> Commands, List<IReadOnlyList<PaperPoint>> ExecutionContours,
+        List<(PlannedSegment Segment, double StartProgress, double EndProgress)> DrawingSegments, double DrawingSeconds)
+        BuildReciprocatedDrawing(
+            IReadOnlyList<List<(PaperPoint Point, double Progress)>> sampledContours,
+            PaperSetup setup, Recipe recipe, XReciprocationSettings settings,
+            IXSpecifiedKinematicsModel specified, CancellationToken cancellationToken)
+    {
+        var commands = new List<MotionCommand>();
+        var executionContours = new List<IReadOnlyList<PaperPoint>>(sampledContours.Count);
+        var drawingSegments = new List<(PlannedSegment, double, double)>();
+        var executionPointCount = 0;
+        var laserTiming = LaserGateTiming.From(recipe);
+        // 演示动作序列与固定 X 规划一致：先关激光回待机位，再开始绘制；绘制结束后按同一规则回到待机位。
+        // 开场去待机腿的起始位姿在规划期未知，按 X 平移与纸面 1:1 的映射取（降速后的）绘制速度。
+        var standby = new AxisPoint(setup.CenterX, new(0), new(0));
+        commands.Add(new MotionCommand(standby, LaserGate.Off,
+            SpeedProfile: new SegmentSpeedProfile(recipe.DrawingSpeedMmPerSecond, 0, 0)));
+        AxisPoint? previous = null;
+        var previousPaper = StandbyPaperPoint(setup);
+        var drawingSeconds = 0.0;
+        foreach (var samples in sampledContours)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var contourSegments = new List<PlannedSegment>();
+            var segmentWindows = new List<(double Start, double End)>();
+            var executionContour = new List<PaperPoint> { samples[0].Point };
+            EnsureExecutionPointCapacity(ref executionPointCount, cancellationToken);
+            for (var index = 0; index < samples.Count; index++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var (point, progress) = samples[index];
+                if (!double.IsFinite(point.U.Value) || !double.IsFinite(point.V.Value))
+                    throw new InvalidOperationException("轨迹坐标必须为有限数值。");
+                if (Math.Abs(point.U.Value - setup.CenterX.Value) > setup.Width.Value / 2 + 1e-9 ||
+                    Math.Abs(point.V.Value - setup.VerticalOffsetZ.Value) > setup.Height.Value / 2 + 1e-9)
+                    throw new InvalidOperationException("轨迹点超出本次纸面打印区域。");
+                var result = specified.InverseAtX(point, setup, settings.XAt(progress), previous);
+                if (!result.IsSuccess) throw new InvalidOperationException(result.Error);
+                if (index == 0)
+                    commands.Add(new(result.Value!, LaserGate.Off,
+                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.DrawingSpeedMmPerSecond)));
+                else AppendSegment(samples[index - 1], samples[index], previous!, result.Value!, 0);
+                previous = commands[^1].Target;
+                previousPaper = point;
+            }
+            // 轮廓末尾的关光是一次真实门控转换：发出关光信号后先按配置等待，再开始后续空移。
+            commands.Add(new(commands[^1].Target, LaserGate.Off, true)
+            {
+                GateDelayMs = commands[^1].Laser == LaserGate.On ? laserTiming.OffDelayMs : 0
+            });
+            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe);
+            for (var index = 0; index < contourSegments.Count; index++)
+                drawingSegments.Add((contourSegments[index], segmentWindows[index].Start, segmentWindows[index].End));
+            executionContours.Add(executionContour.ToArray());
+
+            void AppendSegment((PaperPoint Point, double Progress) start, (PaperPoint Point, double Progress) end,
+                AxisPoint startAxes, AxisPoint endAxes, int depth)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                // 控制器按轴空间直线插补执行：反投影检查段内点（与固定 X 规划相同），同时约束
+                // X 位置分配误差——段内 X 直线插补与余弦分配的偏差超过采样容差时必须细分。
+                var paperLength = Math.Sqrt(Math.Pow(end.Point.U.Value - start.Point.U.Value, 2) +
+                    Math.Pow(end.Point.V.Value - start.Point.V.Value, 2));
+                var acceptable = paperLength <= recipe.MaxSegmentLengthMm;
+                foreach (var t in new[] { .25, .5, .75 })
+                {
+                    var axes = LerpAxes(startAxes, endAxes, t);
+                    var projected = Forward(axes, setup);
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (!projected.IsSuccess) throw new InvalidOperationException(projected.Error);
+                    var du = projected.Value!.U.Value - (start.Point.U.Value * (1 - t) + end.Point.U.Value * t);
+                    var dv = projected.Value.V.Value - (start.Point.V.Value * (1 - t) + end.Point.V.Value * t);
+                    if (!double.IsFinite(du) || !double.IsFinite(dv))
+                        throw new InvalidOperationException("机构反投影包含无效数值。");
+                    if (Math.Sqrt(du * du + dv * dv) > recipe.SegmentToleranceMm) acceptable = false;
+                }
+                var xWithinTolerance = true;
+                var startX = settings.XAt(start.Progress);
+                var endX = settings.XAt(end.Progress);
+                for (var step = 1; step <= 9 && xWithinTolerance; step++)
+                {
+                    var t = step / 10.0;
+                    var progress = start.Progress + (end.Progress - start.Progress) * t;
+                    xWithinTolerance = Math.Abs(settings.XAt(progress) - (startX * (1 - t) + endX * t))
+                        <= settings.SamplingToleranceMm;
+                }
+                if (acceptable && xWithinTolerance)
+                {
+                    // 缓冲块编译器稍后把连续亮光轮廓切成独立安全的流式块，这里不按块限制。
+                    EnsureExecutionPointCapacity(ref executionPointCount, cancellationToken);
+                    // 只有真正的门控转换（前一条仍是关光）才携带开光等待；连续亮光小线段之间不重复等待。
+                    commands.Add(new(endAxes, LaserGate.On)
+                    {
+                        GateDelayMs = commands[^1].Laser == LaserGate.Off ? laserTiming.OnDelayMs : 0
+                    });
+                    contourSegments.Add(new PlannedSegment(commands.Count - 1, start.Point, end.Point, startAxes, endAxes));
+                    segmentWindows.Add((start.Progress, end.Progress));
+                    executionContour.Add(end.Point);
+                    return;
+                }
+                if (depth >= 16) throw new InvalidOperationException("轨迹细分达到上限，仍无法满足纸面投影容差或 X 采样容差。");
+                var middleProgress = start.Progress / 2 + end.Progress / 2;
+                var middle = LerpPoint(start.Point, end.Point, 0.5);
+                var inverse = specified.InverseAtX(middle, setup, settings.XAt(middleProgress), startAxes);
+                if (!inverse.IsSuccess) throw new InvalidOperationException(inverse.Error);
+                AppendSegment(start, (middle, middleProgress), startAxes, inverse.Value!, depth + 1);
+                // 用选定的中点分支重新求终点，保证连续模型下解的连续性。
+                var final = specified.InverseAtX(end.Point, setup, settings.XAt(end.Progress), commands[^1].Target);
+                if (!final.IsSuccess) throw new InvalidOperationException(final.Error);
+                AppendSegment((middle, middleProgress), end, commands[^1].Target, final.Value!, depth + 1);
+            }
+        }
+        return (commands, executionContours, drawingSegments, drawingSeconds);
+    }
+
+    /// <summary>
+    /// 汇总各轴速度与加速度需求：段内轴速度 = 段峰值纸面速度 × 轴位移分量；
+    /// X 加速度含换向曲率项 v²·d²X/ds²（余弦分配解析可求），A/B 含路径加速度的轴向分量。
+    /// 返回超出限位的（轴，需求，上限）列表；空列表表示动态约束全部满足。
+    /// </summary>
+    private static List<(string Axis, double Demand, double Limit)> FindDynamicViolations(
+        IReadOnlyList<MotionCommand> commands,
+        IReadOnlyList<(PlannedSegment Segment, double StartProgress, double EndProgress)> drawingSegments,
+        Recipe recipe, XReciprocationSettings settings, double totalDrawingLength, AxisDynamicLimits limits)
+    {
+        var worst = new Dictionary<string, (double Demand, double Limit)>();
+        var curvatureBase = (settings.MaxX.Value - settings.MinX.Value) / 2 *
+            Math.Pow(2 * Math.PI * settings.RoundTrips / totalDrawingLength, 2);
+        foreach (var (segment, startProgress, endProgress) in drawingSegments)
+        {
+            if (commands[segment.CommandIndex].SpeedProfile is not { } profile) continue;
+            var paperLength = segment.PaperLength;
+            if (!double.IsFinite(paperLength) || paperLength <= 1e-9) continue;
+            var scale = profile.CruiseSpeed / recipe.DrawingSpeedMmPerSecond;
+            if (!double.IsFinite(scale) || scale <= 0) continue;
+            var startPaper = profile.StartSpeed / scale;
+            var endPaper = profile.EndSpeed / scale;
+            var peakPaper = Math.Min(recipe.DrawingSpeedMmPerSecond,
+                Math.Sqrt(Math.Max(0, (2 * recipe.CornerAccelerationMmPerSecondSquared * paperLength +
+                    startPaper * startPaper + endPaper * endPaper) / 2)));
+            var deltaX = Math.Abs(segment.EndAxes.X.Value - segment.StartAxes.X.Value);
+            var deltaA = Math.Abs(segment.EndAxes.A.Value - segment.StartAxes.A.Value);
+            var deltaB = Math.Abs(segment.EndAxes.B.Value - segment.StartAxes.B.Value);
+            Consider("X", peakPaper * deltaX / paperLength, limits.XSpeedMmPerSecond);
+            Consider("A", peakPaper * deltaA / paperLength, limits.ASpeedDegreesPerSecond);
+            Consider("B", peakPaper * deltaB / paperLength, limits.BSpeedDegreesPerSecond);
+            var curvature = curvatureBase * MaxCosineMagnitude(startProgress, endProgress, settings.RoundTrips);
+            Consider("X", recipe.CornerAccelerationMmPerSecondSquared * deltaX / paperLength + peakPaper * peakPaper * curvature,
+                limits.XAccelMmPerSecondSquared);
+            Consider("A", recipe.CornerAccelerationMmPerSecondSquared * deltaA / paperLength, limits.AAccelDegreesPerSecondSquared);
+            Consider("B", recipe.CornerAccelerationMmPerSecondSquared * deltaB / paperLength, limits.BAccelDegreesPerSecondSquared);
+        }
+        return worst.Select(entry => (entry.Key, entry.Value.Demand, entry.Value.Limit)).ToList();
+
+        void Consider(string axis, double demand, double limit)
+        {
+            if (!double.IsFinite(demand) || demand <= limit) return;
+            if (!worst.TryGetValue(axis, out var current) || demand > current.Demand)
+                worst[axis] = (demand, limit);
+        }
+    }
+
+    /// <summary>|cos(2πN·p)| 在进度窗口 [p0,p1] 内的最大值（窗口含 cos 过零点时为 1）。</summary>
+    private static double MaxCosineMagnitude(double startProgress, double endProgress, int roundTrips)
+    {
+        var omega = 2 * Math.PI * roundTrips;
+        var start = omega * startProgress;
+        var end = omega * endProgress;
+        var maximum = Math.Max(Math.Abs(Math.Cos(start)), Math.Abs(Math.Cos(end)));
+        return Math.Ceiling(start / Math.PI) <= Math.Floor(end / Math.PI) ? 1 : maximum;
+    }
+
+    private static PaperPoint LerpPoint(PaperPoint start, PaperPoint end, double t) => new(
+        new(start.U.Value * (1 - t) + end.U.Value * t),
+        new(start.V.Value * (1 - t) + end.V.Value * t));
+
+    private static AxisPoint LerpAxes(AxisPoint start, AxisPoint end, double t) => new(
+        new(start.X.Value * (1 - t) + end.X.Value * t),
+        new(start.A.Value * (1 - t) + end.A.Value * t),
+        new(start.B.Value * (1 - t) + end.B.Value * t));
+
+    /// <summary>
+    /// 待机位 (Xc, 0, 0) 的纸面投影。结构模型下精确等于纸面中心；投影失败（待机位不在软限位内等）
+    /// 返回 null，空移腿按 1:1 退回绘制速度。
+    /// </summary>
+    private PaperPoint? StandbyPaperPoint(PaperSetup setup)
+    {
+        var projected = Forward(new(setup.CenterX, new(0), new(0)), setup);
+        return projected.IsSuccess ? projected.Value : null;
+    }
+
+    /// <summary>
+    /// 关激光空移腿（开场去待机、轮廓定位、收尾回待机）的速度规划：与绘制同节奏。已知纸面几何时
+    /// 按纸面速度=绘制速度映射为控制器向量速度（上限 1:1，防止退化几何产生超速）；几何不可得时按
+    /// X 平移与纸面 1:1 取绘制速度。段首段尾速度为 0，与轮廓首尾段的零速结点衔接，空移不再按轴默认
+    /// 速度突进。零行程空移返回 null，保持无速度指令。
+    /// </summary>
+    private static SegmentSpeedProfile? TravelProfile(AxisPoint from, AxisPoint to, PaperPoint? paperFrom, PaperPoint? paperTo, double drawingSpeed)
+    {
+        var axisLength = Math.Sqrt(Math.Pow(to.X.Value - from.X.Value, 2) +
+            Math.Pow(to.A.Value - from.A.Value, 2) + Math.Pow(to.B.Value - from.B.Value, 2));
+        if (axisLength <= 1e-9) return null;
+        double scale = 1.0;
+        if (paperFrom is { } start && paperTo is { } end)
+        {
+            var paperLength = Math.Sqrt(Math.Pow(end.U.Value - start.U.Value, 2) + Math.Pow(end.V.Value - start.V.Value, 2));
+            if (paperLength > 1e-9)
+            {
+                var mapped = axisLength / paperLength;
+                if (double.IsFinite(mapped)) scale = Math.Min(mapped, 1.0);
+            }
+        }
+        return new SegmentSpeedProfile(drawingSpeed * scale, 0, 0);
+    }
+
 
     private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe)
     {
@@ -480,21 +956,25 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 
 public sealed class BufferCompiler
 {
-    public IReadOnlyList<BufferBlock> Compile(IReadOnlyList<MotionCommand> commands, int capacity)
+    public IReadOnlyList<BufferBlock> Compile(IReadOnlyList<MotionCommand> commands, int capacity, LaserGateTiming? laserTiming = null)
     {
         if (capacity is < 2 or > 512) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (commands.Count < 2 || commands[0].Laser != LaserGate.Off || commands[^1].Laser != LaserGate.Off)
             throw new InvalidOperationException("完整缓冲块必须以 TTL 关闭开始和结束。");
+        var timing = laserTiming ?? LaserGateTiming.Zero;
         var blockCapacity = Math.Min(capacity, 128);
-        if (commands.Any(command => command.Laser == LaserGate.On) && blockCapacity < 5)
-            throw new InvalidOperationException("有效缓冲容量不足：至少需要 5 条控制器指令才能封装一段亮光 MOVE 和块尾关激光命令。");
+        // 封装一段亮光至少需要：块首关光空移、开光 MOVE_OP、亮光 MOVE、块尾关光 MOVE_OP 与收尾空移；
+        // 非零等待时，开光/关光 MOVE_OP 后各多占一条 MOVE_DELAY。
+        var minimumBrightBlockInstructions = 5 + (timing.OnDelayMs > 0 ? 1 : 0) + (timing.OffDelayMs > 0 ? 1 : 0);
+        if (commands.Any(command => command.Laser == LaserGate.On) && blockCapacity < minimumBrightBlockInstructions)
+            throw new InvalidOperationException($"有效缓冲容量不足：至少需要 {minimumBrightBlockInstructions} 条控制器指令才能封装一段亮光 MOVE、相应的开关光等待和块尾关激光命令。");
 
         var contours = SplitAtContourBoundaries(commands);
         var blocks = new List<IReadOnlyList<MotionCommand>>();
         var pending = new List<MotionCommand>();
         foreach (var contour in contours)
         {
-            foreach (var chunk in SplitContourIntoSafeChunks(contour, blockCapacity))
+            foreach (var chunk in SplitContourIntoSafeChunks(contour, blockCapacity, timing))
             {
                 var combined = pending.Concat(chunk).ToArray();
                 if (pending.Count > 0 && new BufferBlock(0, combined, "").ControllerInstructionCount > blockCapacity)
@@ -513,32 +993,37 @@ public sealed class BufferCompiler
     /// Splits only after completed laser-on moves.  A synthetic TTL-off move at the same endpoint makes the
     /// current block safe if replenishment is late; the following block begins with the same endpoint while
     /// still off, then continues with the next original laser-on move.  The original laser-on commands (and
-    /// their speed profiles) are never changed into travel moves.
+    /// their speed profiles) are never changed into travel moves.  Both synthetic transitions are real gate
+    /// changes in the uploaded stream: the block-end close carries the off delay, and the first bright move
+    /// that resumes after a split carries the on delay, exactly like a planned transition.
     /// </summary>
     private static IReadOnlyList<IReadOnlyList<MotionCommand>> SplitContourIntoSafeChunks(
-        IReadOnlyList<MotionCommand> contour, int capacity)
+        IReadOnlyList<MotionCommand> contour, int capacity, LaserGateTiming timing)
     {
         if (new BufferBlock(0, contour, "").IsValid(capacity)) return [contour];
 
         var chunks = new List<IReadOnlyList<MotionCommand>>();
         var current = new List<MotionCommand>();
+        // 新块以关光空移开始：其后的第一条亮光命令在实际上传流中是一次重新开光，必须携带开光等待。
+        var resumesWithBrightTransition = false;
         foreach (var command in contour)
         {
             // A bright move reserves room for the safety close.  Ordinary off moves are also checked: the
             // final contour-off plus the return-to-standby leg can otherwise overflow a block that was exactly
             // full after its last bright move.
             var wouldOverflow = command.Laser == LaserGate.On
-                ? WouldNotFitWithClosingOff(current, command, capacity)
+                ? WouldNotFitWithClosingOff(current, command, capacity, timing.OffDelayMs)
                 : WouldNotFit(current, command, capacity);
             if (wouldOverflow)
             {
                 if (current.Any(existing => existing.Laser == LaserGate.On))
                 {
                     if (current[^1].Laser == LaserGate.On)
-                        current.Add(new MotionCommand(current[^1].Target, LaserGate.Off));
+                        current.Add(new MotionCommand(current[^1].Target, LaserGate.Off) { GateDelayMs = timing.OffDelayMs });
                     var endpoint = current[^1];
                     chunks.Add(current.ToArray());
                     current = [new MotionCommand(endpoint.Target, LaserGate.Off)];
+                    resumesWithBrightTransition = true;
                 }
                 else
                 {
@@ -549,7 +1034,14 @@ public sealed class BufferCompiler
                         throw new InvalidOperationException("有效缓冲容量无法在亮光段前保留必要的 TTL 关闭起点。");
                     chunks.Add(current.ToArray());
                     current = [new MotionCommand(current[^1].Target, LaserGate.Off)];
+                    resumesWithBrightTransition = true;
                 }
+            }
+            if (command.Laser == LaserGate.On && resumesWithBrightTransition)
+            {
+                current.Add(command with { GateDelayMs = timing.OnDelayMs });
+                resumesWithBrightTransition = false;
+                continue;
             }
             current.Add(command);
         }
@@ -560,9 +1052,9 @@ public sealed class BufferCompiler
         return chunks;
     }
 
-    private static bool WouldNotFitWithClosingOff(IReadOnlyList<MotionCommand> current, MotionCommand nextOn, int capacity)
+    private static bool WouldNotFitWithClosingOff(IReadOnlyList<MotionCommand> current, MotionCommand nextOn, int capacity, int offDelayMs)
     {
-        var candidate = current.Concat([nextOn, new MotionCommand(nextOn.Target, LaserGate.Off)]).ToArray();
+        var candidate = current.Concat([nextOn, new MotionCommand(nextOn.Target, LaserGate.Off) { GateDelayMs = offDelayMs }]).ToArray();
         return new BufferBlock(0, candidate, "").ControllerInstructionCount > capacity;
     }
 
@@ -586,7 +1078,9 @@ public sealed class BufferCompiler
 
     private static BufferBlock CreateBlock(int index, IReadOnlyList<MotionCommand> commands)
     {
-        var canonical = string.Join(";", commands.Select(command => FormattableString.Invariant($"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser},{command.IsContourBoundary},{(command.SpeedProfile is null ? "none" : "sp")},{command.SpeedProfile?.CruiseSpeed:R},{command.SpeedProfile?.StartSpeed:R},{command.SpeedProfile?.EndSpeed:R}")));
+        // 非零门控等待是本块真实执行的语义，必须进入块哈希；为 0 时保持既有规范化输入不变。
+        var canonical = string.Join(";", commands.Select(command => FormattableString.Invariant(
+            $"{command.Target.X.Value:R},{command.Target.A.Value:R},{command.Target.B.Value:R},{command.Laser},{command.IsContourBoundary},{(command.SpeedProfile is null ? "none" : "sp")},{command.SpeedProfile?.CruiseSpeed:R},{command.SpeedProfile?.StartSpeed:R},{command.SpeedProfile?.EndSpeed:R}{(command.GateDelayMs is 0 ? "" : $",delay{command.GateDelayMs}")}")));
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)));
         return new(index, commands, hash);
     }

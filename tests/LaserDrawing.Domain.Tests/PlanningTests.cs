@@ -22,6 +22,7 @@ public class PlanningTests
     {
         private readonly DemoKinematicsModel _inner = new(SoftLimits.Default);
         public int InverseCalls { get; private set; }
+        private int _forwardCalls;
         public string ModelVersion => "cancel-test";
         public KinematicsResult<AxisPoint> Inverse(PaperPoint point, AxisPoint? previous)
         {
@@ -30,7 +31,8 @@ public class PlanningTests
         }
         public KinematicsResult<PaperPoint> Forward(AxisPoint axes)
         {
-            cancellation.Cancel();
+            // 第一次投影是规划开场的待机位投影；取消应发生在绘制段的投影检查中。
+            if (++_forwardCalls >= 2) cancellation.Cancel();
             return _inner.Forward(axes);
         }
     }
@@ -119,6 +121,50 @@ public class PlanningTests
         Assert.Equal(0, second.EndSpeed);
         Assert.True(first.IsValid);
         Assert.True(second.IsValid);
+    }
+
+    [Fact]
+    public void Travel_legs_move_at_the_demo_drawing_pace_instead_of_axis_defaults()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        // 待机位 (Xc,0,0)=(0,0,0) 在模型限位内：纸面投影 (0,0)，演示模型下 U=X/0.15、V=A×10。
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "demo");
+        const double drawingSpeed = 10.0;
+        var plan = planner.PlanContours(
+            [[new(new(100), new(0)), new(new(100), new(50))], [new(new(200), new(0)), new(new(200), new(50))]],
+            setup, new Recipe("test", drawingSpeed, .2, MaxSegmentLengthMm: 100));
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
+
+        // 开场去待机：起始位姿未知，按 X 平移与纸面 1:1 取绘制速度，段首段尾零速。
+        var approach = Assert.IsType<SegmentSpeedProfile>(commands[0].SpeedProfile);
+        Assert.Equal(new SegmentSpeedProfile(drawingSpeed, 0, 0), approach);
+
+        // 定位腿（两条轮廓各一条）：光点以绘制速度从待机位滑到轮廓起点。
+        Assert.Equal(drawingSpeed * 15 / 100, Assert.IsType<SegmentSpeedProfile>(commands[1].SpeedProfile).CruiseSpeed, 8);
+        var secondPositioning = Assert.IsType<SegmentSpeedProfile>(commands[4].SpeedProfile);
+        Assert.Equal(drawingSpeed * Math.Sqrt(15 * 15 + 5 * 5) / Math.Sqrt(100 * 100 + 50 * 50), secondPositioning.CruiseSpeed, 6);
+        Assert.Equal(0, secondPositioning.StartSpeed);
+        Assert.Equal(0, secondPositioning.EndSpeed);
+
+        // 回待机腿：光点以绘制速度从最后轨迹点 (200,50) 滑回纸面中心。
+        var returnLeg = Assert.IsType<SegmentSpeedProfile>(commands[^1].SpeedProfile);
+        Assert.Equal(drawingSpeed * Math.Sqrt(30 * 30 + 5 * 5) / Math.Sqrt(200 * 200 + 50 * 50), returnLeg.CruiseSpeed, 6);
+        Assert.Equal(0, returnLeg.StartSpeed);
+        Assert.Equal(0, returnLeg.EndSpeed);
+    }
+
+    [Fact]
+    public void Zero_length_travel_legs_keep_no_speed_profile()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "demo");
+        // 轮廓终点正好落在待机位的纸面投影 (0,0)：回待机腿零行程，保持无速度指令。
+        var plan = planner.Plan([new(new(100), new(0)), new(new(0), new(0))], setup,
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: 100));
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
+
+        Assert.Equal(new AxisPoint(new(0), new(0), new(0)), commands[^1].Target);
+        Assert.Null(commands[^1].SpeedProfile);
     }
 
     [Fact]
@@ -223,14 +269,17 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Paper_setup_rejects_out_of_range_distance_and_soft_limit_overflow()
+    public void Paper_setup_rejects_out_of_range_distance_and_keeps_finite_value_rules()
     {
         var setup = new PaperSetup(new(400), new(1000), new(1200), new(600), new(0), new(0), "dh-v1");
         Assert.Contains(setup.Validate(), x => x.Contains("500–2000"));
         Assert.DoesNotContain(setup.Validate(), x => x.Contains("X 轴"));
 
-        var shifted = setup with { CenterX = new Millimeters(76) };
-        Assert.Contains(shifted.Validate(), x => x.Contains("±75"));
+        // Xc 的行程适配取决于实际生效软限位（预检按控制器读回校验），纸面校验只负责有限性等几何规则。
+        var valid = new PaperSetup(new(1000), new(1000), new(800), new(600), new(80), new(0), "dh-v1");
+        Assert.Empty(valid.Validate());
+        var nonFinite = valid with { CenterX = new Millimeters(double.NaN) };
+        Assert.Contains(nonFinite.Validate(), x => x.Contains("有限数值"));
     }
 
     [Fact]
@@ -367,7 +416,8 @@ public class PlanningTests
     [Fact]
     public void Planner_turns_ttl_off_between_separate_imported_contours()
     {
-        var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
+        // 测试行程显式给出（覆盖负方向坐标），不依赖随包默认限位 0～150。
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         IReadOnlyList<IReadOnlyList<PaperPoint>> contours =
         [
             [new(new(-20), new(0)), new(new(-10), new(0))],
@@ -475,12 +525,106 @@ public class PlanningTests
     {
         Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("bad", SchemaVersion: 2, LaserBaselineOffsetMm: .251).Validate());
         Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy").Validate());
-        Assert.Equal(new SoftLimits(new(-75), new(75), new(-38), new(38), new(-25), new(25)), SoftLimits.Default);
+        Assert.Equal(new SoftLimits(new(0), new(150), new(-38), new(38), new(-25), new(25)), SoftLimits.Default);
     }
 
     [Fact]
     public void Structural_calibration_requires_the_current_schema()
     {
         Assert.Throws<InvalidOperationException>(() => new KinematicCalibration("legacy").Validate());
+    }
+
+    [Fact]
+    public void Plan_attaches_gate_delays_only_at_true_gate_transitions()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var contours = new IReadOnlyList<PaperPoint>[]
+        {
+            [new(new(0), new(0)), new(new(60), new(0))],
+            [new(new(0), new(10)), new(new(60), new(10))]
+        };
+        var plan = planner.PlanContours(contours, Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20));
+
+        Assert.Single(plan.Blocks);
+        Assert.Equal(new LaserGateTiming(10, 20), plan.LaserTiming);
+        var commands = plan.Blocks[0].Commands;
+        // 每个轮廓恰好一次开光转换（开光等待 10 ms）与一次关光转换（关光等待 20 ms）。
+        Assert.Equal(2, commands.Count(command => command.Laser == LaserGate.On && command.GateDelayMs == 10));
+        Assert.Equal(2, commands.Count(command => command.Laser == LaserGate.Off && command.GateDelayMs == 20));
+        Assert.All(commands.Where(command => command.GateDelayMs != 0), command =>
+            Assert.True((command.Laser == LaserGate.On && command.GateDelayMs == 10) ||
+                        (command.Laser == LaserGate.Off && command.GateDelayMs == 20)));
+        // 携带等待的命令必须紧跟在门控转换之后：缓冲计数与之一致（move + op + delay）。
+        var expectedInstructions = commands.Count + commands.Count(command => command.GateDelayMs > 0) + 4;
+        Assert.Equal(expectedInstructions, plan.Blocks[0].ControllerInstructionCount);
+        // 等待期间不是运动指令：所有延迟命令本身仍是真实轨迹点。
+        Assert.All(commands.Where(command => command.GateDelayMs > 0), command => Assert.True(double.IsFinite(command.Target.X.Value)));
+    }
+
+    [Fact]
+    public void Zero_gate_delays_keep_the_command_stream_free_of_delay_instructions()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var contour = new[] { new PaperPoint(new(0), new(0)), new PaperPoint(new(60), new(0)) };
+        var implicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2));
+        var explicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 0, LaserOffDelayMs: 0));
+
+        Assert.Equal(LaserGateTiming.Zero, implicitZero.LaserTiming);
+        // 缓冲块是独立实例，按块哈希与结构逐项比较。
+        Assert.Equal(implicitZero.Blocks.Select(block => block.Sha256), explicitZero.Blocks.Select(block => block.Sha256));
+        Assert.Equal(implicitZero.Blocks.SelectMany(block => block.Commands).ToArray(),
+            explicitZero.Blocks.SelectMany(block => block.Commands).ToArray());
+        Assert.DoesNotContain(implicitZero.Blocks.SelectMany(block => block.Commands), command => command.GateDelayMs != 0);
+        Assert.Equal(implicitZero.EstimatedDuration, explicitZero.EstimatedDuration);
+    }
+
+    [Fact]
+    public void Plan_identity_and_estimated_duration_reflect_gate_delays()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var contour = new[] { new PaperPoint(new(0), new(0)), new PaperPoint(new(60), new(0)) };
+        var plain = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2));
+        var delayed = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20));
+
+        Assert.NotEqual(plain.Hash, delayed.Hash);
+        // 单轮廓：一次开光等待 + 一次关光等待 = 30 ms。
+        Assert.Equal(0.03, (delayed.EstimatedDuration - plain.EstimatedDuration).TotalSeconds, 6);
+    }
+
+    [Fact]
+    public void Buffer_compiler_counts_gate_delay_instructions_and_carries_them_on_the_synthetic_close()
+    {
+        var points = Enumerable.Range(0, 300).Select(index => new AxisPoint(new(index), new(0), new(0))).ToArray();
+        var commands = new List<MotionCommand> { new(points[0], LaserGate.Off) };
+        commands.AddRange(points.Select(point => new MotionCommand(point, LaserGate.On) { GateDelayMs = 15 }));
+        commands.Add(new(points[^1], LaserGate.Off, IsContourBoundary: true) { GateDelayMs = 25 });
+
+        var blocks = new BufferCompiler().Compile(commands, 512, new LaserGateTiming(15, 25));
+
+        Assert.True(blocks.Count > 2);
+        Assert.All(blocks, block =>
+        {
+            Assert.True(block.IsValid(128));
+            Assert.InRange(block.ControllerInstructionCount, 2, 128);
+            // 分块新增的块尾关光同样是状态转换：合成的关闭命令必须携带关光等待。
+            Assert.All(block.Commands.Where(command => command.Laser == LaserGate.Off), command =>
+                Assert.True(command.GateDelayMs is 0 or 25));
+            Assert.All(block.Commands.Where(command => command.Laser == LaserGate.On), command =>
+                Assert.Equal(15, command.GateDelayMs));
+        });
+        // 每块第一条命令都是关光，且块首不引入开光转换之外的多余等待。
+        Assert.All(blocks, block => Assert.Equal(LaserGate.Off, block.Commands[0].Laser));
+    }
+
+    [Fact]
+    public void Buffer_compiler_rejects_capacity_that_cannot_fit_the_gate_delay_instructions()
+    {
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var commands = new[] { new MotionCommand(point, LaserGate.Off), new MotionCommand(point, LaserGate.On), new MotionCommand(point, LaserGate.Off) };
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new BufferCompiler().Compile(commands, 5, new LaserGateTiming(10, 20)));
+
+        Assert.Contains("至少需要 7", error.Message);
     }
 }

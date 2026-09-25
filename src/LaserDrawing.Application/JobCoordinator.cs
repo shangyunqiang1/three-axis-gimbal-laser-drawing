@@ -111,6 +111,11 @@ public sealed class PreflightService
         if (plan is null || plan.Blocks.Count == 0 || plan.Blocks.Any(block =>
                 !block.IsValid(recipe.EffectiveBufferCapacity) || !block.IsValid(controllerCapacity)))
             failures.Add("轨迹计划或缓冲块无效。");
+        // 等待参数进入计划快照：预检之后激光等待配置发生变化时，旧计划与当前配方不再一致，必须重新预检。
+        if (plan is not null && plan.LaserTiming != LaserGateTiming.From(recipe))
+            failures.Add($"轨迹计划的激光等待参数与当前配方不一致" +
+                $"（计划：开光 {plan.LaserTiming.OnDelayMs} ms / 关光 {plan.LaserTiming.OffDelayMs} ms；" +
+                $"当前：开光 {recipe.LaserOnDelayMs} ms / 关光 {recipe.LaserOffDelayMs} ms）。请重新预检后启动。");
         // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
         if (plan is not null && enforcedLimits is { } limits)
         {
@@ -190,6 +195,20 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         controller.TryGetAxisMotionLimits(EngineeringAxis.X)?.SoftLimitsFromController == true &&
         controller.TryGetAxisMotionLimits(EngineeringAxis.A)?.SoftLimitsFromController == true &&
         controller.TryGetAxisMotionLimits(EngineeringAxis.B)?.SoftLimitsFromController == true;
+
+    /// <summary>
+    /// 各轴当前生效的动态参数（速度/加速度，取自控制器报告的驱动参数），供规划核验各轴速度与加减速；
+    /// 任一轴无法报告或数值不可用时返回 null——规划跳过该核验，也不得声称已核验。
+    /// </summary>
+    public AxisDynamicLimits? TryGetAxisDynamicLimits()
+    {
+        var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
+        var a = controller.TryGetDynamicProfile(EngineeringAxis.A);
+        var b = controller.TryGetDynamicProfile(EngineeringAxis.B);
+        if (x is null || a is null || b is null) return null;
+        var limits = new AxisDynamicLimits(x.Speed, x.Accel, a.Speed, a.Accel, b.Speed, b.Accel);
+        return limits.IsUsable ? limits : null;
+    }
 
     private double ForwardLimitOf(EngineeringAxis axis, double fallback) =>
         controller.TryGetAxisMotionLimits(axis)?.ForwardSoftLimit ?? fallback;
@@ -760,10 +779,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     }
 
     /// <summary>
-    /// Applies a TTL output/polarity change without restarting the application. The change is rejected
-    /// while an execution or manual laser test is active, and the adapter verifies the new mapping OFF.
+    /// Applies a TTL output/polarity change and the laser on/off delays without restarting the application.
+    /// The change is rejected while an execution or manual laser test is active, and the adapter verifies the
+    /// new mapping OFF. The delays only update the running planning inputs: the next precheck plans with them.
     /// </summary>
-    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken)
+    public async Task ApplyLaserConfigurationAsync(int output, bool activeHigh, int laserOnDelayMs, int laserOffDelayMs, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
@@ -780,7 +800,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                     throw new InvalidOperationException("TTL 激光输出仍为开启状态，请先关闭激光并重新读取真实状态。");
             }
 
-            await controller.ApplyLaserConfigurationAsync(output, activeHigh, cancellationToken);
+            await controller.ApplyLaserConfigurationAsync(output, activeHigh, laserOnDelayMs, laserOffDelayMs, cancellationToken);
             if (LatestSnapshot is not null)
                 LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }

@@ -10,7 +10,7 @@ public sealed class JobPreparationServiceTests
 {
     private static readonly PaperSetup Setup = new(new(1000), new(1000), new(800), new(600), new(0), new(0), "test");
     private static readonly Recipe Recipe = new("test", 120, .2);
-    private static readonly IKinematicsModel Model = new DemoKinematicsModel(SoftLimits.Default);
+    private static readonly IKinematicsModel Model = new DemoKinematicsModel(TestLimits.Wide);
 
     [Fact]
     public async Task Prepare_and_check_returns_the_planned_artwork_and_successful_preflight()
@@ -22,7 +22,7 @@ public sealed class JobPreparationServiceTests
         var planner = new RecordingPlanner(prepared);
         var service = new JobPreparationService(planner, coordinator, Model);
 
-        var result = await service.PrepareAndCheckAsync(prepared.Artwork, Setup, Recipe, CancellationToken.None);
+        var result = await service.PrepareAndCheckAsync(prepared.Artwork, Setup, Recipe, xReciprocation: null, CancellationToken.None);
 
         Assert.Same(prepared, result.Prepared);
         Assert.True(result.Preflight.Passed);
@@ -40,7 +40,7 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, coordinator, Model);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, CancellationToken.None));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, xReciprocation: null, CancellationToken.None));
 
         Assert.Equal("规划失败", exception.Message);
         Assert.Equal(1, planner.Calls);
@@ -58,7 +58,7 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, coordinator, Model);
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, xReciprocation: null, cancellation.Token));
 
         Assert.Equal(1, planner.Calls);
         Assert.Equal(1, controller.ReadCount);
@@ -74,7 +74,7 @@ public sealed class JobPreparationServiceTests
         var planner = new BlockingPlanner();
         var service = new JobPreparationService(planner, coordinator, Model);
 
-        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token);
+        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, xReciprocation: null, cancellation.Token);
         await planner.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(operation.IsCompleted);
 
@@ -95,7 +95,7 @@ public sealed class JobPreparationServiceTests
         using var cancellation = new CancellationTokenSource();
         var service = new JobPreparationService(new RecordingPlanner(Prepared()), coordinator, Model);
 
-        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, cancellation.Token);
+        var operation = service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, xReciprocation: null, cancellation.Token);
         await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.False(controller.LastReadToken.CanBeCanceled);
 
@@ -115,7 +115,7 @@ public sealed class JobPreparationServiceTests
         var service = new JobPreparationService(planner, new JobCoordinator(controller, new PreflightService()), null);
 
         var exception = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, CancellationToken.None));
+            service.PrepareAndCheckAsync(Prepared().Artwork, Setup, Recipe, xReciprocation: null, CancellationToken.None));
 
         Assert.Contains("未加载有效的机构标定", exception.Message);
         Assert.Null(service.KinematicsModelVersion);
@@ -139,7 +139,7 @@ public sealed class JobPreparationServiceTests
         var artwork = new ArtworkDocument("test", [[new(new(-100), new(0)), new(new(100), new(0))]], []);
 
         var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PrepareAndCheckAsync(artwork, setup, new Recipe("test", 120, .2), CancellationToken.None));
+            service.PrepareAndCheckAsync(artwork, setup, new Recipe("test", 120, .2), xReciprocation: null, CancellationToken.None));
 
         Assert.Contains("软限位", error.Message);
         Assert.Contains("1.00", error.Message);
@@ -148,9 +148,11 @@ public sealed class JobPreparationServiceTests
 
     private static PreparedArtworkPlan Prepared()
     {
-        IReadOnlyList<IReadOnlyList<PaperPoint>> contours = [[new(new(-10), new(0)), new(new(10), new(0))]];
+        IReadOnlyList<IReadOnlyList<PaperPoint>> contours = [[new(new(70), new(0)), new(new(80), new(0))]];
         var artwork = new ArtworkDocument("test", contours, []);
-        var plan = new TrajectoryPlanner(Model).PlanContours(contours, Setup, Recipe);
+        // 规划用独立纸面（Xc=75）：坐标落在随包默认限位扣除裕量后的有效范围内，预检可完整通过。
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(75), new(0), "test");
+        var plan = new TrajectoryPlanner(Model).PlanContours(contours, setup, Recipe);
         return new(artwork, new(contours, 1), plan);
     }
 
@@ -159,7 +161,8 @@ public sealed class JobPreparationServiceTests
         public int Calls { get; private set; }
 
         public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
-            IKinematicsModel kinematics, CancellationToken cancellationToken = default)
+            IKinematicsModel kinematics, XReciprocationSettings? xReciprocation = null,
+            AxisDynamicLimits? dynamicLimits = null, CancellationToken cancellationToken = default)
         {
             Calls++;
             onPrepare?.Invoke();
@@ -174,7 +177,8 @@ public sealed class JobPreparationServiceTests
         public int Calls { get; private set; }
 
         public PreparedArtworkPlan Prepare(ArtworkDocument artwork, PaperSetup setup, Recipe recipe,
-            IKinematicsModel kinematics, CancellationToken cancellationToken = default)
+            IKinematicsModel kinematics, XReciprocationSettings? xReciprocation = null,
+            AxisDynamicLimits? dynamicLimits = null, CancellationToken cancellationToken = default)
         {
             Calls++;
             Started.TrySetResult();

@@ -16,7 +16,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Plays_every_image_in_order_and_stops_after_the_last_one()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -44,7 +44,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Stops_the_whole_batch_when_an_image_fails_its_preflight()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -70,7 +70,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Repeats_the_list_until_stopped_when_looping()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -98,7 +98,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Waits_the_configured_dwell_between_images()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -124,7 +124,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Owns_the_device_for_the_whole_batch_and_leaves_it_stopped()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -143,7 +143,7 @@ public sealed class BatchDemoRunnerTests
         Assert.True(coordinator.IsBatchDemoActive);
         Assert.Equal(JobState.Running, coordinator.State);
         var rejection = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => coordinator.ApplyLaserConfigurationAsync(7, true, CancellationToken.None));
+            () => coordinator.ApplyLaserConfigurationAsync(7, true, 0, 0, CancellationToken.None));
         Assert.Contains("批量演示进行中", rejection.Message);
 
         runner.RequestStop();
@@ -175,7 +175,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Rejects_an_empty_list()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await using var runner = new BatchDemoRunner(Preparation(coordinator), coordinator, TimeSpan.FromMilliseconds(5));
 
@@ -186,8 +186,83 @@ public sealed class BatchDemoRunnerTests
         Assert.False(coordinator.IsBatchDemoActive);
     }
 
+    [Fact]
+    public async Task Batch_plays_each_image_with_the_frozen_reciprocation_settings()
+    {
+        // 批量与单图使用同一规则：设置随任务冻结，每张图执行完整的 N 次往返（50→100→50）。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
+        advances.Start();
+        var setup = Setup with { CenterX = new Millimeters(75) };
+        var model = new CalibratedKinematicsModel(
+            new KinematicCalibration("recip-batch-v1", SchemaVersion: 2, LaserOffsetZ: 55), TestLimits.Wide);
+        await using var runner = new BatchDemoRunner(new(new ArtworkPlanningService(), coordinator, model), coordinator,
+            TimeSpan.FromMilliseconds(5));
+        var started = false;
+        runner.Progress += (_, progress) =>
+        {
+            if (!progress.Status.StartsWith("正在绘制：")) return;
+            started = true;
+            _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+        };
+
+        var settings = new BatchDemoSettings(setup, Recipe, false, TimeSpan.Zero,
+            new XReciprocationSettings(true, new(50), new(100), 1));
+        var result = await runner.RunAsync([Item("甲")], settings, CancellationToken.None);
+
+        Assert.True(result.CompletedAll, result.Status);
+        Assert.True(started, result.Status);
+        var xs = controller.PreloadedBlocks.SelectMany(block => block.Commands)
+            .Where(command => command.Laser == LaserGate.On)
+            .Select(command => command.Target.X.Value).ToArray();
+        Assert.NotEmpty(xs);
+        Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
+        Assert.Equal(100, xs.Max(), 3);
+        Assert.Equal(50, xs.Last(), 6);
+    }
+
+    [Fact]
+    public async Task Batch_demo_plans_every_image_with_the_frozen_laser_gate_delays()
+    {
+        // 批量演示使用同一份参数快照：每张图的每次开关光转换都携带相同等待，分块新增的转换也不例外。
+        // 待机位是 (Xc, 0, 0)：旧 ±75 行程的仿真控制器配合既有测试几何（Xc=0）。
+        await using var controller = TestLimits.LegacySimulator();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
+        advances.Start();
+        await using var runner = new BatchDemoRunner(Preparation(coordinator), coordinator, TimeSpan.FromMilliseconds(5));
+        var started = false;
+        runner.Progress += (_, progress) =>
+        {
+            if (!progress.Status.StartsWith("正在绘制：")) return;
+            started = true;
+            _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+        };
+
+        var settings = new BatchDemoSettings(Setup, Recipe with { LaserOnDelayMs = 15, LaserOffDelayMs = 25 }, false, TimeSpan.Zero);
+        var result = await runner.RunAsync([Item("甲"), Item("乙")], settings, CancellationToken.None);
+
+        Assert.True(result.CompletedAll, result.Status);
+        Assert.True(started, result.Status);
+        // 两张图先后预装：全部块（按块内门控转换顺序）都必须携带快照里的等待值。
+        Assert.True(controller.PreloadedBlocks.Count >= 2, "两张图应各自产生至少一个缓冲块");
+        foreach (var block in controller.PreloadedBlocks)
+        {
+            var currentGate = LaserGate.Off;
+            foreach (var command in block.Commands)
+            {
+                if (command.Laser == currentGate) continue;
+                Assert.Equal(command.Laser == LaserGate.On ? 15 : 25, command.GateDelayMs);
+                currentGate = command.Laser;
+            }
+        }
+    }
+
     private static JobPreparationService Preparation(JobCoordinator coordinator) =>
-        new(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default));
+        new(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide));
 
     private static BatchDemoSettings Settings(bool loop, TimeSpan dwell) => new(Setup, Recipe, loop, dwell);
 

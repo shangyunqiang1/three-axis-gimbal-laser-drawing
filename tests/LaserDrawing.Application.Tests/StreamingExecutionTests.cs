@@ -156,6 +156,21 @@ public sealed class StreamingExecutionTests
     }
 
     [Fact]
+    public async Task Start_rejects_a_plan_whose_laser_gate_delays_no_longer_match_the_recipe()
+    {
+        // 预检之后修改等待参数时，旧计划必须整体过期，不能在半个作业中混用新旧参数。
+        await using var controller = new StreamingController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var plan = Plan(2) with { LaserTiming = new LaserGateTiming(10, 20) };
+
+        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), plan, CancellationToken.None);
+
+        Assert.False(result.Passed);
+        Assert.Contains("激光等待参数与当前配方不一致", result.Failures.Single());
+    }
+
+    [Fact]
     public async Task Stop_confirms_when_only_the_controllers_held_slot_remains()
     {
         await using var controller = new StreamingController { AppendAllowed = false, HeldSlotsAfterDrain = 1 };
@@ -182,9 +197,9 @@ public sealed class StreamingExecutionTests
 
     private static BufferBlock Block(int index) => new(index,
     [
-        new MotionCommand(new AxisPoint(new(index), new(0), new(0)), LaserGate.Off),
-        new MotionCommand(new AxisPoint(new(index + .25), new(0), new(0)), LaserGate.On),
-        new MotionCommand(new AxisPoint(new(index + .5), new(0), new(0)), LaserGate.Off, true)
+        new MotionCommand(new AxisPoint(new(75 + index), new(0), new(0)), LaserGate.Off),
+        new MotionCommand(new AxisPoint(new(75 + index + .25), new(0), new(0)), LaserGate.On),
+        new MotionCommand(new AxisPoint(new(75 + index + .5), new(0), new(0)), LaserGate.Off, true)
     ], $"stream-{index}");
 
     private sealed class StreamingController : IMotionController, IStreamingMotionController

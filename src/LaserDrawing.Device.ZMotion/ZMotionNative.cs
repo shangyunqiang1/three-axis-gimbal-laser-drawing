@@ -51,6 +51,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int GetTable(IntPtr handle, int start, int count, float[] values) => NativeGetTable(handle, start, count, values);
     public int SetTable(IntPtr handle, int start, int count, float[] values) => NativeSetTable(handle, start, count, values);
     public int MoveOp(IntPtr handle, int axis, int output, int value) => NativeMoveOp(handle, axis, output, value);
+    public int MoveDelay(IntPtr handle, int axis, int timeMs) => NativeMoveDelay(handle, axis, timeMs);
     public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
     public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbsSp(handle, axisCount, axes, positions);
     public int SetMerge(IntPtr handle, int axis, int value) => NativeSetMerge(handle, axis, value);
@@ -118,6 +119,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSetTable(IntPtr handle, int start, int count, float[] values);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveOp", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveOp(IntPtr handle, int axis, int output, int value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveDelay", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMoveDelay(IntPtr handle, int axis, int timeMs);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbs", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbsSp", CallingConvention = CallingConvention.StdCall)]

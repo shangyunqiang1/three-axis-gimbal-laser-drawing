@@ -17,7 +17,8 @@ public sealed class CancellationTests
         Assert.ThrowsAny<OperationCanceledException>(() => importer.Retessellate(artwork, new(), cancellation.Token));
         Assert.ThrowsAny<OperationCanceledException>(() => new ArtworkPlanningService().Prepare(artwork,
             new(new(1000), new(1000), new(400), new(400), new(0), new(0), "test"),
-            new("test", 10, .2), new DemoKinematicsModel(SoftLimits.Default), cancellation.Token));
+            new("test", 10, .2), new DemoKinematicsModel(TestLimits.Wide), xReciprocation: null,
+            dynamicLimits: null, cancellation.Token));
     }
 
     [Fact]

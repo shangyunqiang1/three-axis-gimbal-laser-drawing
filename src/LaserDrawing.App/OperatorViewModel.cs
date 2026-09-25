@@ -76,9 +76,11 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly IArtworkImporter _artworkImporter;
     private readonly JobPreparationService _preparation;
     private readonly Func<string, string, Task> _recordAsync;
-    private readonly MachineConfigurationSummary? _machineOptions;
+    private MachineConfigurationSummary? _machineOptions;
     private readonly SynchronizationContext? _uiContext;
     private string _paperDistance, _width, _height, _centerX, _verticalOffset;
+    private bool _xReciprocationEnabled = XReciprocationSettings.Default.Enabled;
+    private string _xMinPosition = "50.00", _xMaxPosition = "100.00", _xRoundTrips = "1";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
@@ -158,6 +160,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         _height = paperSetupLoad.Configuration.Height;
         _centerX = paperSetupLoad.Configuration.CenterX;
         _verticalOffset = paperSetupLoad.Configuration.VerticalOffset;
+        _xReciprocationEnabled = paperSetupLoad.Configuration.XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled;
+        _xMinPosition = paperSetupLoad.Configuration.XMinPosition ?? "50.00";
+        _xMaxPosition = paperSetupLoad.Configuration.XMaxPosition ?? "100.00";
+        _xRoundTrips = paperSetupLoad.Configuration.XRoundTrips ?? "1";
         if (paperSetupLoad.Error is not null) Message = paperSetupLoad.Error;
         _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;
@@ -244,6 +250,19 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(KinematicsModelVersion));
         OnPropertyChanged(nameof(PaperDistanceCorrectionText));
         OnPropertyChanged(nameof(CorrectedPaperDistanceText));
+        OnPropertyChanged(nameof(MotionPlanText));
+    }
+
+    /// <summary>
+    /// 在线保存激光等待/TTL 参数后刷新本机规划输入。等待参数进入下一次预检的配方快照；已有预检结果
+    /// 一并失效，防止旧计划按旧参数启动。
+    /// </summary>
+    internal void UpdateMachineOptions(MachineConfigurationSummary? options)
+    {
+        _machineOptions = options;
+        InvalidatePrecheck();
+        OnPropertyChanged(nameof(EffectiveBufferCapacity));
+        OnPropertyChanged(nameof(CurrentRecipe));
         OnPropertyChanged(nameof(MotionPlanText));
     }
 
@@ -397,6 +416,23 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string Height { get => _height; set { if (Set(ref _height, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    // X 往返设置：位于操作员页 Xc 参数下方；范围使用 X 轴伺服绝对坐标（mm），仅约束绘图阶段。
+    public bool XReciprocationEnabled
+    {
+        get => _xReciprocationEnabled;
+        set
+        {
+            if (!Set(ref _xReciprocationEnabled, value)) return;
+            OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
+            AdvanceToPaperStep();
+            SavePaperSetup();
+        }
+    }
+    public string XMinPosition { get => _xMinPosition; set { if (Set(ref _xMinPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    public string XMaxPosition { get => _xMaxPosition; set { if (Set(ref _xMaxPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    public string XRoundTrips { get => _xRoundTrips; set { if (Set(ref _xRoundTrips, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    /// <summary>关闭往返后保留参数值并禁用相关输入；批量占用设备时与其它纸面输入一同禁用。</summary>
+    public bool IsXReciprocationInputEnabled => IsManualControlEnabled && XReciprocationEnabled;
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
     public string DrawingSpeed
     {
@@ -525,6 +561,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (!Set(ref _isBatchRunning, value)) return;
             OnPropertyChanged(nameof(IsManualControlEnabled));
+            OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
             NotifyCommandState();
         }
     }
@@ -585,7 +622,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         : _batchPlaylistError ?? (_batchPlaylist.Count == 0 ? "播放清单为空，请先加入图案。" : $"播放清单共 {_batchPlaylist.Count} 张图。");
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
     public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version,
-        ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration), ParseRecipeValue(MaxSegmentLength));
+        ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration), ParseRecipeValue(MaxSegmentLength),
+        _machineOptions?.LaserOnDelayMs ?? 0, _machineOptions?.LaserOffDelayMs ?? 0);
     public string MotionPlanText
     {
         get
@@ -919,16 +957,17 @@ public sealed class OperatorViewModel : ObservableViewModel
                 if (!_batchPrecheckPassed) return;
             }
 
-            // Freeze the paper setup and recipe now: the batch plays these values whatever is edited later.
+            // Freeze the paper setup, recipe and X reciprocation now: the batch plays these values whatever is edited later.
             var setup = BuildSetup();
             var recipe = Recipe();
+            var xReciprocation = BuildXReciprocation();
             InvalidateSinglePrecheck();
             _reportedBatchImages = 0;
             IsBatchRunning = true;
             BatchProgressText = $"正在启动批量演示：{items.Count} 张图…";
             await RecordAsync("BatchStarted", $"批量演示开始：{items.Count} 张图，循环 {(BatchLoop ? "开启" : "关闭")}，图间间隔 {dwell.TotalSeconds:F0} 秒。");
 
-            var result = await _batchRunner.RunAsync(items, new BatchDemoSettings(setup, recipe, BatchLoop, dwell), CancellationToken.None);
+            var result = await _batchRunner.RunAsync(items, new BatchDemoSettings(setup, recipe, BatchLoop, dwell, xReciprocation), CancellationToken.None);
 
             BatchProgressText = result.Status;
             await RecordAsync(result.CompletedAll ? "BatchCompleted" : "BatchStopped", result.Status);
@@ -960,11 +999,13 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (items.Count == 0) throw new InvalidOperationException("播放清单中没有可解析的图案，请先添加图案。");
             var setup = BuildSetup();
             var recipe = Recipe();
+            var xReciprocation = BuildXReciprocation();
             var failures = new List<string>();
             var executionPoints = 0;
+            PlanSnapshot? lastPlan = null;
             foreach (var item in items)
             {
-                var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, CancellationToken.None);
+                var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, xReciprocation, CancellationToken.None);
                 if (version != _precheckVersion)
                 {
                     BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新开始批量演示。";
@@ -973,13 +1014,16 @@ public sealed class OperatorViewModel : ObservableViewModel
                 if (!preparation.Preflight.Passed)
                     failures.Add($"{item.Name}：{preparation.Preflight.Failures.FirstOrDefault() ?? "预检未通过"}");
                 else
+                {
                     executionPoints += preparation.Prepared.Plan.ExecutionPointCount;
+                    lastPlan = preparation.Prepared.Plan;
+                }
             }
             HasBatchPrechecked = true;
             if (failures.Count == 0)
             {
                 _batchPrecheckPassed = true;
-                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图，共 {executionPoints} 个实际轨迹点（执行前逐张复核）。";
+                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图，{DescribePlanX(lastPlan!)}共 {executionPoints} 个实际轨迹点（执行前逐张复核）。";
             }
             else
             {
@@ -1077,8 +1121,9 @@ public sealed class OperatorViewModel : ObservableViewModel
                 throw new InvalidOperationException("请选择内置图案，或导入至少含两个有效轨迹点的 DXF 文件。");
             var setup = BuildSetup();
             var recipe = Recipe();
+            var xReciprocation = BuildXReciprocation();
             var source = PatternSource == "自定义图案" ? _customArtwork! : new ArtworkDocument("内置图案", artwork, []);
-            var preparation = await _preparation.PrepareAndCheckAsync(source, setup, recipe, operation.Token);
+            var preparation = await _preparation.PrepareAndCheckAsync(source, setup, recipe, xReciprocation, operation.Token);
             if (version != _precheckVersion) return;
             var prepared = preparation.Prepared;
             var plan = prepared.Plan;
@@ -1099,7 +1144,9 @@ public sealed class OperatorViewModel : ObservableViewModel
             CanStart = result.Passed;
             HasPrechecked = true;
             CurrentStep = 3;
-            Message = result.Passed ? "预检通过：自动开始演示" : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
+            // 预检摘要给出实际计划的 X 范围、往返次数、预计时长（降速已在估时中体现）及阻断原因。
+            Message = result.Passed ? $"预检通过：{DescribePlanX(plan)}预计时长 {plan.EstimatedDuration.TotalSeconds:F1} 秒，自动开始演示"
+                : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
         }
         catch (Exception ex)
         {
@@ -1233,15 +1280,16 @@ public sealed class OperatorViewModel : ObservableViewModel
     }
 
     /// <summary>
-    /// Remembers the operator's paper entry so the next start opens on the same paper. Half-typed or rejected
-    /// values are not stored, leaving the last usable setup as the default. Only the paper file is written here:
-    /// the precheck is still what decides whether a setup may be drawn.
+    /// Remembers the operator's paper entry and X reciprocation settings so the next start opens on the same
+    /// values. Half-typed or rejected values are not stored, leaving the last usable setup as the default.
+    /// Only the paper file is written here: the precheck is still what decides whether a setup may be drawn.
     /// </summary>
     private void SavePaperSetup()
     {
         if (_paperSetupStore is null) return;
-        var candidate = new PaperSetupConfiguration(PaperSetupConfiguration.CurrentSchemaVersion, _paperDistance, _width, _height, _centerX, _verticalOffset);
-        if (!PaperSetupConfiguration.TryParse(candidate, out _)) return;
+        var candidate = new PaperSetupConfiguration(PaperSetupConfiguration.CurrentSchemaVersion, _paperDistance, _width, _height,
+            _centerX, _verticalOffset, _xReciprocationEnabled, _xMinPosition, _xMaxPosition, _xRoundTrips);
+        if (!PaperSetupConfiguration.TryParse(candidate, out _, out _)) return;
         try
         {
             _paperSetupStore.Save(candidate);
@@ -1251,6 +1299,35 @@ public sealed class OperatorViewModel : ObservableViewModel
             Message = $"纸面参数未保存：{error.Message}";
         }
     }
+
+    /// <summary>
+    /// Reads the X reciprocation inputs as a planning-input snapshot. When the toggle is off the values stay
+    /// editable-preserved but the plan returns to the fixed-Xc behaviour, so only the toggle decides motion.
+    /// Throws with the domain message when an enabled value is not usable — the precheck surfaces it like any
+    /// other rejected parameter and nothing is started or persisted over the last valid save.
+    /// </summary>
+    private XReciprocationSettings BuildXReciprocation()
+    {
+        var minX = Parse(XMinPosition);
+        var maxX = Parse(XMaxPosition);
+        if (!int.TryParse(_xRoundTrips, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out var roundTrips))
+            throw new InvalidOperationException($"每张图往返次数必须是 1–{XReciprocationSettings.MaxRoundTrips} 的整数。");
+        var settings = new XReciprocationSettings(XReciprocationEnabled, new(minX), new(maxX), roundTrips);
+        if (XReciprocationEnabled)
+        {
+            var errors = settings.Validate();
+            if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
+        }
+        return settings;
+    }
+
+    /// <summary>预检摘要中的 X 描述：开启往返时给出实际计划范围与次数（含同步降速提示），关闭时说明 X 固定。</summary>
+    private static string DescribePlanX(PlanSnapshot plan) => plan.XReciprocation is { } reciprocation
+        ? $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次" +
+          (reciprocation.SpeedScale < 1 ? $"（为满足轴动态参数已同步降速至 {reciprocation.SpeedScale:P0}）" : "")
+          + "，"
+        : "X 固定为 Xc，";
 
     private void InvalidatePrecheck()
     {

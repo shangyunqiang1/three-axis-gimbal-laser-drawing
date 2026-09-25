@@ -14,6 +14,9 @@ public sealed class MachineConfigurationDraft
     public int BufferAnchorAxis { get; set; }
     public int LaserOutput { get; set; }
     public bool LaserActiveHigh { get; set; }
+    /// <summary>激光开关等待时间（毫秒），设备工程师维护的机器参数；非负整数，0 与现状一致。</summary>
+    public int LaserOnDelayMs { get; set; }
+    public int LaserOffDelayMs { get; set; }
     public int BufferCapacity { get; init; }
     public IReadOnlyList<MachineAxisSettingsDraft> Axes { get; init; } = [];
     public KinematicCalibrationDraft Kinematics { get; set; } = new();

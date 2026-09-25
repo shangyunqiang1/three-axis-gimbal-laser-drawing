@@ -21,6 +21,7 @@ public interface IZMotionNative
     int GetTable(IntPtr handle, int start, int count, float[] values);
     int SetTable(IntPtr handle, int start, int count, float[] values);
     int MoveOp(IntPtr handle, int axis, int output, int value);
+    int MoveDelay(IntPtr handle, int axis, int timeMs);
     int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions);
     int SetMerge(IntPtr handle, int axis, int value);

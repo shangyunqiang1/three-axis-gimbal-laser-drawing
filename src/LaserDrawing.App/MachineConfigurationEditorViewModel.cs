@@ -167,11 +167,15 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             if (!IsAvailable) throw new InvalidOperationException("未找到 machine.json。");
             if (_textFileStore is null) throw new InvalidOperationException("当前运行未配置机器文件存储。");
             if (_codec is null) throw new InvalidOperationException("当前运行未配置机器参数编解码器。");
+            ValidateLaserDelay("开光等待时间", Draft.LaserOnDelayMs);
+            ValidateLaserDelay("关光等待时间", Draft.LaserOffDelayMs);
 
             var sourceJson = _textFileStore.ReadAllText(_configurationPath!);
             var sourceDraft = _codec.ReadDraft(sourceJson);
             sourceDraft.LaserOutput = Draft.LaserOutput;
             sourceDraft.LaserActiveHigh = Draft.LaserActiveHigh;
+            sourceDraft.LaserOnDelayMs = Draft.LaserOnDelayMs;
+            sourceDraft.LaserOffDelayMs = Draft.LaserOffDelayMs;
             var updatedJson = _codec.ApplyDraft(sourceJson, sourceDraft);
             _codec.Validate(updatedJson);
             _textFileStore.WriteAllTextAtomically(_configurationPath!, updatedJson);
@@ -180,25 +184,40 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             string applyNote;
             try
             {
-                await _coordinator.ApplyLaserConfigurationAsync(Draft.LaserOutput, Draft.LaserActiveHigh, CancellationToken.None);
+                await _coordinator.ApplyLaserConfigurationAsync(Draft.LaserOutput, Draft.LaserActiveHigh,
+                    Draft.LaserOnDelayMs, Draft.LaserOffDelayMs, CancellationToken.None);
                 if (_owner.MachineConfiguration is { } current)
-                    _owner.UpdateMachineConfiguration(current with { LaserOutput = Draft.LaserOutput, LaserActiveHigh = Draft.LaserActiveHigh });
+                    _owner.UpdateMachineConfiguration(current with
+                    {
+                        LaserOutput = Draft.LaserOutput,
+                        LaserActiveHigh = Draft.LaserActiveHigh,
+                        LaserOnDelayMs = Draft.LaserOnDelayMs,
+                        LaserOffDelayMs = Draft.LaserOffDelayMs
+                    });
                 // The adapter only writes to hardware while a session is established; without one it just
                 // updates the local options, so report that instead of claiming the change reached the controller.
+                // 等待参数从不写入控制器：它只更新本机规划输入，随下一次预检进入计划。
                 applyNote = HasEstablishedSession()
-                    ? "已在控制器上即时生效"
-                    : "控制器未连接，已更新本机运行配置，连接后按新配置输出";
+                    ? "TTL 已在控制器上即时生效；等待参数已更新本机配置，将在下一次预检规划时生效"
+                    : "控制器未连接，已更新本机运行配置：连接后按新配置输出，等待参数在下一次预检规划时生效";
             }
             catch (Exception applyError)
             {
-                applyNote = $"已写入 machine.json，但即时生效被拒绝：{applyError.Message}";
+                applyNote = $"已写入 machine.json，但即时生效被拒绝：{applyError.Message}。等待参数将在重启软件或下次成功应用后生效";
             }
 
-            Status = $"TTL 配置已保存，{applyNote}；未向控制器写入任何轴参数。";
+            Status = $"TTL 与激光等待参数已保存，{applyNote}；未向控制器写入任何轴参数。";
             _owner.ReportMessage(Status);
-            await _owner.RecordAsync("LaserConfigurationSaved", $"已保存 TTL 配置：输出 {Draft.LaserOutput}；{applyNote}；未写入轴参数。");
+            await _owner.RecordAsync("LaserConfigurationSaved",
+                $"已保存 TTL 配置：输出 {Draft.LaserOutput}；开光等待 {Draft.LaserOnDelayMs} ms；关光等待 {Draft.LaserOffDelayMs} ms；{applyNote}；未写入轴参数。");
         }
         catch (Exception error) { Status = $"TTL 配置未保存：{error.Message}"; }
+    }
+
+    private static void ValidateLaserDelay(string name, int milliseconds)
+    {
+        if (milliseconds is < 0 or > Recipe.MaxLaserDelayMs)
+            throw new InvalidOperationException($"{name}必须为 0～{Recipe.MaxLaserDelayMs} 之间的整数毫秒。");
     }
 
     private async Task SaveHomingOffsetsAsync()

@@ -41,7 +41,8 @@ public sealed record PaperSetup(
         if (PaperDistance.Value is < 500 or > 2000) errors.Add("纸面距离必须在 500–2000 mm 范围内。");
         if (Width.Value <= 0 || Height.Value <= 0) errors.Add("打印区域 W/H 必须大于 0。");
         if (string.IsNullOrWhiteSpace(DhCalibrationVersion)) errors.Add("缺少有效的 DH 机构标定版本。");
-        if (CenterX.Value is < -75 or > 75) errors.Add("纸面中心 Xc 必须在 X 轴 ±75 mm 行程内。");
+        // Xc 是否落在本机 X 行程内取决于实际生效软限位（控制器读回优先），属于预检的机器验证，
+        // 不是与硬件无关的纸面几何规则，因此这里只校验数值本身的有限性。
         return errors;
     }
 }
@@ -53,7 +54,72 @@ public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin
         point.A.Value >= AMin.Value && point.A.Value <= AMax.Value &&
         point.B.Value >= BMin.Value && point.B.Value <= BMax.Value;
 
-    public static SoftLimits Default { get; } = new(new(-75), new(75), new(-38), new(38), new(-25), new(25));
+    /// <summary>
+    /// 随包默认软限位：X 0～150 mm（Xc=75 位于行程中心）。仅作为控制器与 machine.json 都没有给出限位时的
+    /// 最后兜底；实际生效限位始终以控制器读回为准，旧机器仍读回 ±75 时预检会按读回值阻断并提示。
+    /// </summary>
+    public static SoftLimits Default { get; } = new(new(0), new(150), new(-38), new(38), new(-25), new(25));
+}
+
+/// <summary>
+/// 绘图阶段 X 轴往返设置，作为任务规划输入（独立于纸面几何参数；不以修改 <see cref="PaperSetup.CenterX"/> 实现）。
+/// 范围使用 X 轴伺服绝对坐标（mm），只约束绘图及轮廓间保持的 X；待机位仍是 (Xc, 0, 0)。
+/// </summary>
+public sealed record XReciprocationSettings(
+    bool Enabled,
+    Millimeters MinX,
+    Millimeters MaxX,
+    int RoundTrips,
+    double SamplingToleranceMm = 0.5)
+{
+    /// <summary>每次开启往返时建议的上限：在给出实测依据前先限制换向频率。</summary>
+    public const int MaxRoundTrips = 10;
+
+    /// <summary>
+    /// X 位置分配的采样容差（mm）：控制器按段内直线插补 X，与余弦分配的最大偏差超过该值时细分采样。
+    /// 默认 0.50 mm 的依据：约为默认纸面段容差（0.20 mm）的 2.5 倍，在默认 50～100 mm 行程上每半个
+    /// 余弦拱约产生 14 个采样，既保证换向端点明显、又能限制段间 X 速度跳变；第一版不作为操作员可编辑项。
+    /// </summary>
+    public const double DefaultSamplingToleranceMm = 0.5;
+
+    public static XReciprocationSettings Default { get; } = new(true, new(50), new(100), 1);
+
+    public IReadOnlyList<string> Validate()
+    {
+        var errors = new List<string>();
+        if (!double.IsFinite(MinX.Value) || !double.IsFinite(MaxX.Value)) errors.Add("X 往返范围必须为有限数值。");
+        else if (MinX.Value >= MaxX.Value) errors.Add("X 最小位置必须小于最大位置。");
+        if (RoundTrips is < 1 or > MaxRoundTrips) errors.Add($"每张图往返次数必须为 1–{MaxRoundTrips} 的整数。");
+        if (!double.IsFinite(SamplingToleranceMm) || SamplingToleranceMm <= 0) errors.Add("X 采样容差必须为正的有限数值。");
+        return errors;
+    }
+
+    /// <summary>
+    /// 余弦往返曲线：X(p) = Xmin + (Xmax−Xmin)/2 × [1−cos(2πN·p)]，p 为整张图累计绘制长度的进度。
+    /// 端点关于进度的一阶导数为零，所以换向处 X 时间速度自然过零；该曲线只是位置分配，
+    /// 时间域速度与加速度仍由规划器的三轴动态约束验证。
+    /// </summary>
+    public double XAt(double progress) =>
+        MinX.Value + (MaxX.Value - MinX.Value) / 2 * (1 - Math.Cos(2 * Math.PI * RoundTrips * progress));
+
+    /// <summary>第 k 个换向/端点进度（k=0..2N）；偶数为最小位置，奇数为最大位置。</summary>
+    public double ReversalProgress(int k) => (double)k / (2 * RoundTrips);
+}
+
+/// <summary>
+/// 规划时使用的各轴动态参数上限（来自控制器生效的 machine.json 驱动参数，控制器读回优先）。
+/// X 以 mm/s、mm/s² 计，A/B 以 °/s、°/s² 计。
+/// </summary>
+public sealed record AxisDynamicLimits(
+    double XSpeedMmPerSecond,
+    double XAccelMmPerSecondSquared,
+    double ASpeedDegreesPerSecond,
+    double AAccelDegreesPerSecondSquared,
+    double BSpeedDegreesPerSecond,
+    double BAccelDegreesPerSecondSquared)
+{
+    public bool IsUsable => new[] { XSpeedMmPerSecond, XAccelMmPerSecondSquared, ASpeedDegreesPerSecond,
+        AAccelDegreesPerSecondSquared, BSpeedDegreesPerSecond, BAccelDegreesPerSecondSquared }.All(value => double.IsFinite(value) && value > 0);
 }
 
 public sealed record Recipe(
@@ -62,12 +128,21 @@ public sealed record Recipe(
     double SegmentToleranceMm,
     int EffectiveBufferCapacity = 512,
     double CornerAccelerationMmPerSecondSquared = 1000,
-    double MaxSegmentLengthMm = 5.0)
+    double MaxSegmentLengthMm = 5.0,
+    int LaserOnDelayMs = 0,
+    int LaserOffDelayMs = 0)
 {
+    /// <summary>
+    /// 激光开关等待时间的产品上限（毫秒）。激光器响应补偿的典型值远小于该值；固件对 MOVE_DELAY 的
+    /// 实际取值范围以实机核验为准，这里只拒绝明显无意义的输入，不做静默截断。
+    /// </summary>
+    public const int MaxLaserDelayMs = 60000;
+
     public IReadOnlyList<string> Validate() =>
         string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
         !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
-        CornerAccelerationMmPerSecondSquared <= 0 || !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512
+        CornerAccelerationMmPerSecondSquared <= 0 || !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
+        LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs
             ? ["配方参数无效。"]
             : [];
 }

@@ -399,7 +399,7 @@ public sealed class HoldMotionTests
 
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
         var recipe = new Recipe("test", 120, .2);
-        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan(
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan(
             [new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         var start = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
 

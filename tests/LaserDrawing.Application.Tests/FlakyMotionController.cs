@@ -70,7 +70,7 @@ internal sealed class FlakyMotionController : IMotionController, IJogDirectionCo
             OutputState.Off, buffer));
     }
 
-    public Task ApplyLaserConfigurationAsync(int output, bool activeHigh, CancellationToken cancellationToken) => Task.CompletedTask;
+    public Task ApplyLaserConfigurationAsync(int output, bool activeHigh, int laserOnDelayMs, int laserOffDelayMs, CancellationToken cancellationToken) => Task.CompletedTask;
     public Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken) =>
         Task.FromResult(new AcceptedBlock(block.Index, block.Commands.Count));
     public Task StartPreloadedAsync(int blockIndex, CancellationToken cancellationToken) => Task.CompletedTask;

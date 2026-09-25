@@ -12,7 +12,13 @@ using LaserDrawing.Persistence;
 namespace LaserDrawing.Application.Tests;
 
 public sealed class MainWindowViewModelTests
-{
+{    /// <summary>关闭往返开关：这些测试固定 X 绘图路径（X=Xc），不走指定 X 的逆解。</summary>
+    private static OperatorViewModel WithFixedX(OperatorViewModel oper)
+    {
+        oper.XReciprocationEnabled = false;
+        return oper;
+    }
+
     [Fact]
     public async Task Configured_controller_is_shown_as_waiting_for_connection_before_the_first_connect()
     {
@@ -41,7 +47,7 @@ public sealed class MainWindowViewModelTests
             var viewModel = new MainWindowViewModel(
                 coordinator,
                 new ArtworkImportService(),
-                new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+                new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
                 accessControl: access);
 
             Assert.Null(viewModel.CompleteRoleLogin(UserRoles.Engineer, "admin123"));
@@ -70,7 +76,7 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
 
         typeof(OperatorViewModel).GetProperty(property)!.SetValue(viewModel.Operator, "1,2");
 
@@ -83,12 +89,13 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Custom_precheck_refines_captured_curve_and_displays_prepared_dimensions()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)))
         { Operator = { Width = "400", Height = "400", CenterX = "0", SegmentTolerance = "0.2" } };
+        WithFixedX(viewModel.Operator);
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
         try
         {
@@ -110,12 +117,13 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Editing_parameters_during_background_planning_discards_the_result()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         using var model = new BlockingModel();
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, model));
+        WithFixedX(viewModel.Operator);
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         try
         {
@@ -130,7 +138,7 @@ public sealed class MainWindowViewModelTests
 
     private sealed class BlockingModel : IKinematicsModel, IDisposable
     {
-        private readonly DemoKinematicsModel _inner = new(SoftLimits.Default);
+        private readonly DemoKinematicsModel _inner = new(TestLimits.Wide);
         public TaskCompletionSource Entered { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public ManualResetEventSlim Release { get; } = new();
         public string ModelVersion => _inner.ModelVersion;
@@ -154,7 +162,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default))) { Operator = { DrawingSpeed = value } };
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide))) { Operator = { DrawingSpeed = value } };
         Assert.Contains("参数有效", viewModel.Operator.TheoreticalDrawingDuration);
         Assert.NotEmpty(viewModel.Operator.CurrentRecipe.Validate());
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -164,11 +172,12 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Successful_precheck_builds_the_plan_and_source_change_revokes_it()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
+        WithFixedX(viewModel.Operator);
         viewModel.Operator.CenterX = "0"; // Inside the simulator's -73..73 safe travel.
         var notifications = 0;
         viewModel.Operator.StartCommand.CanExecuteChanged += (_, _) => notifications++;
@@ -192,7 +201,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Star_precheck_displays_the_final_subdivided_execution_trajectory()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var kinematics = new CalibratedKinematicsModel(
@@ -202,6 +211,7 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics))
         // Paper pinned: this test pins the subdivided execution trajectory for a known setup, not the shipped default.
         { Operator = { PaperDistance = "1000", Width = "210", Height = "297", CenterX = "0" } };
+        WithFixedX(viewModel.Operator);
 
         Assert.Equal(11, viewModel.Operator.PreviewPoints.Count);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
@@ -213,7 +223,8 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(161, viewModel.Operator.ActualTrajectoryPointCount);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
         Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
-        Assert.Contains("SP 前瞻 160 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
+        // 160 个绘制段加上开场去待机、轮廓定位、收尾回待机三条带速度规划的空移腿。
+        Assert.Contains("SP 前瞻 163 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 
@@ -257,8 +268,9 @@ public sealed class MainWindowViewModelTests
         foreach (var tab in viewModel.Engineer.EngineerTabs)
         {
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
-            // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, _ => 4 };
+            // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
+            // and 激光控制 lists TTL output, polarity, gate delays, readback and manual output.
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
@@ -294,9 +306,9 @@ public sealed class MainWindowViewModelTests
         Assert.False(viewModel.Engineer.CanPositionX);
         Assert.Contains("未回零", viewModel.Engineer.PositionBlockerX);
         Assert.Equal("未回零", viewModel.Engineer.XAxisHomingText);
-        // The budget input starts from the configuration value, and the target from zero, both with two decimals.
+        // The budget input starts from the configuration value, and the target from the travel centre, both with two decimals.
         Assert.Equal("20.00", viewModel.Engineer.JogMaxStepX);
-        Assert.Equal("0.00", viewModel.Engineer.PositionTargetX);
+        Assert.Equal("75.00", viewModel.Engineer.PositionTargetX);
 
         controller.Homed = true;
         await coordinator.RefreshAsync(CancellationToken.None);
@@ -426,7 +438,8 @@ public sealed class MainWindowViewModelTests
         controller.Homed = true;
         await coordinator.RefreshAsync(CancellationToken.None);
 
-        // The target input defaults to 0.00, which is where the axis already is: the press says so instead of moving.
+        // The target is set to the axis's current position (0.00): the press reports at-target instead of moving.
+        viewModel.Engineer.PositionTargetX = "0.00";
         await viewModel.Engineer.PressHoldMotionAsync("X");
         Assert.Empty(controller.Moves);
         await WaitUntilAsync(() => viewModel.Engineer.HoldMotionLastResult.Contains("已在目标位置"), "an at-target press must be reported");
@@ -682,6 +695,8 @@ public sealed class MainWindowViewModelTests
         viewModel.ConfigurationEditor.Draft.XAxis = 2;
         viewModel.ConfigurationEditor.Draft.LaserOutput = 7;
         viewModel.ConfigurationEditor.Draft.LaserActiveHigh = false;
+        viewModel.ConfigurationEditor.Draft.LaserOnDelayMs = 250;
+        viewModel.ConfigurationEditor.Draft.LaserOffDelayMs = 300;
 
         await ((AsyncCommand)viewModel.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
 
@@ -692,7 +707,32 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(2, saved.BAxis);
         Assert.Equal(7, saved.LaserOutput);
         Assert.False(saved.LaserActiveHigh);
+        // 源配置没有等待字段：读取为 0，保存只覆盖激光字段且写入新值。
+        Assert.Equal(250, saved.LaserOnDelayMs);
+        Assert.Equal(300, saved.LaserOffDelayMs);
         Assert.Contains("未向控制器写入任何轴参数", viewModel.ConfigurationEditor.Status);
+        Assert.Contains("下一次预检", viewModel.ConfigurationEditor.Status);
+    }
+
+    [Fact]
+    public async Task Saving_laser_configuration_rejects_out_of_range_gate_delays()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var sourceOptions = new ZMotionOptions { ControllerIp = "192.168.0.9", XAxis = 0, AAxis = 1, BAxis = 2 };
+        var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(sourceOptions));
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.LaserOnDelayMs = -1;
+        viewModel.ConfigurationEditor.Draft.LaserOffDelayMs = Recipe.MaxLaserDelayMs + 1;
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveLaserConfigurationCommand).ExecuteAsync(null);
+
+        Assert.Contains("开光等待时间", viewModel.ConfigurationEditor.Status);
+        // 校验失败时不写文件：磁盘内容仍是原始配置。
+        Assert.Equal(0, ZMotionOptions.Parse(store.Contents).LaserOffDelayMs);
     }
 
     [Fact]
@@ -974,7 +1014,8 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.BlockReads = true;
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
+        WithFixedX(viewModel.Operator);
 
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         await controller.ReadStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
@@ -1033,7 +1074,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Saved_custom_pattern_survives_a_restart_and_still_re_tessellates()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var store = CreateEmptyLibrary();
@@ -1055,6 +1096,7 @@ public sealed class MainWindowViewModelTests
             File.Delete(path);
 
             var second = CreateOperator(coordinator, store);
+            WithFixedX(second);
             var restored = Assert.Single(second.CustomPatterns);
             second.SelectCustomPatternCommand.Execute(restored);
             Assert.Equal("自定义图案", second.PatternSource);
@@ -1330,12 +1372,22 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("297.00", first.Height);
         Assert.Equal("75.00", first.CenterX);
         Assert.Equal("0.00", first.VerticalOffset);
+        // 随包默认：往返开启，范围 50～100 mm，每张图 1 次往返。
+        Assert.True(first.XReciprocationEnabled);
+        Assert.Equal("50.00", first.XMinPosition);
+        Assert.Equal("100.00", first.XMaxPosition);
+        Assert.Equal("1", first.XRoundTrips);
+        Assert.True(first.IsXReciprocationInputEnabled);
 
         first.PaperDistance = "1200";
         first.Width = "400";
         first.Height = "300";
         first.CenterX = "0";
         first.VerticalOffset = "-5.5";
+        first.XReciprocationEnabled = false;
+        first.XMinPosition = "40";
+        first.XMaxPosition = "90";
+        first.XRoundTrips = "3";
 
         var second = CreateOperatorWithPaper(coordinator, store);
         Assert.Equal("1200", second.PaperDistance);
@@ -1343,6 +1395,12 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("300", second.Height);
         Assert.Equal("0", second.CenterX);
         Assert.Equal("-5.5", second.VerticalOffset);
+        // 往返关闭时参数值保留（只是禁用输入），下次开启时恢复这些数值。
+        Assert.False(second.XReciprocationEnabled);
+        Assert.False(second.IsXReciprocationInputEnabled);
+        Assert.Equal("40", second.XMinPosition);
+        Assert.Equal("90", second.XMaxPosition);
+        Assert.Equal("3", second.XRoundTrips);
     }
 
     [Fact]
@@ -1354,16 +1412,20 @@ public sealed class MainWindowViewModelTests
         first.PaperDistance = "1200";
         first.Width = "400";
 
-        // Half-typed and out-of-range entry must not become the next start's default: the last usable setup stays.
+        // Half-typed and invalid entry must not become the next start's default: the last usable setup stays.
+        // Xc 是否在本机行程内属于预检的机器验证，不再由保存层按 ±75 拒绝，因此 Xc=80 会被记住。
         first.Width = "";
         first.Width = "1,2";
-        first.PaperDistance = "200";
+        first.Width = "400"; // 恢复有效值后才能继续保存。
         first.CenterX = "80";
+        first.XMaxPosition = "40"; // 范围倒置（最小 50 > 最大 40）：不覆盖最后一次有效保存值。
+        first.XRoundTrips = "12";
 
         var second = CreateOperatorWithPaper(coordinator, store);
         Assert.Equal("400", second.Width);
-        Assert.Equal("1200", second.PaperDistance);
-        Assert.Equal("75.00", second.CenterX);
+        Assert.Equal("80", second.CenterX);
+        Assert.Equal("100.00", second.XMaxPosition);
+        Assert.Equal("1", second.XRoundTrips);
     }
 
     [Fact]
@@ -1380,39 +1442,76 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Shipped_paper_default_needs_Xc_inside_the_X_travel_before_the_precheck_passes()
+    public async Task Shipped_default_plans_the_reciprocated_range_on_the_new_travel_and_the_legacy_travel_blocks_it()
     {
-        // The shipped setup puts the paper centre at X=+75. Under the structural model every drawn point keeps
-        // X at CenterX (the A/B axes scan the sheet), so with the shipped X soft limit ±75 and the coordinator's
-        // 2 mm safety margin the precheck refuses X=75. Moving Xc inside ±73 — or widening the limit in RTSys —
-        // makes it pass, and the corrected entry is the one remembered for the next start.
+        // 新随包机器：X 软限位 0～150（裕量后 2～148）、Xc=75、绘图范围 50～100、往返开启。
+        // 结构模型按指定 X 求逆解，默认设置应当通过预检，且计划确实把绘制 X 分配到 50～100。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var kinematics = new CalibratedKinematicsModel(
             new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
-            SoftLimits.Default);
+            TestLimits.Wide);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
 
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
-        Assert.False(viewModel.Operator.CanStart);
-        Assert.Contains("超出软限位", string.Join(" ", viewModel.Operator.Failures));
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.NotNull(viewModel.Operator.ActualTrajectoryPointCount);
 
-        viewModel.Operator.CenterX = "0";
+        // 旧控制器仍读回 ±75 时：同一默认设置被明确阻断，提示给出实际限位，且不裁剪绘图范围。
+        var legacy = await PlanOnLegacyTravelAsync(kinematics);
+        Assert.False(legacy.CanStart);
+        Assert.Contains("超出软限位", string.Join(" ", legacy.Failures));
+        Assert.Contains("73.00", string.Join(" ", legacy.Failures));
+    }
+
+    [Fact]
+    public async Task Precheck_summary_reports_the_planned_x_range_round_trips_and_duration()
+    {
+        // 预检摘要给出实际计划 X 范围、往返次数与预计时长；关闭往返时明确说明 X 固定为 Xc。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.Contains("X 将在 50.00–100.00 mm 往返 1 次", viewModel.Operator.Message);
+        Assert.Contains("预计时长", viewModel.Operator.Message);
+
+        viewModel.Operator.XReciprocationEnabled = false;
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.Contains("X 固定为 Xc", viewModel.Operator.Message);
+    }
+
+    /// <summary>用仍返回 ±75 的控制器对同一默认设置做预检（软件默认值不得覆盖控制器读回）。</summary>
+    private async Task<OperatorViewModel> PlanOnLegacyTravelAsync(IKinematicsModel kinematics)
+    {
+        await using var controller = TestLimits.LegacySimulator();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+        return viewModel.Operator;
     }
 
     [Fact]
     public async Task Running_a_batch_disables_the_single_job_controls()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
@@ -1443,10 +1542,10 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Batch_start_prechecks_automatically_then_plays_and_reprechecks_after_edits()
     {
-        await using var controller = new SimulatedMotionController();
+        await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
@@ -1521,7 +1620,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
 
         Assert.Equal("未连接真实设备，状态未知", viewModel.Operator.DeviceStatusCompact);
 
@@ -1554,12 +1653,12 @@ public sealed class MainWindowViewModelTests
 
     private static OperatorViewModel CreateOperatorWithPaper(JobCoordinator coordinator, IPaperSetupStore paperSetupStore) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
             paperSetupStore: paperSetupStore).Operator;
 
     private static OperatorViewModel CreateOperatorWithBatch(JobCoordinator coordinator, IBatchPlaylistStore batchPlaylistStore) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
             batchPlaylistStore: batchPlaylistStore).Operator;
 
     private static IBatchPlaylistStore CreateBatchLibrary()
@@ -1570,7 +1669,7 @@ public sealed class MainWindowViewModelTests
 
     private static OperatorViewModel CreateOperator(JobCoordinator coordinator, ICustomPatternStore customPatternStore) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
             customPatternStore: customPatternStore).Operator;
 
     /// <summary>A store over an in-memory library file; the absolute path is shared so the store's own

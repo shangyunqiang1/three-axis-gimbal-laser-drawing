@@ -490,6 +490,112 @@ public sealed class ZMotionControllerTests
         [new(new(new(0), new(0), new(0)), LaserGate.Off), new(new(new(1), new(1), new(1)), LaserGate.Off, true)], "test");
 
     [Fact]
+    public async Task Preload_streams_move_delay_after_each_gate_transition()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(point, LaserGate.Off),
+            new MotionCommand(point, LaserGate.On) { GateDelayMs = 10 },
+            new MotionCommand(point, LaserGate.On),
+            new MotionCommand(point, LaserGate.Off, true) { GateDelayMs = 20 }
+        ], "delay-block");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        // 顺序严格为：开光 MOVE_OP → MOVE_DELAY 10 → 亮光运动…；关光 MOVE_OP → MOVE_DELAY 20 → 空移。
+        // 连续亮光命令之间没有第二次等待。
+        Assert.Equal(["move", "op:1", "delay:10", "move", "move", "op:0", "delay:20", "move"], native.StreamingCallOrder);
+        Assert.Equal([(0, 10), (0, 20)], native.MoveDelayWrites);
+    }
+
+    [Fact]
+    public async Task Move_delay_failure_aborts_the_streaming_session_and_forces_the_laser_off()
+    {
+        var native = new FakeZMotionNative { MoveDelayResult = 7 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(point, LaserGate.Off),
+            new MotionCommand(point, LaserGate.On) { GateDelayMs = 10 },
+            new MotionCommand(point, LaserGate.Off, true) { GateDelayMs = 20 }
+        ], "failing-delay");
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.PreloadAsync(block, CancellationToken.None));
+
+        // 延时接口失败不能忽略后继续画图：进入现有的中止、关光与清缓冲处理。
+        Assert.Contains("ZAux_Direct_MoveDelay", error.Message);
+        Assert.Contains(native.SetOpWrites, write => write.Value == 0u);
+        Assert.Equal(new[] { 0, 1, 2 }, native.CancelledAxes.Distinct().OrderBy(axis => axis).ToArray());
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Streaming_block_rejects_out_of_range_gate_delay()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(point, LaserGate.Off),
+            new MotionCommand(point, LaserGate.On) { GateDelayMs = Recipe.MaxLaserDelayMs + 1 },
+            new MotionCommand(point, LaserGate.Off, true)
+        ], "bad-delay");
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.PreloadAsync(block, CancellationToken.None));
+
+        Assert.Contains("整数毫秒", error.Message);
+        Assert.Empty(native.MoveDelayWrites);
+    }
+
+    [Fact]
+    public async Task Apply_laser_configuration_rejects_out_of_range_gate_delays()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var onError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.ApplyLaserConfigurationAsync(0, true, -1, 0, CancellationToken.None));
+        var offError = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.ApplyLaserConfigurationAsync(0, true, 0, Recipe.MaxLaserDelayMs + 1, CancellationToken.None));
+
+        Assert.Contains("开光等待时间", onError.Message);
+        Assert.Contains("关光等待时间", offError.Message);
+    }
+
+    [Fact]
+    public async Task Gate_delays_are_identical_for_low_active_level_mapping()
+    {
+        // 逻辑开关等待与电平映射正交：低电平有效时 MOVE_OP 的输出值翻转，等待的位置和次数不变。
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with { LaserActiveHigh = false }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var point = new AxisPoint(new(0), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(point, LaserGate.Off),
+            new MotionCommand(point, LaserGate.On) { GateDelayMs = 10 },
+            new MotionCommand(point, LaserGate.Off, true) { GateDelayMs = 20 }
+        ], "low-active-delay");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        Assert.Equal(["move", "op:0", "delay:10", "move", "op:1", "delay:20", "move"], native.StreamingCallOrder);
+        Assert.Equal([0, 1], native.MoveOpValues);
+    }
+
+    [Fact]
     public async Task Preloaded_block_can_be_resumed_only_once()
     {
         var native = new FakeZMotionNative();
@@ -744,7 +850,7 @@ public sealed class ZMotionControllerTests
         await using var controller = new ZMotionController(options, native);
         await controller.ConnectAsync(CancellationToken.None);
 
-        await controller.ApplyLaserConfigurationAsync(6, activeHigh: false, CancellationToken.None);
+        await controller.ApplyLaserConfigurationAsync(6, activeHigh: false, 0, 0, CancellationToken.None);
 
         Assert.Contains(native.SetOpWrites, write => write.Output == options.LaserOutput && write.Value == 0u);
         Assert.Contains(native.SetOpWrites, write => write.Output == 6 && write.Value == 1u);
@@ -1158,6 +1264,29 @@ public sealed class ZMotionControllerTests
     }
 
     private static ZMotionOptions VerifiedOptions() => Options();
+    [Fact]
+    public async Task Dynamic_profile_reports_the_configured_drive_speed_and_acceleration()
+    {
+        // 控制器生效的驱动参数是规划动态核验的来源：X mm、A/B °，随 machine.json 走。
+        await using var controller = new ZMotionController(VerifiedOptions(), new FakeZMotionNative());
+        var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
+        var a = controller.TryGetDynamicProfile(EngineeringAxis.A);
+        Assert.NotNull(x);
+        Assert.Equal(50, x!.Speed, 6);
+        Assert.Equal(500, x.Accel, 6);
+        Assert.Equal(20, a!.Speed, 6);
+        Assert.True(x.IsUsable);
+    }
+
+    [Fact]
+    public async Task Dynamic_profile_is_null_without_engineering_configuration()
+    {
+        var options = VerifiedOptions() with { Engineering = null };
+        await using var controller = new ZMotionController(options, new FakeZMotionNative());
+        Assert.Null(controller.TryGetDynamicProfile(EngineeringAxis.X));
+    }
+
+
 
     /// <summary>Mirrors the deployed machine.json: bus drive homing on all three axes, no controller status bit.</summary>
     private static ZMotionOptions DriveHomingOptions()
@@ -1216,6 +1345,8 @@ public sealed class ZMotionControllerTests
         public uint CurrentOutputValue { get; private set; }
         public List<(int Output, uint Value)> SetOpWrites { get; } = [];
         public List<int> MoveOpValues { get; } = [];
+        /// <summary>缓冲指令的下发顺序（MoveOp/MoveDelay/MoveAbs[Sp]），用于断言开关光等待的位置。</summary>
+        public List<string> StreamingCallOrder { get; } = [];
         public int MoveAbsCalls { get; private set; }
         public int MoveAbsSpCalls { get; private set; }
         public List<(float Cruise, float Start, float End)> SpProfiles { get; } = [];
@@ -1284,10 +1415,15 @@ public sealed class ZMotionControllerTests
         public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = ReportedLineBuffer + MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
         public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = ReportedMovesBuffered; return 0; }
         public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = VectorBuffered; return 0; }
-        public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
+        public int MoveOp(IntPtr handle, int axis, int output, int value)
+        {
+            MoveOpValues.Add(value);
+            StreamingCallOrder.Add($"op:{value}");
+            return 0;
+        }
         public int FailMoveAt { get; set; } = -1;
-        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return MoveAbsCalls == FailMoveAt ? 1 : 0; }
-        public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsSpCalls++; SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
+        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; StreamingCallOrder.Add("move"); return MoveAbsCalls == FailMoveAt ? 1 : 0; }
+        public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsSpCalls++; StreamingCallOrder.Add("move"); SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
         public int SetMerge(IntPtr handle, int axis, int value) { MergeWrites.Add(value); return 0; }
         public int SetForceSpeed(IntPtr handle, int axis, float value) { _forceSpeed = value; return 0; }
         public int SetStartMoveSpeed(IntPtr handle, int axis, float value) { _startMoveSpeed = value; return 0; }
@@ -1306,6 +1442,15 @@ public sealed class ZMotionControllerTests
             return 0;
         }
         public int MoveResume(IntPtr handle, int axis) { MoveResumeCalls++; MoveResumeAxis = axis; AxisStatusValue &= ~(1 << 23); return ResumeResult; }
+        /// <summary>MOVE_DELAY writes in issue order; failure injection models a controller rejecting the delay.</summary>
+        public List<(int Axis, int Ms)> MoveDelayWrites { get; } = [];
+        public int MoveDelayResult { get; set; }
+        public int MoveDelay(IntPtr handle, int axis, int timeMs)
+        {
+            MoveDelayWrites.Add((axis, timeMs));
+            StreamingCallOrder.Add($"delay:{timeMs}");
+            return MoveDelayResult;
+        }
         public int SingleCancel(IntPtr handle, int axis, int mode)
         {
             CancelledAxes.Add(axis);
