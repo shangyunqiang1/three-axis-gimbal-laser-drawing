@@ -27,14 +27,15 @@ public sealed class MainWindowViewModel : ObservableViewModel
         IRecipeConfigurationStore? recipeConfigurationStore = null,
         ICustomPatternStore? customPatternStore = null,
         AutoConnectRunner? autoConnectRunner = null,
-        IBatchPlaylistStore? batchPlaylistStore = null)
+        IBatchPlaylistStore? batchPlaylistStore = null,
+        IPaperSetupStore? paperSetupStore = null)
     {
         _coordinator = coordinator;
         _maintenance = maintenance ?? new MaintenanceService();
         _accessControl = accessControl;
         _machineConfiguration = machineOptions;
         AllowRestrictedWorkspaceNavigation = allowRestrictedWorkspaceNavigation;
-        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load(), customPatternStore, autoConnectRunner, batchPlaylistStore);
+        Operator = new OperatorViewModel(coordinator, artworkImporter, preparation, RecordAsync, machineOptions, recipeConfigurationStore?.Load(), customPatternStore, autoConnectRunner, batchPlaylistStore, paperSetupStore);
         if (autoConnectRunner is not null)
             autoConnectRunner.Connected += (_, identity) => Operator.CompleteAutoConnect(identity);
         Engineer = new EngineerViewModel(this, coordinator, machineOptions);

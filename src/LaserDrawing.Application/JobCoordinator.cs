@@ -29,6 +29,7 @@ public sealed record HoldMotionState(
     string? StopReason)
 {
     public const double Tolerance = 0.05;
+    public bool SoftLimitClipped { get; init; }
 
     /// <summary>
     /// How close to the endpoint counts as "there". It can never exceed half the press's step: a step smaller than
@@ -92,6 +93,7 @@ public sealed class PreflightService
         var failures = new List<string>();
         if (snapshot.Connection != ConnectionState.Connected) failures.Add("控制器未连接或状态未知。");
         if (!snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed) failures.Add("X/A/B 伺服回零未完成。");
+        if (snapshot.X.SoftLimitActive || snapshot.A.SoftLimitActive || snapshot.B.SoftLimitActive) failures.Add("存在轴触发软限位，请先排除限位状态。");
         if (snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm) failures.Add("存在伺服报警。");
         if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving) failures.Add("存在轴正在运动。");
         if (!snapshot.Buffer.Verified)
@@ -110,10 +112,16 @@ public sealed class PreflightService
                 !block.IsValid(recipe.EffectiveBufferCapacity) || !block.IsValid(controllerCapacity)))
             failures.Add("轨迹计划或缓冲块无效。");
         // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
-        if (plan is not null && enforcedLimits is { } limits &&
-            plan.Blocks.SelectMany(block => block.Commands).Any(command => !limits.Contains(command.Target)))
-            failures.Add($"轨迹或空移超出软限位：X {limits.XMin.Value:F2}~{limits.XMax.Value:F2} mm、" +
-                $"A {limits.AMin.Value:F2}~{limits.AMax.Value:F2}°、B {limits.BMin.Value:F2}~{limits.BMax.Value:F2}°。");
+        if (plan is not null && enforcedLimits is { } limits)
+        {
+            var outside = plan.Blocks.SelectMany(block => block.Commands)
+                .FirstOrDefault(command => !limits.Contains(command.Target));
+            if (outside is not null)
+                failures.Add($"{(outside.Laser == LaserGate.Off ? "空移" : "绘制")}目标超出软限位：" +
+                    $"X={outside.Target.X.Value:F2} mm、A={outside.Target.A.Value:F2}°、B={outside.Target.B.Value:F2}°；" +
+                    $"允许范围 X {limits.XMin.Value:F2}~{limits.XMax.Value:F2} mm、" +
+                    $"A {limits.AMin.Value:F2}~{limits.AMax.Value:F2}°、B {limits.BMin.Value:F2}~{limits.BMax.Value:F2}°。");
+        }
         return failures.Count == 0 ? PreflightResult.Success : new(false, failures);
     }
 
@@ -130,6 +138,7 @@ public sealed class PreflightService
 
 public sealed class JobCoordinator(IMotionController controller, PreflightService preflight, IJobClock? clock = null)
 {
+    public const double SoftLimitSafetyMargin = 2.0;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly IJobClock _clock = clock ?? SystemJobClock.Instance;
     private BufferBlock? _pendingBlock;
@@ -146,6 +155,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     public DeviceSnapshot? LatestSnapshot { get; private set; }
     public int TotalBlockCount { get; private set; }
     public int CompletedBlockCount { get; private set; }
+    public string? LastExecutionError { get; private set; }
+    public int SubmittedBlockCount => HasActiveExecution ? _activeBlockPosition + 1 : CompletedBlockCount;
     public bool IsManualLaserTestActive { get; private set; }
     public long ConnectionSequence => Interlocked.Read(ref _connectionSequence);
 
@@ -156,9 +167,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     /// controller.
     /// </summary>
     public SoftLimits AxisSoftLimits => new(
-        new(ReverseLimitOf(EngineeringAxis.X, SoftLimits.Default.XMin.Value)), new(ForwardLimitOf(EngineeringAxis.X, SoftLimits.Default.XMax.Value)),
-        new(ReverseLimitOf(EngineeringAxis.A, SoftLimits.Default.AMin.Value)), new(ForwardLimitOf(EngineeringAxis.A, SoftLimits.Default.AMax.Value)),
-        new(ReverseLimitOf(EngineeringAxis.B, SoftLimits.Default.BMin.Value)), new(ForwardLimitOf(EngineeringAxis.B, SoftLimits.Default.BMax.Value)));
+        new(ReverseLimitOf(EngineeringAxis.X, SoftLimits.Default.XMin.Value) + SoftLimitSafetyMargin), new(ForwardLimitOf(EngineeringAxis.X, SoftLimits.Default.XMax.Value) - SoftLimitSafetyMargin),
+        new(ReverseLimitOf(EngineeringAxis.A, SoftLimits.Default.AMin.Value) + SoftLimitSafetyMargin), new(ForwardLimitOf(EngineeringAxis.A, SoftLimits.Default.AMax.Value) - SoftLimitSafetyMargin),
+        new(ReverseLimitOf(EngineeringAxis.B, SoftLimits.Default.BMin.Value) + SoftLimitSafetyMargin), new(ForwardLimitOf(EngineeringAxis.B, SoftLimits.Default.BMax.Value) - SoftLimitSafetyMargin));
 
     /// <summary>True when the axis limits in force came from the controller rather than from configuration.</summary>
     public bool AxisSoftLimitsFromController =>
@@ -171,6 +182,18 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     private double ReverseLimitOf(EngineeringAxis axis, double fallback) =>
         controller.TryGetAxisMotionLimits(axis)?.ReverseSoftLimit ?? fallback;
+
+    private (double Reverse, double Forward) SafeAxisRange(EngineeringAxis axis)
+    {
+        var limits = AxisSoftLimits;
+        return axis switch
+        {
+            EngineeringAxis.X => (limits.XMin.Value, limits.XMax.Value),
+            EngineeringAxis.A => (limits.AMin.Value, limits.AMax.Value),
+            EngineeringAxis.B => (limits.BMin.Value, limits.BMax.Value),
+            _ => throw new ArgumentOutOfRangeException(nameof(axis))
+        };
+    }
 
     private async Task RefreshAxisLimitsBestEffortAsync(CancellationToken cancellationToken)
     {
@@ -258,6 +281,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             if (HoldMotion.IsActive)
                 return new(false, [$"按住动作未结束（{HoldMotion.Describe()}），拒绝启动。请先松开按钮或按“停止该轴”。"]);
 
+            try { controller.ValidateMotionConfiguration(); }
+            catch (InvalidOperationException error) { return new(false, [error.Message]); }
+            LastExecutionError = null;
             Transition(JobState.Prechecking);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
             LatestSnapshot = snapshot;
@@ -290,12 +316,25 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 Transition(JobState.FaultLocked);
                 return new(false, ["控制器未完整接受缓冲块。"]);
             }
+            if (controller is IStreamingMotionController streaming)
+            {
+                while (_activeBlockPosition + 1 < executionPlan.Blocks.Count)
+                {
+                    var next = executionPlan.Blocks[_activeBlockPosition + 1];
+                    var appended = await streaming.TryAppendAsync(next, cancellationToken);
+                    if (appended is null) break;
+                    if (appended.BlockIndex != next.Index || appended.AcceptedItems != next.Commands.Count)
+                        throw new InvalidOperationException("预填缓冲确认与发送块不一致。");
+                    _activeBlockPosition++;
+                }
+            }
             await controller.StartPreloadedAsync(block.Index, cancellationToken);
             Transition(JobState.Running);
             return PreflightResult.Success;
         }
-        catch
+        catch (Exception error)
         {
+            LastExecutionError = $"启动未确认：{error.Message}。已请求关激光并清空缓冲。";
             if (HasActiveExecution)
             {
                 try
@@ -317,6 +356,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     public async Task<PreflightResult> CheckAsync(PaperSetup setup, Recipe recipe, PlanSnapshot plan, CancellationToken cancellationToken)
     {
+        try { controller.ValidateMotionConfiguration(); }
+        catch (InvalidOperationException error) { return new(false, [error.Message]); }
         var snapshot = await RefreshAsync(cancellationToken);
         if (_connectionUncertain)
             return new(false, ["控制器状态不确定；请显式重新连接后再执行预检。"]);
@@ -555,6 +596,25 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         finally { _gate.Release(); }
     }
 
+    /// <summary>
+    /// Applies an edited per-axis JOG direction mapping. The mapping only decides which way the relative jog of
+    /// one press travels, so it needs no controller state beyond an idle axis; the caller rejects the change while
+    /// a hold session is active, because flipping the direction under a pressed button would be ambiguous.
+    /// </summary>
+    public async Task ApplyJogDirectionsAsync(IReadOnlyDictionary<EngineeringAxis, bool> inverted, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inverted);
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectWhileHoldMotionActive("更新点动方向");
+            if (controller is not IJogDirectionConfigurationApplier applier)
+                throw new NotSupportedException("当前控制器不支持在运行期间更新点动方向；保存后请重启软件。");
+            await applier.ApplyJogDirectionsAsync(inverted, cancellationToken);
+        }
+        finally { _gate.Release(); }
+    }
+
     public async Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -650,7 +710,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     /// <summary>
     /// Starts a hold-to-run jog as a bounded relative move: the axis is sent to the anchor offset by the press
     /// budget, so the budget is enforced by the move itself and not by the readback noticing in time. Releasing
-    /// early still stops the axis short of the offset.
+    /// early still stops the axis short of the offset. A configuration that maps this axis's JOG+ to the
+    /// decreasing coordinate direction only flips the sign of the offset, so the endpoint the session watches for
+    /// is the endpoint the controller was actually given.
     /// </summary>
     public async Task BeginJogHoldAsync(EngineeringAxis axis, int direction, double maxStep, CancellationToken cancellationToken)
     {
@@ -665,22 +727,45 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             LatestSnapshot = snapshot;
             EnsureHoldStartAllowed(snapshot, axis);
             var anchor = PositionOf(snapshot, axis);
-            var offset = direction * budget;
+            if (!double.IsFinite(anchor))
+                throw new InvalidOperationException($"{axis} 轴坐标无效，拒绝点动。");
+            var inverted = controller.TryGetAxisMotionLimits(axis)?.JogDirectionInverted ?? false;
+            var offset = (inverted ? -direction : direction) * budget;
+            if (AxisHomed(snapshot, axis))
+            {
+                var (reverse, forward) = SafeAxisRange(axis);
+                if (reverse >= forward)
+                    throw new InvalidOperationException($"{axis} 轴软限位扣除安全裕量后没有可运动范围，拒绝点动。");
+                if ((anchor >= forward && offset > 0) || (anchor <= reverse && offset < 0))
+                    throw new InvalidOperationException($"{axis} 轴已到软限位安全边界，拒绝继续向限位方向点动。");
+                var target = anchor + offset;
+                if (anchor >= reverse && anchor <= forward)
+                    target = Math.Clamp(target, reverse, forward);
+                else if (anchor > forward)
+                    target = Math.Max(target, reverse);
+                else
+                    target = Math.Min(target, forward);
+                offset = target - anchor;
+                if (Math.Abs(offset) <= 1e-9)
+                    throw new InvalidOperationException($"{axis} 轴距软限位安全边界不足，拒绝点动。");
+            }
             await controller.StartJogAsync(axis, offset, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
-            SetHoldMotion(new HoldMotionState(HoldMotionKind.Jog, axis, direction, anchor, budget, anchor + offset, anchor, null));
+            SetHoldMotion(new HoldMotionState(HoldMotionKind.Jog, axis, direction, anchor, Math.Abs(offset), anchor + offset, anchor, null)
+            {
+                SoftLimitClipped = Math.Abs(offset) < budget - 1e-9
+            });
         }
         finally { _gate.Release(); }
     }
 
     /// <summary>
     /// Starts a hold-to-run move towards an absolute target. Positioning needs a datum, so it is refused unless the
-    /// axis reports homed; the target itself must lie inside the press budget and inside the soft limits read from the controller.
+    /// axis reports homed; the target must lie inside the soft limits with a safety margin.
     /// </summary>
-    public async Task BeginPositioningHoldAsync(EngineeringAxis axis, double target, double maxStep, CancellationToken cancellationToken)
+    public async Task BeginPositioningHoldAsync(EngineeringAxis axis, double target, CancellationToken cancellationToken)
     {
         if (!double.IsFinite(target)) throw new ArgumentOutOfRangeException(nameof(target), "目标坐标必须是有效的有限数值。");
-        var budget = RequireHoldBudget(axis, maxStep);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -691,23 +776,22 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             EnsureHoldStartAllowed(snapshot, axis);
             if (!AxisHomed(snapshot, axis))
                 throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
+            if (AxisSoftLimitActive(snapshot, axis))
+                throw new InvalidOperationException($"{axis} 轴已触发软限位，拒绝定位。请先排除限位状态。");
 
-            var limits = controller.TryGetAxisMotionLimits(axis);
             var anchor = PositionOf(snapshot, axis);
+            if (!double.IsFinite(anchor))
+                throw new InvalidOperationException($"{axis} 轴坐标无效，拒绝定位。");
             var distance = target - anchor;
             if (Math.Abs(distance) <= HoldMotionState.Tolerance)
                 throw new InvalidOperationException($"已在目标位置附近（{axis} 轴偏差 {Math.Abs(distance):F3}，容差 {HoldMotionState.Tolerance:F3}），无需定位。");
-            if (Math.Abs(distance) > budget)
-                throw new InvalidOperationException(
-                    $"{axis} 轴目标距离 {Math.Abs(distance):F3} 超过点动最大步进 {budget:F3}。请分次定位或把该轴的“点动最大步进”改大（当前值也可在界面上直接设置）。");
-            if (limits?.ForwardSoftLimit is { } forward && target > forward)
-                throw new InvalidOperationException($"{axis} 轴目标 {target:F3} 超出正软限位 {forward:F3}，拒绝定位。");
-            if (limits?.ReverseSoftLimit is { } reverse && target < reverse)
-                throw new InvalidOperationException($"{axis} 轴目标 {target:F3} 超出负软限位 {reverse:F3}，拒绝定位。");
+            var (reverse, forward) = SafeAxisRange(axis);
+            if (reverse >= forward || target < reverse || target > forward)
+                throw new InvalidOperationException($"{axis} 轴目标 {target:F3} 超出软限位安全范围 {reverse:F3}~{forward:F3}（预留 {SoftLimitSafetyMargin:F1} 裕量），拒绝定位。");
 
             await controller.MoveAxisToAsync(axis, target, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
-            SetHoldMotion(new HoldMotionState(HoldMotionKind.Positioning, axis, Math.Sign(distance), anchor, budget, target, anchor, null));
+            SetHoldMotion(new HoldMotionState(HoldMotionKind.Positioning, axis, Math.Sign(distance), anchor, Math.Abs(distance), target, anchor, null));
         }
         finally { _gate.Release(); }
     }
@@ -808,6 +892,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     private static string DescribeAutoStop(HoldMotionState held, bool arrived) => held.Kind switch
     {
+        HoldMotionKind.Jog when arrived && held.SoftLimitClipped =>
+            $"已达软限位安全边界（本次移动 {held.Traveled:F3}），按住动作自动停止",
         HoldMotionKind.Jog when arrived =>
             $"已达点动最大步进距离 {held.MaxDistance:F3}（已移动 {held.Traveled:F3}），按住动作自动停止",
         HoldMotionKind.Jog =>
@@ -852,6 +938,14 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         EngineeringAxis.A => snapshot.A.Homed,
         EngineeringAxis.B => snapshot.B.Homed,
         _ => false
+    };
+
+    private static bool AxisSoftLimitActive(DeviceSnapshot snapshot, EngineeringAxis axis) => axis switch
+    {
+        EngineeringAxis.X => snapshot.X.SoftLimitActive,
+        EngineeringAxis.A => snapshot.A.SoftLimitActive,
+        EngineeringAxis.B => snapshot.B.SoftLimitActive,
+        _ => true
     };
 
     private static double PositionOf(DeviceSnapshot snapshot, EngineeringAxis axis) => axis switch
@@ -906,7 +1000,19 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                     Transition(JobState.FaultLocked);
                     await AbortExecutionToFaultAsync(cancellationToken);
                 }
-                // Moving axes or a non-empty queue indicate the current block is still in progress.
+                else if (controller is IStreamingMotionController streaming && !IsLastActiveBlock)
+                {
+                    var appendBlock = _executionPlan!.Blocks[_activeBlockPosition + 1];
+                    var appendResult = await streaming.TryAppendAsync(appendBlock, cancellationToken);
+                    if (appendResult is not null)
+                    {
+                        if (appendResult.BlockIndex != appendBlock.Index || appendResult.AcceptedItems != appendBlock.Commands.Count)
+                            throw new InvalidOperationException("动态补给确认与发送块不一致，已停止作业。");
+                        _activeBlockPosition++;
+                        StateChanged?.Invoke(this, State);
+                    }
+                }
+                // Insufficient free space is a no-op; the next tick reads fresh capacity.
                 return;
             }
 
@@ -915,6 +1021,13 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 CompletedBlockCount = TotalBlockCount;
                 ClearExecutionPlan();
                 Transition(JobState.Completed);
+                return;
+            }
+
+            if (controller is IStreamingMotionController)
+            {
+                LastExecutionError = "轨迹补给不及时，缓冲已耗尽；已请求关闭激光并停止作业。请重新预检后启动，不能自动续接。";
+                await AbortExecutionToFaultAsync(CancellationToken.None);
                 return;
             }
 
@@ -933,8 +1046,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             _activeBlockPosition = nextPosition;
             StateChanged?.Invoke(this, State);
         }
-        catch
+        catch (Exception error)
         {
+            LastExecutionError = $"轨迹执行中断：{error.Message}。已请求关激光并清空缓冲；请确认设备状态后重新预检。";
             if (HasActiveExecution)
             {
                 try
@@ -987,6 +1101,7 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
 
     private static bool HasAbortCondition(DeviceSnapshot snapshot) =>
         snapshot.X.Alarm || snapshot.A.Alarm || snapshot.B.Alarm ||
+        snapshot.X.SoftLimitActive || snapshot.A.SoftLimitActive || snapshot.B.SoftLimitActive ||
         !snapshot.X.Homed || !snapshot.A.Homed || !snapshot.B.Homed ||
         snapshot.Laser == OutputState.Unknown ||
         (IsAtBlockBoundary(snapshot) && snapshot.Laser != OutputState.Off);

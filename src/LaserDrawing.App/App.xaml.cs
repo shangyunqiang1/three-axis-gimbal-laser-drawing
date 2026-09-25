@@ -39,6 +39,9 @@ public partial class App : System.Windows.Application
         // than beside the machine configuration, which may sit in a read-only install directory.
         var customPatternStore = new CustomPatternStore(Path.Combine(dataDirectory, "custom-patterns.json"), startupFileStore);
         var batchPlaylistStore = new BatchPlaylistStore(Path.Combine(dataDirectory, "batch-playlist.json"), startupFileStore);
+        // The paper setup is operator input for this machine, so it is remembered with the other per-user files
+        // rather than beside the machine configuration, which may sit in a read-only install directory.
+        var paperSetupStore = new PaperSetupStore(Path.Combine(dataDirectory, "paper-setup.json"), startupFileStore);
         var importer = new ArtworkImportService();
         var preparation = new JobPreparationService(new ArtworkPlanningService(importer), coordinator,
             CreateKinematics(machineOptions.Kinematics, coordinator));
@@ -53,7 +56,7 @@ public partial class App : System.Windows.Application
             machineOptions.IsConnectionConfigured,
             machineOptions.Kinematics);
         var autoConnect = new AutoConnectRunner(coordinator);
-        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.IsRestrictedWorkspaceNavigationAllowed, recipeConfigurationStore, customPatternStore, autoConnect, batchPlaylistStore);
+        var viewModel = new MainWindowViewModel(coordinator, importer, preparation, maintenance, configuration, accessControl, machineConfiguration.Path, startupFileStore, new ZMotionConfigurationValidator(), debugSettings.IsRestrictedWorkspaceNavigationAllowed, recipeConfigurationStore, customPatternStore, autoConnect, batchPlaylistStore, paperSetupStore);
         var mainWindow = new MainWindow(viewModel);
         mainWindow.Show();
         if (machineConfiguration.CreatedTemplate)

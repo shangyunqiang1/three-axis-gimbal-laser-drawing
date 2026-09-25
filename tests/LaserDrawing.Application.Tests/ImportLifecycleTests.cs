@@ -17,6 +17,7 @@ public sealed class ImportLifecycleTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var importer = new ControlledImporter();
         var vm = Create(coordinator, importer);
+        vm.Operator.CenterX = "0"; // Keep the standby inside the simulator's centered X travel.
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
         Assert.True(vm.Operator.CanStart);
         var import = vm.Operator.ImportCadAsync("new.dxf");

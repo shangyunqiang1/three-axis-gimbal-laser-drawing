@@ -15,7 +15,7 @@ public sealed class JobExecutionRunner : IAsyncDisposable
     public JobExecutionRunner(JobCoordinator coordinator, TimeSpan? interval = null)
     {
         _coordinator = coordinator;
-        _interval = interval ?? TimeSpan.FromMilliseconds(100);
+        _interval = interval ?? TimeSpan.FromMilliseconds(20);
         if (_interval <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(interval));
     }
 

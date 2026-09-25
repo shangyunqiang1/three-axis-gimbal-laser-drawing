@@ -276,6 +276,13 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
 
 public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 {
+    /// <summary>
+    /// A cancellation-aware upper bound for the inverse-kinematic points in one plan.  This prevents a bad
+    /// tolerance or segment-length setting from allocating an unbounded command list while still allowing a
+    /// plan to span many controller buffer blocks.
+    /// </summary>
+    private const int MaximumExecutionPointCount = 100_000;
+
     public PlanSnapshot Plan(IReadOnlyList<PaperPoint> contour, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken = default)
         => PlanContours([contour], setup, recipe, cancellationToken);
 
@@ -290,9 +297,11 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
 
         var commands = new List<MotionCommand>();
         var executionContours = new List<IReadOnlyList<PaperPoint>>(contours.Count);
+        var executionPointCount = 0;
         // 演示动作序列：先关激光（本命令为 TTL 关闭状态）并回到待机位，再开始绘制；绘制结束后按同一规则回到待机位。
         // 空移腿与绘制命令同属一份计划，所以预检会按控制器软限位一并校验待机点，而不是只在演示中途才发现不可达。
-        commands.Add(new MotionCommand(AxisPoint.Standby, LaserGate.Off));
+        var standby = new AxisPoint(setup.CenterX, new(0), new(0));
+        commands.Add(new MotionCommand(standby, LaserGate.Off));
         AxisPoint? previous = null;
         var drawingSeconds = 0.0;
         foreach (var contour in contours)
@@ -300,6 +309,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             var contourStart = commands.Count;
             var contourSegments = new List<PlannedSegment>();
             var executionContour = new List<PaperPoint> { contour[0] };
+            EnsureExecutionPointCapacity(ref executionPointCount, cancellationToken);
             for (var index = 0; index < contour.Count; index++)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -322,13 +332,15 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 // Test the controller's axis-space interpolation against the desired paper segment.
-                var acceptable = true;
+                var paperLength = Math.Sqrt(Math.Pow(end.U.Value - start.U.Value, 2) + Math.Pow(end.V.Value - start.V.Value, 2));
+                var acceptable = paperLength <= recipe.MaxSegmentLengthMm;
                 foreach (var t in new[] { .25, .5, .75 })
                 {
                     var axes = new AxisPoint(new(startAxes.X.Value * (1 - t) + endAxes.X.Value * t),
                         new(startAxes.A.Value * (1 - t) + endAxes.A.Value * t),
                         new(startAxes.B.Value * (1 - t) + endAxes.B.Value * t));
                     var projected = Forward(axes, setup);
+                    cancellationToken.ThrowIfCancellationRequested();
                     if (!projected.IsSuccess) throw new InvalidOperationException(projected.Error);
                     var du = projected.Value!.U.Value - (start.U.Value * (1 - t) + end.U.Value * t);
                     var dv = projected.Value.V.Value - (start.V.Value * (1 - t) + end.V.Value * t);
@@ -338,9 +350,10 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
                 }
                 if (acceptable)
                 {
-                    // Reserve the closing move and both TTL transitions.
-                    if (commands.Count - contourStart + 4 > recipe.EffectiveBufferCapacity)
-                        throw new InvalidOperationException("满足投影容差所需的单轮廓指令超过缓冲容量。");
+                    // The buffer compiler later divides this continuous, laser-on contour into independently
+                    // safe streaming blocks.  Do not apply a per-block limit here: it would reject valid dense
+                    // paths before the streaming coordinator has a chance to replenish the controller queue.
+                    EnsureExecutionPointCapacity(ref executionPointCount, cancellationToken);
                     commands.Add(new(endAxes, LaserGate.On));
                     contourSegments.Add(new PlannedSegment(commands.Count - 1, start, end, startAxes, endAxes));
                     executionContour.Add(end);
@@ -361,7 +374,7 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         // 收尾空移并入最后一块：保留轮廓的关闭命令，再补一条回待机的空移，由它承担块边界。缓冲块必须以
         // TTL 关闭开始和结束，且不允许只剩一个命令的尾块，所以边界标记随空移腿一起后移。
         commands[^1] = commands[^1] with { IsContourBoundary = false };
-        commands.Add(new MotionCommand(AxisPoint.Standby, LaserGate.Off, IsContourBoundary: true));
+        commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true));
         cancellationToken.ThrowIfCancellationRequested();
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity);
@@ -375,6 +388,14 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
         {
             ExecutionContours = executionContours.ToArray()
         };
+    }
+
+    private static void EnsureExecutionPointCapacity(ref int pointCount, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (pointCount >= MaximumExecutionPointCount)
+            throw new InvalidOperationException($"轨迹规划点数超过 {MaximumExecutionPointCount:N0} 点上限；请增大最大线段长度或放宽容差后重新预检。");
+        pointCount++;
     }
 
     private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe)
@@ -464,24 +485,89 @@ public sealed class BufferCompiler
         if (capacity is < 2 or > 512) throw new ArgumentOutOfRangeException(nameof(capacity));
         if (commands.Count < 2 || commands[0].Laser != LaserGate.Off || commands[^1].Laser != LaserGate.Off)
             throw new InvalidOperationException("完整缓冲块必须以 TTL 关闭开始和结束。");
+        var blockCapacity = Math.Min(capacity, 128);
+        if (commands.Any(command => command.Laser == LaserGate.On) && blockCapacity < 5)
+            throw new InvalidOperationException("有效缓冲容量不足：至少需要 5 条控制器指令才能封装一段亮光 MOVE 和块尾关激光命令。");
+
         var contours = SplitAtContourBoundaries(commands);
         var blocks = new List<IReadOnlyList<MotionCommand>>();
         var pending = new List<MotionCommand>();
         foreach (var contour in contours)
         {
-            if (!new BufferBlock(0, contour, "").IsValid(capacity))
-                throw new InvalidOperationException("单个亮光轮廓连同 MOVE_OP TTL 队列指令超过有效缓冲容量，默认拒绝拆分。");
-            var combined = pending.Concat(contour).ToArray();
-            if (pending.Count > 0 && new BufferBlock(0, combined, "").ControllerInstructionCount > capacity)
+            foreach (var chunk in SplitContourIntoSafeChunks(contour, blockCapacity))
             {
-                blocks.Add(pending.ToArray());
-                pending.Clear();
+                var combined = pending.Concat(chunk).ToArray();
+                if (pending.Count > 0 && new BufferBlock(0, combined, "").ControllerInstructionCount > blockCapacity)
+                {
+                    blocks.Add(pending.ToArray());
+                    pending.Clear();
+                }
+                pending.AddRange(chunk);
             }
-            pending.AddRange(contour);
         }
         if (pending.Count > 0) blocks.Add(pending.ToArray());
         return blocks.Select((block, index) => CreateBlock(index, block)).ToArray();
     }
+
+    /// <summary>
+    /// Splits only after completed laser-on moves.  A synthetic TTL-off move at the same endpoint makes the
+    /// current block safe if replenishment is late; the following block begins with the same endpoint while
+    /// still off, then continues with the next original laser-on move.  The original laser-on commands (and
+    /// their speed profiles) are never changed into travel moves.
+    /// </summary>
+    private static IReadOnlyList<IReadOnlyList<MotionCommand>> SplitContourIntoSafeChunks(
+        IReadOnlyList<MotionCommand> contour, int capacity)
+    {
+        if (new BufferBlock(0, contour, "").IsValid(capacity)) return [contour];
+
+        var chunks = new List<IReadOnlyList<MotionCommand>>();
+        var current = new List<MotionCommand>();
+        foreach (var command in contour)
+        {
+            // A bright move reserves room for the safety close.  Ordinary off moves are also checked: the
+            // final contour-off plus the return-to-standby leg can otherwise overflow a block that was exactly
+            // full after its last bright move.
+            var wouldOverflow = command.Laser == LaserGate.On
+                ? WouldNotFitWithClosingOff(current, command, capacity)
+                : WouldNotFit(current, command, capacity);
+            if (wouldOverflow)
+            {
+                if (current.Any(existing => existing.Laser == LaserGate.On))
+                {
+                    if (current[^1].Laser == LaserGate.On)
+                        current.Add(new MotionCommand(current[^1].Target, LaserGate.Off));
+                    var endpoint = current[^1];
+                    chunks.Add(current.ToArray());
+                    current = [new MotionCommand(endpoint.Target, LaserGate.Off)];
+                }
+                else
+                {
+                    // The first physical block can contain two TTL-off travel commands (standby then contour
+                    // start).  On a very small valid queue, send that travel leg first and start the bright
+                    // block at the contour start.  A single off command cannot be emitted as a BufferBlock.
+                    if (current.Count < 2)
+                        throw new InvalidOperationException("有效缓冲容量无法在亮光段前保留必要的 TTL 关闭起点。");
+                    chunks.Add(current.ToArray());
+                    current = [new MotionCommand(current[^1].Target, LaserGate.Off)];
+                }
+            }
+            current.Add(command);
+        }
+        if (current.Count > 0) chunks.Add(current.ToArray());
+
+        if (chunks.Any(chunk => !new BufferBlock(0, chunk, "").IsValid(capacity)))
+            throw new InvalidOperationException("轨迹无法拆分为满足控制器容量且首尾激光关闭的缓冲块。");
+        return chunks;
+    }
+
+    private static bool WouldNotFitWithClosingOff(IReadOnlyList<MotionCommand> current, MotionCommand nextOn, int capacity)
+    {
+        var candidate = current.Concat([nextOn, new MotionCommand(nextOn.Target, LaserGate.Off)]).ToArray();
+        return new BufferBlock(0, candidate, "").ControllerInstructionCount > capacity;
+    }
+
+    private static bool WouldNotFit(IReadOnlyList<MotionCommand> current, MotionCommand next, int capacity) =>
+        new BufferBlock(0, current.Concat([next]).ToArray(), "").ControllerInstructionCount > capacity;
 
     private static IReadOnlyList<IReadOnlyList<MotionCommand>> SplitAtContourBoundaries(IReadOnlyList<MotionCommand> commands)
     {

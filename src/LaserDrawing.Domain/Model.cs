@@ -15,8 +15,8 @@ public sealed record PaperPoint(Millimeters U, Millimeters V);
 public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
 {
     /// <summary>
-    /// 待机位：每次演示以「关激光 → 回到这里」开始，也以「关激光 → 回到这里」结束。空移腿随计划一起下发，
-    /// 因此预检会按生效软限位一并校验该点。
+    /// 零中心纸面的待机位。实际演示使用本次纸面的 Xc、A=0、B=0；
+    /// 空移腿随计划一起下发，预检按生效软限位一并校验。
     /// </summary>
     public static AxisPoint Standby { get; } = new(new(0), new(0), new(0));
 }
@@ -61,12 +61,13 @@ public sealed record Recipe(
     double DrawingSpeedMmPerSecond,
     double SegmentToleranceMm,
     int EffectiveBufferCapacity = 512,
-    double CornerAccelerationMmPerSecondSquared = 1000)
+    double CornerAccelerationMmPerSecondSquared = 1000,
+    double MaxSegmentLengthMm = 5.0)
 {
     public IReadOnlyList<string> Validate() =>
         string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
         !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
-        CornerAccelerationMmPerSecondSquared <= 0 || EffectiveBufferCapacity is < 2 or > 512
+        CornerAccelerationMmPerSecondSquared <= 0 || !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512
             ? ["配方参数无效。"]
             : [];
 }

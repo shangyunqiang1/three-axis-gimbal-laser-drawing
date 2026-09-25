@@ -41,6 +41,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
         ValidateKinematicsCommand = new RelayCommand(_ => ValidateKinematicsDraft());
         SaveControllerEndpointCommand = new AsyncCommand(_ => SaveControllerEndpointAsync());
         SaveHomingOffsetsCommand = new AsyncCommand(_ => SaveHomingOffsetsAsync());
+        SaveJogDirectionsCommand = new AsyncCommand(_ => SaveJogDirectionsAsync());
         SaveLaserConfigurationCommand = new AsyncCommand(_ => SaveLaserConfigurationAsync());
         SaveKinematicsCommand = new AsyncCommand(_ => SaveKinematicsAsync());
         SaveRecipesCommand = new AsyncCommand(_ => SaveRecipesAsync());
@@ -51,6 +52,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
     public ICommand ValidateKinematicsCommand { get; }
     public ICommand SaveControllerEndpointCommand { get; }
     public ICommand SaveHomingOffsetsCommand { get; }
+    public ICommand SaveJogDirectionsCommand { get; }
     public ICommand SaveLaserConfigurationCommand { get; }
     public ICommand SaveKinematicsCommand { get; }
     public ICommand SaveRecipesCommand { get; }
@@ -248,6 +250,62 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
         }
         catch (Exception error) { Status = $"总线回零偏移未保存：{error.Message}"; }
     }
+
+    /// <summary>
+    /// Saves the per-axis JOG direction mapping. Unlike the drive parameters this value belongs to the upper
+    /// computer — it only decides which way one press of JOG+/JOG− travels — so the editor may write it, and the
+    /// running session is updated in place so the operator can press the button and check the direction at once.
+    /// </summary>
+    private async Task SaveJogDirectionsAsync()
+    {
+        try
+        {
+            _owner.RequireEngineerAccess();
+            if (!IsAvailable) throw new InvalidOperationException("未找到 machine.json。");
+            if (_textFileStore is null) throw new InvalidOperationException("当前运行未配置机器文件存储。");
+            if (_codec is null) throw new InvalidOperationException("当前运行未配置机器参数编解码器。");
+            if (Draft.Axes.Count != 3) throw new InvalidOperationException("机器配置必须包含 X/A/B 三轴点动参数。");
+
+            var inverted = Draft.Axes.ToDictionary(axis => ParseAxis(axis.AxisName), axis => axis.JogDirectionInverted);
+
+            var sourceJson = _textFileStore.ReadAllText(_configurationPath!);
+            var sourceDraft = _codec.ReadDraft(sourceJson);
+            foreach (var sourceAxis in sourceDraft.Axes)
+            {
+                var edited = Draft.Axes.Single(axis => string.Equals(axis.AxisName, sourceAxis.AxisName, StringComparison.OrdinalIgnoreCase));
+                sourceAxis.JogDirectionInverted = edited.JogDirectionInverted;
+            }
+
+            var updatedJson = _codec.ApplyDraft(sourceJson, sourceDraft);
+            _codec.Validate(updatedJson);
+            _textFileStore.WriteAllTextAtomically(_configurationPath!, updatedJson);
+            _sourceJson = updatedJson;
+            Draft = _codec.ReadDraft(updatedJson);
+
+            string applyNote;
+            try
+            {
+                await _coordinator.ApplyJogDirectionsAsync(inverted, CancellationToken.None);
+                // The direction caption on the manual page reads the running mapping, so it has to be re-read here.
+                _owner.Engineer.Refresh();
+                applyNote = "已在当前运行中生效，可直接按住 JOG 验证方向";
+            }
+            catch (Exception applyError)
+            {
+                applyNote = $"当前运行未更新：{applyError.Message}";
+            }
+
+            Status = $"三轴点动方向已保存到 machine.json（{DescribeJogDirections(inverted)}）；{applyNote}；未向控制器写入任何轴参数。";
+            _owner.ReportMessage(Status);
+            await _owner.RecordAsync("JogDirectionsSaved",
+                $"点动方向：{DescribeJogDirections(inverted)}；{applyNote}。");
+        }
+        catch (Exception error) { Status = $"点动方向未保存：{error.Message}"; }
+    }
+
+    internal static string DescribeJogDirections(IReadOnlyDictionary<EngineeringAxis, bool> inverted) =>
+        string.Join(" · ", new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B }
+            .Select(axis => $"{axis} 轴 JOG+ {(inverted.TryGetValue(axis, out var flip) && flip ? "坐标减小" : "坐标增大")}"));
 
     private static EngineeringAxis ParseAxis(string axisName) => axisName.ToUpperInvariant() switch
     {

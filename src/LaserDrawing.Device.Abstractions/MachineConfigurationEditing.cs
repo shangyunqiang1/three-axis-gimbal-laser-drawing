@@ -77,6 +77,12 @@ public sealed class MachineAxisSettingsDraft : INotifyPropertyChanged
     }
     public float JogSpeed { get; set; }
     public int JogStopMode { get; set; }
+    /// <summary>
+    /// Maps this axis's JOG+ button to the decreasing coordinate direction. It is an upper-computer setting for
+    /// manual jogs only, which is why the configuration editor may write it while the drive parameters stay
+    /// owned by RTSys.
+    /// </summary>
+    public bool JogDirectionInverted { get; set; }
 
     public event PropertyChangedEventHandler? PropertyChanged;
 }

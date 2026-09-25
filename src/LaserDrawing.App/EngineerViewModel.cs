@@ -90,7 +90,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         "轴状态" => ["• 只显示真实控制器快照。", "• 未配置或读取失败时保持“状态未知”。", "• 软件停止不等同于急停。"],
         "轴参数" => ["• 页面只读，不会向控制器写入参数。", "• 正负软限位是当前逆解与预检采用的范围。", "• 点击“刷新状态与软限位”可重新读取控制器参数。"],
         "伺服回零" => ["• 回零由伺服本身完成。", "• 程序直接使用伺服返回坐标。", "• 下发后等待状态位确认。"],
-        "手动动作" => ["• 按住 JOG 或定位按钮动作，松开立即停止。", "• 一次按住最多移动“点动最大步进”。", "• 定位需要该轴已回零；软件停止不能替代急停。"],
+        "手动动作" => ["• 按住 JOG 或定位按钮动作，松开立即停止。", "• 点动最大步进只限制 JOG；定位按软限位安全范围判断。", "• 定位需要该轴已回零；软件停止不能替代急停。"],
         "机构标定" => ["• 修改后先校验，再保存到 machine.json。", "• 保存后会立即替换后续规划模型。", "• 参数变化会使已有轨迹失效。"],
         "工艺配方" => ["• 配方值实际参与预检和轨迹规划。", "• 修改后必须重新预检。", "• 正式任务仍受控制器容量限制。"],
         "激光控制" => ["• 点击按钮直接打开或关闭输出。", "• 输出状态以控制器读回为准。", "• 软件停止会请求关闭输出。"],
@@ -102,7 +102,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         "轴状态" => "实时读取 X/A/B 伺服位置、回零、报警与运动状态；不从演示数据伪造状态。",
         "轴参数" => "只读显示 X/A/B 的控制器轴号及当前生效的正负软限位；控制器读回成功时，逆解、预检和手动定位均使用同一组值。",
         "伺服回零" => "回零由伺服本身完成，程序只下发指令并读回状态。未回零不阻止回零与点动，但会阻止进入预检与开始绘制。",
-        "手动动作" => "点动与定位属于高风险运动，会真实移动轴：按住按钮动作、松开按钮停止，一次按住最多移动 machine.json 配置的点动最大步进距离。未回零不阻止点动，但定位必须已回零；两者都不影响预检与开始绘制的既有拒绝。",
+        "手动动作" => "点动与定位会真实移动轴：按住按钮动作、松开按钮停止。点动受最大步进限制；定位只检查回零及预留裕量的软限位范围。未回零时可点动，但无法用坐标判断软限位；回零后两种动作都受安全范围约束。",
         "机构标定" => "按 X 直线轴、A 方位轴、B 俯仰轴和激光安装位姿建立射线模型；保存后的参数用于后续预检，逆解使用当前 Dp/Xc/ΔZ。",
         "工艺配方" => "此处修改会进入预检与轨迹规划；重新预检后才可用于真实任务。",
         "激光控制" => "TTL 状态从控制器输出读回；软件停止始终优先请求关闭 TTL。",
@@ -147,10 +147,10 @@ public sealed class EngineerViewModel : ObservableViewModel
         "轴参数" => [],
         "伺服回零" =>
         [
-            new("X 轴回零", _owner.Operator.XAxisStatus, "状态位实时读回"),
-            new("A 轴回零", _owner.Operator.AAxisStatus, "状态位实时读回"),
-            new("B 轴回零", _owner.Operator.BAxisStatus, "状态位实时读回"),
-            new("回零状态位", _configuration is { HomedStatusMask: not 0 } ? $"0x{_configuration.HomedStatusMask:X}" : "未配置", "未配置时不回报回零完成，预检因此不会通过")
+            new("X 轴回零", _owner.Operator.XAxisStatus, "驱动器回零确认在本次连接中保留；控制器状态位实时读回"),
+            new("A 轴回零", _owner.Operator.AAxisStatus, "驱动器回零确认在本次连接中保留；控制器状态位实时读回"),
+            new("B 轴回零", _owner.Operator.BAxisStatus, "驱动器回零确认在本次连接中保留；控制器状态位实时读回"),
+            new("控制器回零状态位", _configuration is { HomedStatusMask: not 0 } ? $"0x{_configuration.HomedStatusMask:X}" : "未配置", "仅控制器方式回零使用；总线驱动器回零使用驱动器完成状态")
         ],
         // The manual page shows its state in the axis columns (coordinate, homing light, live press travel),
         // so it carries no detail rows of its own.
@@ -350,16 +350,16 @@ public sealed class EngineerViewModel : ObservableViewModel
     public bool CanJogX => CanHoldAxis(EngineeringAxis.X) && HasUsableBudget(_jogMaxStepX);
     public bool CanJogA => CanHoldAxis(EngineeringAxis.A) && HasUsableBudget(_jogMaxStepA);
     public bool CanJogB => CanHoldAxis(EngineeringAxis.B) && HasUsableBudget(_jogMaxStepB);
-    public bool CanPositionX => CanPosition(EngineeringAxis.X, _positionTargetX, _jogMaxStepX);
-    public bool CanPositionA => CanPosition(EngineeringAxis.A, _positionTargetA, _jogMaxStepA);
-    public bool CanPositionB => CanPosition(EngineeringAxis.B, _positionTargetB, _jogMaxStepB);
+    public bool CanPositionX => CanPosition(EngineeringAxis.X, _positionTargetX);
+    public bool CanPositionA => CanPosition(EngineeringAxis.A, _positionTargetA);
+    public bool CanPositionB => CanPosition(EngineeringAxis.B, _positionTargetB);
     public string HoldMotionBlocker => HoldBlocker(_jogMaxStepX);
     public string JogBlockerX => HoldBlocker(_jogMaxStepX);
     public string JogBlockerA => HoldBlocker(_jogMaxStepA);
     public string JogBlockerB => HoldBlocker(_jogMaxStepB);
-    public string PositionBlockerX => PositionBlocker(EngineeringAxis.X, _positionTargetX, _jogMaxStepX);
-    public string PositionBlockerA => PositionBlocker(EngineeringAxis.A, _positionTargetA, _jogMaxStepA);
-    public string PositionBlockerB => PositionBlocker(EngineeringAxis.B, _positionTargetB, _jogMaxStepB);
+    public string PositionBlockerX => PositionBlocker(EngineeringAxis.X, _positionTargetX);
+    public string PositionBlockerA => PositionBlocker(EngineeringAxis.A, _positionTargetA);
+    public string PositionBlockerB => PositionBlocker(EngineeringAxis.B, _positionTargetB);
     public string HoldMotionLastResult => _lastHoldMessage;
 
     /// <summary>Live travel of the press that is currently down, so the operator can watch the budget shrink.</summary>
@@ -376,6 +376,20 @@ public sealed class EngineerViewModel : ObservableViewModel
             return $"{hold.Describe()} · {travel} · 目标 {(hold.Target ?? 0):F3} {unit}{reached}";
         }
     }
+
+    /// <summary>
+    /// Which coordinate direction each axis's JOG+ button travels, straight from the configured mapping. The panel
+    /// states it because the app cannot read the mechanics: a machine that was found to jog the wrong way is
+    /// corrected here, and the operator must be able to see which way a press will go before pressing.
+    /// </summary>
+    public string JogDirectionText =>
+        $"点动方向（JOG+）：{string.Join(" · ", new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B }.Select(AxisJogDirectionText))}；勾选“JOG+ 取反”后该轴朝坐标减小方向运动，只影响手动点动，不回写任何轴参数。";
+
+    private string AxisJogDirectionText(EngineeringAxis axis) =>
+        $"{axis} 轴 {(IsJogDirectionInverted(axis) ? "取反（坐标减小）" : "坐标增大")}";
+
+    private bool IsJogDirectionInverted(EngineeringAxis axis) =>
+        _coordinator.TryGetMotionLimits(axis)?.JogDirectionInverted ?? false;
 
     public string XAxisCoordinate => CoordinateText(EngineeringAxis.X);
     public string AAxisCoordinate => CoordinateText(EngineeringAxis.A);
@@ -435,8 +449,9 @@ public sealed class EngineerViewModel : ObservableViewModel
         _owner.IsEngineer && _owner.Operator.IsConnected && !_coordinator.IsBatchDemoActive &&
         (_coordinator.HoldMotion is { IsActive: false } || _coordinator.HoldMotion.Axis == axis);
 
-    private bool CanPosition(EngineeringAxis axis, string targetText, string budgetText) =>
-        CanHoldAxis(axis) && AxisHomed(axis) && TryParseTarget(targetText, out _) && HasUsableBudget(budgetText);
+    private bool CanPosition(EngineeringAxis axis, string targetText) =>
+        CanHoldAxis(axis) && AxisHomed(axis) && !AxisSoftLimitActive(axis) &&
+        TryParseTarget(targetText, out var target) && TargetWithinSafeRange(axis, target);
 
     /// <summary>A budget of zero is legal but means the axis may not move, so a press is pointless and stays disabled.</summary>
     private static bool HasUsableBudget(string text) => TryParseBudget(text, out var budget) && budget > 0;
@@ -454,9 +469,29 @@ public sealed class EngineerViewModel : ObservableViewModel
         _ => false
     });
 
+    private bool AxisSoftLimitActive(EngineeringAxis axis) => _coordinator.LatestSnapshot is { } snapshot && (axis switch
+    {
+        EngineeringAxis.X => snapshot.X.SoftLimitActive,
+        EngineeringAxis.A => snapshot.A.SoftLimitActive,
+        EngineeringAxis.B => snapshot.B.SoftLimitActive,
+        _ => true
+    });
+
     private static bool TryParseTarget(string value, out double target) =>
         double.TryParse(value, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out target) &&
         double.IsFinite(target);
+
+    private bool TargetWithinSafeRange(EngineeringAxis axis, double target)
+    {
+        var limits = _coordinator.AxisSoftLimits;
+        return axis switch
+        {
+            EngineeringAxis.X => target >= limits.XMin.Value && target <= limits.XMax.Value,
+            EngineeringAxis.A => target >= limits.AMin.Value && target <= limits.AMax.Value,
+            EngineeringAxis.B => target >= limits.BMin.Value && target <= limits.BMax.Value,
+            _ => false
+        };
+    }
 
     private string HoldBlocker(string budgetText)
     {
@@ -469,11 +504,16 @@ public sealed class EngineerViewModel : ObservableViewModel
         return "";
     }
 
-    private string PositionBlocker(EngineeringAxis axis, string targetText, string budgetText)
+    private string PositionBlocker(EngineeringAxis axis, string targetText)
     {
-        if (HoldBlocker(budgetText) is { Length: > 0 } blocker) return blocker;
+        if (!_owner.IsEngineer) return "需要设备工程师登录后才能执行工程轴动作。";
+        if (!_owner.Operator.IsConnected) return "控制器未连接，无法执行工程轴动作。";
+        if (_coordinator.IsBatchDemoActive) return "批量演示进行中，拒绝工程动作。请先停止批量演示。";
+        if (_coordinator.HoldMotion is { IsActive: true } hold) return $"已有按住动作未结束（{hold.Describe()}）。";
         if (!AxisHomed(axis)) return $"{axis} 轴未回零，不允许定位。请先在“伺服回零”页执行 {axis} 轴回零。";
-        if (!TryParseTarget(targetText, out _)) return "请先输入有效的目标坐标（本轴单位，使用小数点，例如 12.50）。";
+        if (AxisSoftLimitActive(axis)) return $"{axis} 轴已触发软限位，请先排除限位状态。";
+        if (!TryParseTarget(targetText, out var target)) return "请先输入有效的目标坐标（本轴单位，使用小数点，例如 12.50）。";
+        if (!TargetWithinSafeRange(axis, target)) return $"{axis} 轴目标超出预留 {JobCoordinator.SoftLimitSafetyMargin:F0} 裕量的软限位安全范围。";
         return "";
     }
 
@@ -504,13 +544,14 @@ public sealed class EngineerViewModel : ObservableViewModel
                 throw new InvalidOperationException("按住动作参数无效。");
             var unit = axis == EngineeringAxis.X ? "mm" : "°";
             string message;
-            var budgetText = BudgetFor(axis);
-            if (!TryParseBudget(budgetText, out var budget))
-                throw new InvalidOperationException("请先输入点动最大步进（本轴单位，使用小数点，例如 1.00，不得小于 0）。");
             if (direction is { } sign)
             {
+                var budgetText = BudgetFor(axis);
+                if (!TryParseBudget(budgetText, out var budget))
+                    throw new InvalidOperationException("请先输入点动最大步进（本轴单位，使用小数点，例如 1.00，不得小于 0）。");
                 await _coordinator.BeginJogHoldAsync(axis, sign, budget, CancellationToken.None);
-                message = $"已向真实控制器下发 {axis} 轴 JOG{(sign > 0 ? "+" : "−")}（按住动作）：按相对定位移动 {budget:F2} {unit}，到位自动停止；中途松开立即停止。";
+                var flipped = IsJogDirectionInverted(axis) ? "；本轴已设置 JOG+ 取反，本次朝坐标减小方向运动" : "";
+                message = $"已向真实控制器下发 {axis} 轴 JOG{(sign > 0 ? "+" : "−")}（按住动作）：本次目标移动 {_coordinator.HoldMotion.MaxDistance:F2} {unit}，到位自动停止；中途松开立即停止{flipped}。";
                 _owner.ReportMessage(message);
                 await RecordAsync("JogStarted", message);
             }
@@ -522,8 +563,8 @@ public sealed class EngineerViewModel : ObservableViewModel
                     throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
                 if (!TryParseTarget(TargetFor(axis), out var target))
                     throw new InvalidOperationException("请先输入有效的目标坐标（本轴单位，使用小数点，例如 12.50）。");
-                await _coordinator.BeginPositioningHoldAsync(axis, target, budget, CancellationToken.None);
-                message = $"已向真实控制器下发 {axis} 轴定位 → {target:F2} {unit}（按住动作）：松开按钮立即停止，到达目标或超出点动最大步进会自动停止。";
+                await _coordinator.BeginPositioningHoldAsync(axis, target, CancellationToken.None);
+                message = $"已向真实控制器下发 {axis} 轴定位 → {target:F2} {unit}（按住动作）：松开按钮立即停止，到达目标自动停止。";
                 _owner.ReportMessage(message);
                 await RecordAsync("PositioningStarted", message);
             }
@@ -619,6 +660,8 @@ public sealed class EngineerViewModel : ObservableViewModel
         // A jog that came to rest inside its step stopped for a reason other than using the step up — a soft limit,
         // or a stop from outside the press — and the record must not claim the axis travelled the full step.
         var usedUpTheStep = stop.Traveled >= stop.MaxDistance - HoldMotionState.Tolerance;
+        if (stop.AutoStopped && stop.Kind == HoldMotionKind.Jog && stop.Reason.Contains("软限位安全边界"))
+            return ("JogLimitReached", $"{stop.Axis} 轴已到软限位安全边界：本次移动 {stop.Traveled:F3} {unit}，按住动作已自动停止。");
         if (stop.AutoStopped && stop.Kind == HoldMotionKind.Jog && usedUpTheStep)
             return ("JogLimitReached",
                 $"{stop.Axis} 轴已达点动最大步进距离 {stop.MaxDistance:F3} {unit}（本次实际移动 {stop.Traveled:F3} {unit}）：按住动作已自动停止；松开按钮后可重新按住继续。");
@@ -656,6 +699,7 @@ public sealed class EngineerViewModel : ObservableViewModel
         OnPropertyChanged(nameof(PositionBlockerB));
         OnPropertyChanged(nameof(HoldMotionText));
         OnPropertyChanged(nameof(HoldMotionLastResult));
+        OnPropertyChanged(nameof(JogDirectionText));
         OnPropertyChanged(nameof(XAxisCoordinate));
         OnPropertyChanged(nameof(AAxisCoordinate));
         OnPropertyChanged(nameof(BAxisCoordinate));

@@ -60,12 +60,13 @@ public static class HoldAction
 
     private static void Detach(ButtonBase button)
     {
+        ReleaseCapture(button);
+        EndHold(button);
         button.PreviewMouseLeftButtonDown -= OnPreviewMouseLeftButtonDown;
         button.PreviewMouseLeftButtonUp -= OnPreviewMouseLeftButtonUp;
         button.MouseMove -= OnMouseMove;
         button.LostMouseCapture -= OnLostMouseCapture;
         button.Unloaded -= OnUnloaded;
-        EndHold(button);
     }
 
     private static void OnPreviewMouseLeftButtonDown(object sender, MouseButtonEventArgs e)
@@ -103,8 +104,10 @@ public static class HoldAction
     private static void OnUnloaded(object sender, RoutedEventArgs e)
     {
         if (sender is not ButtonBase button) return;
+        ReleaseCapture(button);
         EndHold(button);
-        Detach(button);
+        // A TabControl unloads its content when switching pages and can load the same button again.
+        // Keep the input handlers attached until BeginCommand is actually removed.
     }
 
     private static void OnWindowDeactivated(object? sender, EventArgs e)
@@ -133,6 +136,8 @@ public static class HoldAction
     private static void EndHold(ButtonBase button)
     {
         var session = SessionFor(button);
+        if (session.Window is { } window) window.Deactivated -= OnWindowDeactivated;
+        session.Window = null;
         if (!session.IsHeld) return;
         session.IsHeld = false;
         Execute(GetEndCommand(button), GetParameter(button));

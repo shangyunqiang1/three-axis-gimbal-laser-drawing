@@ -11,7 +11,7 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
         if (string.IsNullOrWhiteSpace(json)) throw new InvalidOperationException("配置内容不能为空。");
         var options = ZMotionOptions.Parse(json);
         options.ValidateForConnection();
-        if (options.BufferStateVerified && options.BufferedMoveAbsRequiresResume && options.HomedStatusMask != 0) options.ValidateForMotion();
+        if (options.BufferStateVerified && options.CanVerifyHoming) options.ValidateForMotion();
         if (options.Kinematics is { Version.Length: > 0 } calibration) calibration.Validate();
     }
 
@@ -99,7 +99,8 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
             HomingOffset = homing.Offset,
             UseDriveHoming = homing.UseDriveHoming,
             JogSpeed = jog.Speed,
-            JogStopMode = jog.StopMode
+            JogStopMode = jog.StopMode,
+            JogDirectionInverted = jog.InvertDirection
         };
     }
 
@@ -158,7 +159,8 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
             Jog = (profile.Jog ?? new AxisJogProfile()) with
             {
                 Speed = draft.JogSpeed,
-                StopMode = draft.JogStopMode
+                StopMode = draft.JogStopMode,
+                InvertDirection = draft.JogDirectionInverted
             }
         };
     }

@@ -10,6 +10,167 @@ namespace LaserDrawing.Application.Tests;
 public sealed class ZMotionControllerTests
 {
     [Fact]
+    public async Task Idle_controller_is_force_paused_before_preload_and_resumed_once()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        Assert.Equal(-1, native.IdleValue);
+        // Reproduce the real controller's rejection of the old idle-start sequence.
+        Assert.Equal(1011, native.MovePause(IntPtr.Zero, 0, 0));
+
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        Assert.Equal(3, native.LastPauseMode);
+        Assert.Equal(1 << 23, native.AxisStatusValue & (1 << 23));
+        Assert.Equal(2, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveResumeCalls);
+
+        await controller.StartPreloadedAsync(0, CancellationToken.None);
+        Assert.Equal(1, native.MoveResumeCalls);
+        Assert.Equal(0, native.AxisStatusValue & (1 << 23));
+    }
+
+    [Fact]
+    public async Task Preload_waits_for_delayed_pause_feedback()
+    {
+        var native = new FakeZMotionNative { PauseFeedbackReadsRemaining = 3 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        Assert.Equal(0, native.PauseFeedbackReadsRemaining);
+        Assert.Equal(2, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Rejected_force_pause_does_not_upload_or_allow_start()
+    {
+        var native = new FakeZMotionNative { PauseResult = 1011 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(SmallBlock(0), CancellationToken.None));
+        Assert.Contains("mode=3", error.Message);
+        Assert.Contains("1011", error.Message);
+        Assert.Equal(0, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveAbsSpCalls);
+        Assert.Empty(native.MoveOpValues);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartPreloadedAsync(0, CancellationToken.None));
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Streaming_prefill_and_running_append_do_not_toggle_immediate_output_or_resume_twice()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        var offWrites = native.SetOpWrites.Count;
+        Assert.NotNull(await controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        await controller.StartPreloadedAsync(0, CancellationToken.None);
+        native.IdleValue = 0;
+        Assert.NotNull(await controller.TryAppendAsync(SmallBlock(2), CancellationToken.None));
+        Assert.Equal(offWrites, native.SetOpWrites.Count);
+        Assert.Equal(1, native.MovePauseCalls);
+        Assert.Equal(1, native.MoveResumeCalls);
+        Assert.Equal(6, native.MoveAbsCalls);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(2), CancellationToken.None));
+        Assert.Equal(6, native.MoveAbsCalls);
+    }
+
+    [Fact]
+    public async Task Streaming_full_queue_returns_null_without_writes_and_retries_once_space_is_available()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        native.ReportedLineBuffer = 508; // Fake reports occupied: two queued moves + 508 = 510.
+        Assert.Null(await controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        Assert.Equal(2, native.MoveAbsCalls);
+        native.ReportedLineBuffer = 0;
+        Assert.NotNull(await controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        Assert.Equal(4, native.MoveAbsCalls);
+        await controller.CancelAndClearAsync(CancellationToken.None);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(2), CancellationToken.None));
+        Assert.Equal(4, native.MoveAbsCalls);
+    }
+
+    [Fact]
+    public async Task Preload_refuses_unconfirmed_pause_without_queuing_motion()
+    {
+        var native = new FakeZMotionNative { ConfirmPause = false };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(SmallBlock(0), CancellationToken.None));
+        Assert.Contains("未在 1 秒内确认", error.Message);
+        Assert.Equal(0, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Fact]
+    public async Task Append_native_failure_after_partial_write_clears_and_revokes_the_stream()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        native.FailMoveAt = 4;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        Assert.Equal(0u, native.CurrentOutputValue);
+        Assert.Contains(0, native.CancelledAxes);
+        Assert.Contains(1, native.CancelledAxes);
+        Assert.Contains(2, native.CancelledAxes);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        Assert.Equal(4, native.MoveAbsCalls);
+    }
+
+    [Fact]
+    public async Task Fresh_idle_readback_prevents_late_append_from_restarting_an_exhausted_stream()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+        await controller.StartPreloadedAsync(0, CancellationToken.None);
+        native.ReportedLineBuffer = -2; // The two uploaded fake moves have been consumed.
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+        Assert.Contains("耗尽", error.Message);
+        Assert.Equal(2, native.MoveAbsCalls);
+    }
+
+    [Fact]
+    public void Motion_configuration_uses_runtime_pause_instead_of_legacy_resume_flag()
+    {
+        var native = new FakeZMotionNative();
+        IMotionController controller = new ZMotionController(Options() with { BufferedMoveAbsRequiresResume = false }, native);
+        controller.ValidateMotionConfiguration();
+        Assert.Empty(native.DirectCommands);
+        Assert.Equal(0, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveAbsSpCalls);
+        Assert.Equal(0, native.MoveResumeCalls);
+    }
+
+    [Theory]
+    [InlineData(512, 0, 0, true)]
+    [InlineData(500, 0, 12, false)]
+    [InlineData(512, 1, 0, false)]
+    public async Task Free_line_slots_are_not_queued_instructions(int freeSlots, int moves, int accepted, bool empty)
+    {
+        Assert.True(new ZMotionOptions().ReportedLineBufferIsFreeSlots);
+        var native = new FakeZMotionNative { ReportedLineBuffer = freeSlots, ReportedMovesBuffered = moves };
+        await using var controller = new ZMotionController(Options() with { ReportedLineBufferIsFreeSlots = true }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var buffer = (await controller.ReadSnapshotAsync(CancellationToken.None)).Buffer;
+        Assert.True(buffer.Verified);
+        Assert.Equal(accepted, buffer.AcceptedItems);
+        Assert.Equal(empty, buffer.IsEmpty);
+        Assert.Equal(moves, buffer.MovesBuffered);
+        Assert.Equal(0, native.MoveAbsCalls);
+        Assert.Equal(0, native.MoveAbsSpCalls);
+    }
+
+    [Fact]
     public async Task Soft_limits_are_read_from_the_controller_and_outrank_the_configuration()
     {
         var options = Options();
@@ -398,6 +559,52 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public void Configuration_draft_round_trips_the_per_axis_jog_direction()
+    {
+        var codec = new ZMotionConfigurationValidator();
+        var baseline = VerifiedOptions();
+        var draft = codec.ReadDraft(JsonSerializer.Serialize(baseline));
+        Assert.All(draft.Axes, axis => Assert.False(axis.JogDirectionInverted));
+
+        draft.Axes.Single(axis => axis.AxisName == "B").JogDirectionInverted = true;
+        var json = codec.ApplyDraft(JsonSerializer.Serialize(baseline), draft);
+
+        var persisted = ZMotionOptions.Parse(json);
+        Assert.False(persisted.Engineering!.X!.Jog!.InvertDirection);
+        Assert.False(persisted.Engineering!.A!.Jog!.InvertDirection);
+        Assert.True(persisted.Engineering!.B!.Jog!.InvertDirection);
+        // The rest of the jog profile survives the edit, so the direction cannot silently drop the budget.
+        Assert.Equal(baseline.Engineering!.B!.Jog!.MaxDistance, persisted.Engineering!.B!.Jog!.MaxDistance, 3);
+    }
+
+    [Fact]
+    public async Task Reported_limits_carry_the_configured_jog_direction_and_an_edit_reaches_the_next_press()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+
+        Assert.False(controller.TryGetAxisMotionLimits(EngineeringAxis.B)!.JogDirectionInverted);
+
+        await controller.ApplyJogDirectionsAsync(
+            new Dictionary<EngineeringAxis, bool>
+            {
+                [EngineeringAxis.X] = false,
+                [EngineeringAxis.A] = false,
+                [EngineeringAxis.B] = true
+            },
+            CancellationToken.None);
+
+        Assert.True(controller.TryGetAxisMotionLimits(EngineeringAxis.B)!.JogDirectionInverted);
+        Assert.False(controller.TryGetAxisMotionLimits(EngineeringAxis.X)!.JogDirectionInverted);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.ApplyJogDirectionsAsync(
+                new Dictionary<EngineeringAxis, bool> { [EngineeringAxis.X] = true },
+                CancellationToken.None));
+        Assert.Contains("A 轴点动方向必须给出取值", refusal.Message);
+    }
+
+    [Fact]
     public void Configuration_draft_round_trips_editable_kinematics()
     {
         var codec = new ZMotionConfigurationValidator();
@@ -649,6 +856,95 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Drive_homing_uses_bus_completion_for_snapshot_and_positioning_without_a_status_mask()
+    {
+        var native = new FakeZMotionNative { AxisStatusValue = 0 };
+        var options = VerifiedOptions();
+        options = options with
+        {
+            HomedStatusMask = 0,
+            Engineering = options.Engineering! with
+            {
+                X = options.Engineering!.X! with
+                {
+                    Homing = options.Engineering.X!.Homing! with { UseDriveHoming = true, Mode = 35, Offset = 0 }
+                }
+            }
+        };
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var beforeHome = await controller.ReadSnapshotAsync(CancellationToken.None);
+        Assert.False(beforeHome.X.Homed);
+
+        native.BusHomeStatuses[0] = 1;
+
+        var completed = await controller.ReadSnapshotAsync(CancellationToken.None);
+        Assert.True(completed.X.Homed);
+        Assert.False(completed.A.Homed);
+        Assert.Equal([0u, 0u], native.BusHomeStatusReads);
+
+        await controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, CancellationToken.None);
+        Assert.Single(native.SingleMoveAbsRequests);
+
+        native.BusHomeStatuses[0] = 0;
+        native.AxisStatusValue = 0x400;
+        var limited = await controller.ReadSnapshotAsync(CancellationToken.None);
+        Assert.True(limited.X.Homed);
+        Assert.True(limited.X.SoftLimitActive);
+        var rejection = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, CancellationToken.None));
+        Assert.Contains("软限位", rejection.Message);
+        Assert.Single(native.SingleMoveAbsRequests);
+
+        native.AxisStatusValue = 0;
+        var recovered = await controller.ReadSnapshotAsync(CancellationToken.None);
+        Assert.True(recovered.X.Homed);
+        Assert.False(recovered.X.SoftLimitActive);
+
+        await controller.StartHomingAsync(EngineeringAxis.X, CancellationToken.None);
+        var restarting = await controller.ReadSnapshotAsync(CancellationToken.None);
+        Assert.False(restarting.X.Homed);
+    }
+
+    [Fact]
+    public async Task All_drive_homing_axes_can_validate_motion_without_a_controller_homing_mask()
+    {
+        var options = VerifiedOptions();
+        var engineering = options.Engineering!;
+        options = options with
+        {
+            HomedStatusMask = 0,
+            Engineering = engineering with
+            {
+                X = engineering.X! with { Homing = engineering.X!.Homing! with { UseDriveHoming = true } },
+                A = engineering.A! with { Homing = engineering.A!.Homing! with { UseDriveHoming = true } },
+                B = engineering.B! with { Homing = engineering.B!.Homing! with { UseDriveHoming = true } }
+            }
+        };
+
+        options.ValidateForMotion();
+        var native = new FakeZMotionNative { AxisStatusValue = 0 };
+        native.BusHomeStatuses[0] = 1;
+        native.BusHomeStatuses[1] = 1;
+        native.BusHomeStatuses[2] = 1;
+        await using (var controller = new ZMotionController(options, native))
+        {
+            await controller.ConnectAsync(CancellationToken.None);
+            var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
+            Assert.True(snapshot.X.Homed && snapshot.A.Homed && snapshot.B.Homed);
+            Assert.Equal([0u, 1u, 2u], native.BusHomeStatusReads);
+        }
+        Assert.Throws<InvalidOperationException>(() => (options with
+        {
+            Engineering = options.Engineering! with
+            {
+                B = options.Engineering.B! with { Homing = options.Engineering.B!.Homing! with { UseDriveHoming = false } }
+            }
+        }).ValidateForMotion());
+    }
+
+    [Fact]
     public async Task Automatic_enable_sets_all_three_axes_and_verifies_readback()
     {
         var native = new FakeZMotionNative();
@@ -745,12 +1041,15 @@ public sealed class ZMotionControllerTests
         public (uint Axis, float Offset) DatumOffsetWrite { get; private set; }
         public (uint Axis, uint Mode) BusDatumRequest { get; private set; }
         public List<string> BusHomingCalls { get; } = [];
+        public Dictionary<uint, uint> BusHomeStatuses { get; } = [];
+        public List<uint> BusHomeStatusReads { get; } = [];
         private float _datumOffset;
         public (int Axis, int Direction) SingleVmoveRequest { get; private set; } = (-1, 0);
         public List<(int Axis, float Position)> SingleMoveAbsRequests { get; } = [];
         public List<(int Axis, float Distance)> SingleMoveRequests { get; } = [];
         public int AxisStatusValue { get; set; } = 1;
         public int ReportedLineBuffer { get; set; }
+        public int ReportedMovesBuffered { get; set; }
         public int IdleValue { get; set; } = -1;
 
         public int OpenEth(string ipAddress, out IntPtr handle) { ConnectionCalls.Add("open"); OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
@@ -759,21 +1058,45 @@ public sealed class ZMotionControllerTests
         public int GetDpos(IntPtr handle, int axis, ref float value) { value = axis switch { 0 => 125f, 1 => 2.5f, _ => -1.25f }; return 0; }
         public int GetVpSpeed(IntPtr handle, int axis, ref float value) { value = axis + .5f; return 0; }
         public int GetIfIdle(IntPtr handle, int axis, ref int value) { value = IdleValue; return 0; }
-        public int GetAxisStatus(IntPtr handle, int axis, ref int value) { value = AxisStatusValue; return StatusResult; }
+        public int PauseFeedbackReadsRemaining { get; set; }
+        public int GetAxisStatus(IntPtr handle, int axis, ref int value)
+        {
+            value = AxisStatusValue;
+            if ((value & (1 << 23)) != 0 && PauseFeedbackReadsRemaining > 0)
+            {
+                PauseFeedbackReadsRemaining--;
+                value &= ~(1 << 23);
+            }
+            return StatusResult;
+        }
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = CurrentOutputValue; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; CurrentOutputValue = value; SetOpWrites.Add((output, value)); return 0; }
         public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = ReportedLineBuffer + MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
-        public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = 0; return 0; }
+        public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = ReportedMovesBuffered; return 0; }
         public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = 12.5f; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value) { MoveOpValues.Add(value); return 0; }
-        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return 0; }
+        public int FailMoveAt { get; set; } = -1;
+        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; return MoveAbsCalls == FailMoveAt ? 1 : 0; }
         public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsSpCalls++; SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
         public int SetMerge(IntPtr handle, int axis, int value) { MergeWrites.Add(value); return 0; }
         public int SetForceSpeed(IntPtr handle, int axis, float value) { _forceSpeed = value; return 0; }
         public int SetStartMoveSpeed(IntPtr handle, int axis, float value) { _startMoveSpeed = value; return 0; }
         public int SetEndMoveSpeed(IntPtr handle, int axis, float value) { _endMoveSpeed = value; return 0; }
-        public int MoveResume(IntPtr handle, int axis) { MoveResumeCalls++; MoveResumeAxis = axis; return ResumeResult; }
+        public int MovePauseCalls { get; private set; }
+        public bool ConfirmPause { get; set; } = true;
+        public int LastPauseMode { get; private set; } = -1;
+        public int PauseResult { get; set; }
+        public int MovePause(IntPtr handle, int axis, int mode)
+        {
+            MovePauseCalls++;
+            LastPauseMode = mode;
+            if (PauseResult != 0) return PauseResult;
+            if (IdleValue == -1 && mode != 3) return 1011;
+            if (ConfirmPause) AxisStatusValue |= 1 << 23;
+            return 0;
+        }
+        public int MoveResume(IntPtr handle, int axis) { MoveResumeCalls++; MoveResumeAxis = axis; AxisStatusValue &= ~(1 << 23); return ResumeResult; }
         public int SingleCancel(IntPtr handle, int axis, int mode) { CancelledAxes.Add(axis); return 0; }
         public int SetSpeed(IntPtr handle, int axis, float speed) { SetSpeeds.Add((axis, speed)); return 0; }
         public int SetUnits(IntPtr handle, int axis, float units) { UnitsWrites.Add((axis, units)); return 0; }
@@ -819,6 +1142,7 @@ public sealed class ZMotionControllerTests
         public int SetDatumOffpos(IntPtr handle, uint axis, float offset) { DatumOffsetWrite = (axis, offset); _datumOffset = offset; BusHomingCalls.Add("set-offset"); return 0; }
         public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) { offset = _datumOffset; BusHomingCalls.Add("get-offset"); return 0; }
         public int BusDatum(IntPtr handle, uint axis, uint mode) { BusDatumRequest = (axis, mode); BusHomingCalls.Add("bus-datum"); return 0; }
+        public int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status) { BusHomeStatusReads.Add(axis); status = BusHomeStatuses.GetValueOrDefault(axis); return 0; }
         public int SingleVmove(IntPtr handle, int axis, int direction) { SingleVmoveRequest = (axis, direction); return 0; }
         public int SingleMoveAbs(IntPtr handle, int axis, float position) { SingleMoveAbsRequests.Add((axis, position)); return 0; }
         public int SingleMove(IntPtr handle, int axis, float distance) { SingleMoveRequests.Add((axis, distance)); return 0; }

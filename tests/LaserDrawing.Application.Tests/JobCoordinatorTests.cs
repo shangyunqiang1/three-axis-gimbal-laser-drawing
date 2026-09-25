@@ -1,4 +1,4 @@
-﻿using LaserDrawing.Application;
+using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
 using LaserDrawing.Domain;
@@ -7,6 +7,58 @@ namespace LaserDrawing.Application.Tests;
 
 public class JobCoordinatorTests
 {
+    [Fact]
+    public async Task A4_plan_at_x75_passes_positive_travel_limits_with_centered_standby()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        controller.SoftLimits[EngineeringAxis.X] = (150, 0);
+        var setup = new PaperSetup(new(1000), new(0), new(210), new(297), new(75), new(0), "test");
+        var recipe = new Recipe("test", 120, .2);
+        var model = new CalibratedKinematicsModel(new("test", SchemaVersion: 2, LaserOffsetZ: 55),
+            () => coordinator.AxisSoftLimits);
+        var plan = new TrajectoryPlanner(model).Plan(
+            [new(new(-30), new(-148.5)), new(new(180), new(-148.5)),
+             new(new(180), new(148.5)), new(new(-30), new(148.5)), new(new(-30), new(-148.5))], setup, recipe);
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
+        Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[0].Target);
+        Assert.Equal(commands[0].Target, commands[^1].Target);
+        Assert.Equal(LaserGate.Off, commands[0].Laser);
+        Assert.Equal(LaserGate.Off, commands[^1].Laser);
+        Assert.All(commands, command => Assert.True(coordinator.AxisSoftLimits.Contains(command.Target)));
+
+        var result = await coordinator.CheckAsync(setup, recipe, plan, CancellationToken.None);
+        Assert.True(result.Passed, string.Join(" ", result.Failures));
+        Assert.Empty(controller.PreloadedBlocks);
+
+        // Legacy plans with a zero standby must still be rejected, with the offending target identified.
+        var legacy = Plan(new BufferBlock(0,
+            [new(AxisPoint.Standby, LaserGate.Off), new(commands[0].Target, LaserGate.Off, true)], "legacy"));
+        var rejected = await coordinator.CheckAsync(setup, recipe, legacy, CancellationToken.None);
+        Assert.False(rejected.Passed);
+        Assert.Contains(rejected.Failures, failure => failure.Contains("空移目标") && failure.Contains("X=0.00"));
+    }
+
+    [Fact]
+    public async Task Soft_limit_fault_keeps_homing_but_blocks_preflight()
+    {
+        await using var controller = new SimulatedMotionController();
+        await controller.ConnectAsync(CancellationToken.None);
+        var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
+        var limited = snapshot with { X = snapshot.X with { SoftLimitActive = true } };
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2);
+        var plan = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
+
+        var result = new PreflightService().Validate(limited, setup, recipe, plan);
+
+        Assert.True(limited.X.Homed);
+        Assert.False(result.Passed);
+        Assert.Contains(result.Failures, failure => failure.Contains("触发软限位"));
+        Assert.DoesNotContain(result.Failures, failure => failure.Contains("回零未完成"));
+    }
+
     [Fact]
     public async Task Start_requires_connection_and_then_preloads_a_valid_block()
     {
@@ -62,7 +114,29 @@ public class JobCoordinatorTests
         Assert.False(started.Passed);
         Assert.Contains(started.Failures, failure => failure.Contains("软限位") && failure.Contains("1.00"));
         Assert.True(coordinator.AxisSoftLimitsFromController);
-        Assert.Equal(1, coordinator.AxisSoftLimits.XMax.Value, 6);
+        Assert.Equal(-1, coordinator.AxisSoftLimits.XMax.Value, 6);
+    }
+
+    [Fact]
+    public async Task Plan_preflight_uses_the_same_two_unit_margin_as_manual_motion()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        Assert.Equal(73, coordinator.AxisSoftLimits.XMax.Value);
+        Assert.Equal(-73, coordinator.AxisSoftLimits.XMin.Value);
+
+        var safe = Plan(new BufferBlock(0,
+            [new MotionCommand(AxisPoint.Standby, LaserGate.Off),
+             new MotionCommand(new AxisPoint(new(73), new(0), new(0)), LaserGate.Off, true)], "hash"));
+        var unsafePlan = Plan(new BufferBlock(0,
+            [new MotionCommand(AxisPoint.Standby, LaserGate.Off),
+             new MotionCommand(new AxisPoint(new(74), new(0), new(0)), LaserGate.Off, true)], "hash"));
+
+        Assert.True((await coordinator.CheckAsync(Setup(), new Recipe("test", 120, .2), safe, CancellationToken.None)).Passed);
+        var refusal = await coordinator.CheckAsync(Setup(), new Recipe("test", 120, .2), unsafePlan, CancellationToken.None);
+        Assert.False(refusal.Passed);
+        Assert.Contains(refusal.Failures, failure => failure.Contains("软限位") && failure.Contains("73.00"));
     }
 
     [Fact]
@@ -75,14 +149,14 @@ public class JobCoordinatorTests
         // 控制器上报 X ±5 mm，本地没有任何配置可提供这个值：能拒绝 10 mm 就证明限位来自控制器。
         controller.SoftLimits[EngineeringAxis.X] = (5, -5);
         var rejected = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None));
+            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, CancellationToken.None));
         Assert.Contains("软限位", rejected.Message);
-        Assert.Contains("5", rejected.Message);
+        Assert.Contains("3.000", rejected.Message);
         Assert.True(controller.SoftLimitReads > 0);   // 定位前重新读取过控制器限位
 
         controller.SoftLimits[EngineeringAxis.X] = (75, -75);
         var unsupported = await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None));
+            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, CancellationToken.None));
         // 限位放行后才会走到「模拟控制器不支持工程动作」这一步：证明拒绝来自控制器限位本身。
         Assert.DoesNotContain("软限位", unsupported.Message);
     }

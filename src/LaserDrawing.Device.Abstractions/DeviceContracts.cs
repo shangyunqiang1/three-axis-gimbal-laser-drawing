@@ -13,7 +13,10 @@ public sealed record AxisSnapshot(
     bool Moving,
     AxisInputs? Inputs = null,
     double? CommandPosition = null,
-    double? PlannedSpeed = null);
+    double? PlannedSpeed = null)
+{
+    public bool SoftLimitActive { get; init; }
+}
 /// <summary>
 /// Controller queue state. When <paramref name="Verified"/> is false the controller's buffer semantics have
 /// not been confirmed yet, so <paramref name="AcceptedItems"/> is not meaningful and <paramref name="IsEmpty"/>
@@ -38,6 +41,13 @@ public sealed record DeviceSnapshot(
 
 public sealed record DeviceIdentity(string ControllerModel, string Firmware, int BufferCapacity);
 public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
+
+/// <summary>Appends complete, laser-off-terminated blocks while motion consumes the queue.
+/// Null means insufficient space and guarantees that no instruction was written.</summary>
+public interface IStreamingMotionController
+{
+    Task<AcceptedBlock?> TryAppendAsync(BufferBlock block, CancellationToken cancellationToken);
+}
 public sealed record MachineConfigurationApplyResult(bool Reconnected, int AppliedAxisProfiles);
 public enum EngineeringAxis { X, A, B }
 
@@ -53,6 +63,14 @@ public sealed record AxisMotionLimits(
     double? ReverseSoftLimit = null,
     bool SoftLimitsFromController = false)
 {
+    /// <summary>
+    /// Whether the configuration maps this axis's JOG+ button to the decreasing coordinate direction. Which way
+    /// the mechanism moves for a positive coordinate change is a property of the drive and the mechanics, so a
+    /// machine that was found to jog the wrong way is corrected here; the coordinator then flips the relative jog
+    /// of that axis only and leaves homing, absolute positioning and drawing on the coordinate convention.
+    /// </summary>
+    public bool JogDirectionInverted { get; init; }
+
     /// <summary>The fallback values from machine.json, shown alongside the controller readback for diagnosis.</summary>
     public double? ConfiguredForwardSoftLimit { get; init; }
     public double? ConfiguredReverseSoftLimit { get; init; }
@@ -77,6 +95,15 @@ public interface IHomingOffsetConfigurationApplier
     Task ApplyHomingOffsetsAsync(IReadOnlyDictionary<EngineeringAxis, float> offsets, CancellationToken cancellationToken);
 }
 
+/// <summary>
+/// Replaces only the in-memory per-axis JOG direction mapping used by subsequent manual jogs. Like the homing
+/// offsets, persisting the values stays the configuration editor's responsibility and no motion starts here.
+/// </summary>
+public interface IJogDirectionConfigurationApplier
+{
+    Task ApplyJogDirectionsAsync(IReadOnlyDictionary<EngineeringAxis, bool> inverted, CancellationToken cancellationToken);
+}
+
 /// <summary>Enables the configured machine axes and verifies the controller-side enable readback.</summary>
 public interface IAxisEnableController
 {
@@ -98,6 +125,8 @@ public interface IControllerEndpointConfigurationApplier
 
 public interface IMotionController : IAsyncDisposable
 {
+    /// <summary>Validates local drawing configuration without issuing device commands.</summary>
+    void ValidateMotionConfiguration() { }
     Task<DeviceIdentity> ConnectAsync(CancellationToken cancellationToken);
     Task<DeviceSnapshot> ReadSnapshotAsync(CancellationToken cancellationToken);
     Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken);

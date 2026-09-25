@@ -4,12 +4,16 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
+using System.Windows.Input;
 using System.Windows.Threading;
 using LaserDrawing.App;
+using LaserDrawing.Device;
 using LaserDrawing.Device.Simulator;
+using LaserDrawing.Device.ZMotion;
 using LaserDrawing.Domain;
 using LaserDrawing.Persistence;
 
@@ -733,6 +737,14 @@ public sealed class MainWindowRenderingTests
 
                 Assert.Single(Descendants(root).OfType<TabItem>(), item => item.IsSelected && item.Header?.ToString() == tabName);
                 Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == marker);
+                if (tabName == "伺服回零")
+                {
+                    var homeButtons = Descendants(root).OfType<Button>()
+                        .Where(button => button.Content?.ToString() is "X 轴回零" or "A 轴回零" or "B 轴回零")
+                        .ToArray();
+                    Assert.Equal(3, homeButtons.Length);
+                    Assert.All(homeButtons, button => Assert.Equal(ClickMode.Press, button.ClickMode));
+                }
                 Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "受控调试");
                 var manualLaserButtons = Descendants(root).OfType<Button>()
                     .Where(button => button.Content?.ToString() is "打开激光" or "关闭激光")
@@ -839,8 +851,174 @@ public sealed class MainWindowRenderingTests
                 // The travel budget is on the page, so the operator sees the limit the press will honour.
                 Assert.Contains(Descendants(workspace).OfType<TextBlock>(), text => text.Text.Contains("点动最大步进"));
 
+                // The per-axis JOG direction mapping and its save live below the controls, so the state the operator
+                // must read before pressing never competes with the buttons for room.
+                var axisControls = Descendants(workspace).OfType<UniformGrid>().Single();
+                var axisControlsBottom = axisControls.TransformToAncestor(workspace)
+                    .TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
+                var directions = Descendants(workspace).OfType<CheckBox>().ToArray();
+                Assert.Equal(
+                    ["X 轴 JOG+ 取反", "A 轴 JOG+ 取反", "B 轴 JOG+ 取反"],
+                    directions.Select(box => box.Content?.ToString() ?? ""));
+                Assert.All(directions, box => Assert.True(
+                    box.TransformToAncestor(workspace).Transform(new Point()).Y >= axisControlsBottom,
+                    "the jog direction controls must sit below the axis controls"));
+                var saveDirection = buttons.Single(button => button.Content?.ToString() == "保存点动方向");
+                Assert.True(
+                    saveDirection.TransformToAncestor(workspace).Transform(new Point()).Y >= axisControlsBottom,
+                    "the save of the jog direction must sit below the axis controls");
+                var directionCaption = Descendants(workspace).OfType<TextBlock>().Single(text => text.Text.Contains("点动方向（JOG+）"));
+                Assert.Contains("坐标增大", directionCaption.Text);
+
                 window.Close();
                 controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Fact]
+    public async Task Hold_button_still_starts_a_press_after_its_page_is_unloaded_and_loaded_again()
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var begins = 0;
+                var ends = 0;
+                var button = new Button();
+                HoldAction.SetParameter(button, "X+");
+                HoldAction.SetBeginCommand(button, new RelayCommand(_ => begins++));
+                HoldAction.SetEndCommand(button, new RelayCommand(_ => ends++));
+
+                void Press() => button.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,
+                    Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseLeftButtonDownEvent });
+                void Release() => button.RaiseEvent(new MouseButtonEventArgs(Mouse.PrimaryDevice,
+                    Environment.TickCount, MouseButton.Left)
+                { RoutedEvent = UIElement.PreviewMouseLeftButtonUpEvent });
+
+                Press();
+                Release();
+                Assert.Equal(1, begins);
+                Assert.Equal(1, ends);
+
+                Press();
+                button.RaiseEvent(new RoutedEventArgs(FrameworkElement.UnloadedEvent));
+                Assert.Equal(2, begins);
+                Assert.Equal(2, ends);
+                button.RaiseEvent(new RoutedEventArgs(FrameworkElement.LoadedEvent));
+                Press();
+                Release();
+
+                Assert.Equal(3, begins);
+                Assert.Equal(3, ends);
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Theory]
+    [InlineData(1440, 920)]
+    [InlineData(1160, 720)]
+    public async Task A_press_reports_its_status_below_the_axis_controls_instead_of_pushing_them_down(int width, int height)
+    {
+        var result = new TaskCompletionSource();
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new FlakyMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                coordinator.ConnectAsync(CancellationToken.None).GetAwaiter().GetResult();
+                // A machine.json is what enables the direction editing and its save, so the render shows the state
+                // the operator will actually meet rather than the disabled state of a configuration-less run.
+                var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(new ZMotionOptions
+                {
+                    ControllerIp = "192.168.0.9",
+                    Engineering = new EngineeringConfiguration
+                    {
+                        X = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 100, StopMode = 2, MaxDistance = 1 } },
+                        A = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 20, StopMode = 2, MaxDistance = 1 } },
+                        B = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 20, StopMode = 2, MaxDistance = 1 } }
+                    }
+                }));
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+                    machineConfigurationPath: "machine.json", textFileStore: store,
+                    machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+                vm.Engineer.EngineerTab = "手动动作";
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                void Layout()
+                {
+                    root.Measure(new Size(width, height));
+                    root.Arrange(new Rect(0, 0, width, height));
+                    root.UpdateLayout();
+                }
+
+                Layout();
+                var workspace = Descendants(root).OfType<EngineerWorkspace>().Single();
+                var xJog = Descendants(workspace).OfType<Button>().Single(button => HoldAction.GetParameter(button) == "X+");
+                var axisControls = Descendants(workspace).OfType<UniformGrid>().Single();
+                var beforeY = xJog.TransformToAncestor(workspace).Transform(new Point()).Y;
+                var axisControlsBottom = axisControls.TransformToAncestor(workspace).TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
+
+                // The direction mapping is editable on this page, which is the point of putting it here: ticking the
+                // box, saving, and the caption the operator reads next to the buttons must agree on the same axis.
+                var box = Descendants(workspace).OfType<CheckBox>().Single(item => item.Content?.ToString() == "X 轴 JOG+ 取反");
+                Assert.True(box.IsEnabled);
+                Assert.False(box.IsChecked);
+                box.IsChecked = true;
+                ((AsyncCommand)vm.ConfigurationEditor.SaveJogDirectionsCommand).ExecuteAsync(null).GetAwaiter().GetResult();
+                Assert.Contains("X 轴 取反（坐标减小）", vm.Engineer.JogDirectionText);
+                Assert.True(ZMotionOptions.Parse(store.Contents).Engineering!.X!.Jog!.InvertDirection);
+
+                // The press is the state that used to add a line above the axes and shift the JOG buttons down.
+                vm.Engineer.PressHoldMotionAsync("X+").GetAwaiter().GetResult();
+                coordinator.RefreshAsync(CancellationToken.None).GetAwaiter().GetResult();
+                vm.Engineer.Refresh();
+                Layout();
+
+                Assert.True(vm.Engineer.IsHoldMotionActive);
+                // The press followed the mapping the page reports: JOG+ on an inverted axis travels towards smaller
+                // coordinates, and the recorded instruction is bounded by the same step as before.
+                Assert.Equal([(EngineeringAxis.X, -20d)], controller.Jogs);
+                var afterY = xJog.TransformToAncestor(workspace).Transform(new Point()).Y;
+                Assert.Equal(beforeY, afterY, 1);
+
+                // The travel report is on the page — and below the axis controls it must not disturb.
+                var status = Descendants(workspace).OfType<TextBlock>().First(block => block.Text.Contains("已移动"));
+                Assert.Contains("已移动", vm.Engineer.HoldMotionText);
+                var statusTop = status.TransformToAncestor(workspace).Transform(new Point()).Y;
+                Assert.True(statusTop >= axisControlsBottom,
+                    $"the press status must sit below the axis controls ({statusTop} < {axisControlsBottom})");
+
+                var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
+                if (!string.IsNullOrWhiteSpace(directory))
+                {
+                    Directory.CreateDirectory(directory);
+                    var bitmap = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+                    var background = new DrawingVisual();
+                    using (var drawing = background.RenderOpen()) drawing.DrawRectangle(window.Background, null, new Rect(0, 0, width, height));
+                    bitmap.Render(background);
+                    bitmap.Render(root);
+                    var encoder = new PngBitmapEncoder();
+                    encoder.Frames.Add(BitmapFrame.Create(bitmap));
+                    using var stream = File.Create(Path.Combine(directory, $"设备工程师-手动动作-按住中-{width}x{height}.png"));
+                    encoder.Save(stream);
+                }
+
+                window.Close();
                 result.SetResult();
             }
             catch (Exception error) { result.SetException(error); }

@@ -15,7 +15,7 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
 
     public override string ToString() => $"{Name}，{ContourVertexCount} 个轮廓顶点{(IsClosed ? "（闭合）" : "")}，推荐：{Recipe}";
 }
-public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration);
+public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration, string MaxSegmentLength = "5.00");
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -78,7 +78,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly Func<string, string, Task> _recordAsync;
     private readonly MachineConfigurationSummary? _machineOptions;
     private readonly SynchronizationContext? _uiContext;
-    private string _paperDistance = "1000.00", _width = "800.00", _height = "600.00", _centerX = "0.00", _verticalOffset = "0.00";
+    private string _paperDistance, _width, _height, _centerX, _verticalOffset;
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
@@ -98,6 +98,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly ICustomPatternStore? _customPatternStore;
     private readonly AutoConnectRunner? _autoConnect;
     private readonly IBatchPlaylistStore? _batchPlaylistStore;
+    private readonly IPaperSetupStore? _paperSetupStore;
     private readonly BatchDemoRunner _batchRunner;
     private readonly List<BatchPlaylistEntry> _batchPlaylist = [];
     private IReadOnlyList<BatchPlaylistCard> _batchPlaylistCards = [];
@@ -127,7 +128,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         RecipeConfiguration? recipeConfiguration = null,
         ICustomPatternStore? customPatternStore = null,
         AutoConnectRunner? autoConnectRunner = null,
-        IBatchPlaylistStore? batchPlaylistStore = null)
+        IBatchPlaylistStore? batchPlaylistStore = null,
+        IPaperSetupStore? paperSetupStore = null)
     {
         _coordinator = coordinator;
         _artworkImporter = artworkImporter;
@@ -137,6 +139,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _customPatternStore = customPatternStore;
         _autoConnect = autoConnectRunner;
         _batchPlaylistStore = batchPlaylistStore;
+        _paperSetupStore = paperSetupStore;
         _batchRunner = new BatchDemoRunner(preparation, coordinator);
         _batchRunner.Progress += (_, progress) => OnBatchProgress(progress);
         var playlistLoad = batchPlaylistStore?.Load() ?? new BatchPlaylistLoad(BatchPlaylist.Default, null);
@@ -147,6 +150,13 @@ public sealed class OperatorViewModel : ObservableViewModel
         var libraryLoad = customPatternStore?.Load() ?? new CustomPatternLibraryLoad(CustomPatternLibrary.Empty, null);
         _savedPatterns = libraryLoad.Library.Patterns;
         _customPatternLibraryError = libraryLoad.Error;
+        var paperSetupLoad = paperSetupStore?.Load() ?? new PaperSetupLoad(PaperSetupConfiguration.Default, null);
+        _paperDistance = paperSetupLoad.Configuration.PaperDistance;
+        _width = paperSetupLoad.Configuration.Width;
+        _height = paperSetupLoad.Configuration.Height;
+        _centerX = paperSetupLoad.Configuration.CenterX;
+        _verticalOffset = paperSetupLoad.Configuration.VerticalOffset;
+        if (paperSetupLoad.Error is not null) Message = paperSetupLoad.Error;
         _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;
         _coordinator.StateChanged += (_, _) =>
@@ -156,6 +166,11 @@ public sealed class OperatorViewModel : ObservableViewModel
                 OnPropertyChanged(nameof(StateText));
                 OnPropertyChanged(nameof(ExecutionProgressText));
                 if (_coordinator.State is JobState.Unknown or JobState.FaultLocked) InvalidatePrecheck();
+                if (_coordinator.LastExecutionError is { } executionError)
+                {
+                    Failures = [executionError];
+                    Message = executionError;
+                }
                 NotifyDeviceProperties();
             });
         };
@@ -175,6 +190,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _selectedRecipeName = initialRecipe.Name;
         _drawingSpeed = initialRecipe.DrawingSpeed;
         _segmentTolerance = initialRecipe.SegmentTolerance;
+        _maxSegmentLength = initialRecipe.MaxSegmentLength;
         _cornerAcceleration = initialRecipe.CornerAcceleration;
         UpdatePreview(SelectedPattern.Points);
         RefreshCustomPatterns();
@@ -349,7 +365,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     };
     public bool CanPause => _coordinator.State == JobState.Running;
     public string ExecutionProgressText => _coordinator.TotalBlockCount == 0 ? "尚无执行记录" :
-        $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成";
+        $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成 · 已提交 {_coordinator.SubmittedBlockCount} 块";
 
     public string PatternSource
     {
@@ -368,15 +384,15 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string Message { get => _message; private set => Set(ref _message, value); }
     public int CurrentStep { get => _currentStep; private set => Set(ref _currentStep, value); }
     public bool HasPrechecked { get => _hasPrechecked; private set => Set(ref _hasPrechecked, value); }
-    public string PaperDistance { get => _paperDistance; set { if (Set(ref _paperDistance, value)) { AdvanceToPaperStep(); OnPropertyChanged(nameof(CorrectedPaperDistanceText)); } } }
+    public string PaperDistance { get => _paperDistance; set { if (Set(ref _paperDistance, value)) { AdvanceToPaperStep(); OnPropertyChanged(nameof(CorrectedPaperDistanceText)); SavePaperSetup(); } } }
     public string PaperDistanceCorrectionText => _paperDistanceCorrectionMm.ToString("+0.00;-0.00;0.00", System.Globalization.CultureInfo.InvariantCulture);
     public string CorrectedPaperDistanceText => double.TryParse(PaperDistance, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var distance) && double.IsFinite(distance)
         ? (distance + _paperDistanceCorrectionMm).ToString("F2", System.Globalization.CultureInfo.InvariantCulture)
         : "输入无效";
-    public string Width { get => _width; set { if (Set(ref _width, value)) AdvanceToPaperStep(); } }
-    public string Height { get => _height; set { if (Set(ref _height, value)) AdvanceToPaperStep(); } }
-    public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) AdvanceToPaperStep(); } }
-    public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) AdvanceToPaperStep(); } }
+    public string Width { get => _width; set { if (Set(ref _width, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    public string Height { get => _height; set { if (Set(ref _height, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
     public string DrawingSpeed
     {
@@ -395,6 +411,17 @@ public sealed class OperatorViewModel : ObservableViewModel
         set
         {
             if (!Set(ref _segmentTolerance, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+        }
+    }
+    private string _maxSegmentLength = "5.00";
+    public string MaxSegmentLength
+    {
+        get => _maxSegmentLength;
+        set
+        {
+            if (!Set(ref _maxSegmentLength, value)) return;
             InvalidatePrecheck();
             OnPropertyChanged(nameof(CurrentRecipe));
         }
@@ -530,7 +557,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         : _batchPlaylistError ?? (_batchPlaylist.Count == 0 ? "播放清单为空，请先加入图案。" : $"播放清单共 {_batchPlaylist.Count} 张图。");
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
     public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version,
-        ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration));
+        ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration), ParseRecipeValue(MaxSegmentLength));
     public string MotionPlanText
     {
         get
@@ -1141,6 +1168,26 @@ public sealed class OperatorViewModel : ObservableViewModel
         InvalidatePrecheck();
     }
 
+    /// <summary>
+    /// Remembers the operator's paper entry so the next start opens on the same paper. Half-typed or rejected
+    /// values are not stored, leaving the last usable setup as the default. Only the paper file is written here:
+    /// the precheck is still what decides whether a setup may be drawn.
+    /// </summary>
+    private void SavePaperSetup()
+    {
+        if (_paperSetupStore is null) return;
+        var candidate = new PaperSetupConfiguration(PaperSetupConfiguration.CurrentSchemaVersion, _paperDistance, _width, _height, _centerX, _verticalOffset);
+        if (!PaperSetupConfiguration.TryParse(candidate, out _)) return;
+        try
+        {
+            _paperSetupStore.Save(candidate);
+        }
+        catch (Exception error)
+        {
+            Message = $"纸面参数未保存：{error.Message}";
+        }
+    }
+
     private void InvalidatePrecheck()
     {
         InvalidateSinglePrecheck();
@@ -1196,7 +1243,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         foreach (var recipe in Recipes)
         {
             var validation = new Recipe(recipe.Version, ParseRecipeValue(recipe.DrawingSpeed), ParseRecipeValue(recipe.SegmentTolerance),
-                EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration)).Validate();
+                EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration), ParseRecipeValue(recipe.MaxSegmentLength)).Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
@@ -1210,6 +1257,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         Set(ref _selectedRecipeName, recipe.Name, nameof(SelectedRecipeName));
         DrawingSpeed = recipe.DrawingSpeed;
         SegmentTolerance = recipe.SegmentTolerance;
+        MaxSegmentLength = recipe.MaxSegmentLength;
         CornerAcceleration = recipe.CornerAcceleration;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
@@ -1223,7 +1271,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             DrawingSpeed = DrawingSpeed,
             SegmentTolerance = SegmentTolerance,
-            CornerAcceleration = CornerAcceleration
+            CornerAcceleration = CornerAcceleration,
+            MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;
         Recipes = Recipes.Select((recipe, candidateIndex) => candidateIndex == index ? updated : recipe).ToArray();
@@ -1362,7 +1411,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             : throw new FormatException("纸面参数必须是有限数值，请使用小数点（例如 12.5），不要使用逗号。");
     private static double ParseRecipeValue(string value) => double.TryParse(value, System.Globalization.NumberStyles.Float,
         System.Globalization.CultureInfo.InvariantCulture, out var number) ? number : double.NaN;
-    private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
+    private static string AxisStatus(AxisSnapshot? axis) => axis is null ? "状态未知" : axis.Alarm ? "报警" : axis.SoftLimitActive ? (axis.Homed ? "软限位 · 回零已确认" : "软限位 · 回零未确认") : axis.Moving ? "运动中" : axis.Homed ? "停止 · 回零已确认" : "停止 · 未确认回零";
     private static string AxisTelemetry(AxisSnapshot? axis, string unit) => axis is null
         ? "DPOS / VP_SPEED 未知"
         : $"DPOS {axis.CommandPosition?.ToString("F2") ?? "?"} {unit} · VP_SPEED {axis.PlannedSpeed?.ToString("F2") ?? "?"} {unit}/s";

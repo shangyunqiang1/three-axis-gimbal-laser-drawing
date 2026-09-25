@@ -55,6 +55,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int SetForceSpeed(IntPtr handle, int axis, float value) => NativeSetForceSpeed(handle, axis, value);
     public int SetStartMoveSpeed(IntPtr handle, int axis, float value) => NativeSetStartMoveSpeed(handle, axis, value);
     public int SetEndMoveSpeed(IntPtr handle, int axis, float value) => NativeSetEndMoveSpeed(handle, axis, value);
+    public int MovePause(IntPtr handle, int axis, int mode) => NativeMovePause(handle, axis, mode);
     public int MoveResume(IntPtr handle, int axis) => NativeMoveResume(handle, axis);
     public int SingleCancel(IntPtr handle, int axis, int mode) => NativeSingleCancel(handle, axis, mode);
     public int SetSpeed(IntPtr handle, int axis, float speed) => NativeSetSpeed(handle, axis, speed);
@@ -77,6 +78,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int SetDatumOffpos(IntPtr handle, uint axis, float offset) => NativeSetDatumOffpos(handle, axis, offset);
     public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) => NativeGetDatumOffpos(handle, axis, ref offset);
     public int BusDatum(IntPtr handle, uint axis, uint mode) => NativeBusDatum(handle, axis, mode);
+    public int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status) => NativeGetBusHomeStatus(handle, axis, ref status);
     public int SingleVmove(IntPtr handle, int axis, int direction) => NativeSingleVmove(handle, axis, direction);
     public int SingleMoveAbs(IntPtr handle, int axis, float position) => NativeSingleMoveAbs(handle, axis, position);
     public int SingleMove(IntPtr handle, int axis, float distance) => NativeSingleMove(handle, axis, distance);
@@ -121,6 +123,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeSetStartMoveSpeed(IntPtr handle, int axis, float value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetEndMoveSpeed", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetEndMoveSpeed(IntPtr handle, int axis, float value);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MovePause", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMovePause(IntPtr handle, int axis, int mode);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveResume", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveResume(IntPtr handle, int axis);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Cancel", CallingConvention = CallingConvention.StdCall)]
@@ -165,6 +169,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeGetDatumOffpos(IntPtr handle, uint axis, ref float offset);
     [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_Datum", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeBusDatum(IntPtr handle, uint axis, uint mode);
+    [DllImport(LibraryName, EntryPoint = "ZAux_BusCmd_GetHomeStatus", CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeGetBusHomeStatus(IntPtr handle, uint axis, ref uint status);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_Vmove", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSingleVmove(IntPtr handle, int axis, int direction);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_Single_MoveAbs", CallingConvention = CallingConvention.StdCall)]

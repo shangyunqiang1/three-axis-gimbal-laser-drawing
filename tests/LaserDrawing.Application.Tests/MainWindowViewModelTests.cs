@@ -1,4 +1,4 @@
-﻿using LaserDrawing.Import;
+using LaserDrawing.Import;
 using System.IO;
 using System.Text.Json;
 using LaserDrawing.App;
@@ -88,7 +88,7 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)))
-        { Operator = { Width = "400", Height = "400", SegmentTolerance = "0.2" } };
+        { Operator = { Width = "400", Height = "400", CenterX = "0", SegmentTolerance = "0.2" } };
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
         try
         {
@@ -169,6 +169,7 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)));
+        viewModel.Operator.CenterX = "0"; // Inside the simulator's -73..73 safe travel.
         var notifications = 0;
         viewModel.Operator.StartCommand.CanExecuteChanged += (_, _) => notifications++;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -196,7 +197,9 @@ public sealed class MainWindowViewModelTests
             new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
             SoftLimits.Default);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics))
+        // Paper pinned: this test pins the subdivided execution trajectory for a known setup, not the shipped default.
+        { Operator = { PaperDistance = "1000", Width = "210", Height = "297", CenterX = "0" } };
 
         Assert.Equal(11, viewModel.Operator.PreviewPoints.Count);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
@@ -205,10 +208,10 @@ public sealed class MainWindowViewModelTests
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
-        Assert.Equal(51, viewModel.Operator.ActualTrajectoryPointCount);
+        Assert.Equal(161, viewModel.Operator.ActualTrajectoryPointCount);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
-        Assert.Contains("实际轨迹点 51", viewModel.Operator.DrawingSize);
-        Assert.Contains("SP 前瞻 50 段 · 实际轨迹点 51", viewModel.Operator.MotionPlanText);
+        Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
+        Assert.Contains("SP 前瞻 160 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 
@@ -300,6 +303,15 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("", viewModel.Engineer.PositionBlockerX);
         Assert.Equal("已回零", viewModel.Engineer.XAxisHomingText);
 
+        viewModel.Engineer.JogMaxStepX = "0";
+        Assert.False(viewModel.Engineer.CanJogX);
+        Assert.True(viewModel.Engineer.CanPositionX);
+        viewModel.Engineer.PositionTargetX = "74";
+        Assert.False(viewModel.Engineer.CanPositionX);
+        Assert.Contains("软限位", viewModel.Engineer.PositionBlockerX);
+        viewModel.Engineer.PositionTargetX = "73";
+        Assert.True(viewModel.Engineer.CanPositionX);
+
         // An unusable target keeps the button disabled with an actionable reason.
         viewModel.Engineer.PositionTargetX = "1,5";
         Assert.False(viewModel.Engineer.CanPositionX);
@@ -326,7 +338,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal([(EngineeringAxis.X, 20d)], controller.Jogs);
         Assert.True(viewModel.Engineer.IsHoldMotionActive);
         Assert.Contains("按住动作", viewModel.Operator.Message);
-        Assert.Contains("按相对定位移动 20.00 mm", viewModel.Operator.Message);
+        Assert.Contains("本次目标移动 20.00 mm", viewModel.Operator.Message);
         // The held axis keeps its own button usable so its release is never swallowed; the others lock out.
         Assert.True(viewModel.Engineer.CanJogX);
         Assert.False(viewModel.Engineer.CanJogA);
@@ -717,6 +729,84 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public async Task Saving_the_jog_direction_persists_it_and_applies_it_to_the_next_press()
+    {
+        var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var sourceOptions = new ZMotionOptions
+        {
+            ControllerIp = "192.168.0.9",
+            Engineering = new EngineeringConfiguration
+            {
+                X = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 10, StopMode = 2, MaxDistance = 1 } },
+                A = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 11, StopMode = 2, MaxDistance = 1 } },
+                B = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 12, StopMode = 2, MaxDistance = 1 } }
+            }
+        };
+        var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(sourceOptions));
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+
+        // The three axes start on the documented convention: JOG+ travels towards increasing coordinates.
+        Assert.Equal("X 轴 坐标增大 · A 轴 坐标增大 · B 轴 坐标增大", JogDirectionsOf(viewModel));
+
+        viewModel.ConfigurationEditor.Draft.Axes[1].JogDirectionInverted = true;
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveJogDirectionsCommand).ExecuteAsync(null);
+
+        var saved = ZMotionOptions.Parse(store.Contents).Engineering!;
+        Assert.False(saved.X!.Jog!.InvertDirection);
+        Assert.True(saved.A!.Jog!.InvertDirection);
+        Assert.False(saved.B!.Jog!.InvertDirection);
+        Assert.Equal(1, saved.A.Jog.MaxDistance, 3);
+
+        // The mapping reaches the running session, so the operator can press the button and read the result.
+        Assert.True(coordinator.TryGetMotionLimits(EngineeringAxis.A)!.JogDirectionInverted);
+        Assert.False(coordinator.TryGetMotionLimits(EngineeringAxis.X)!.JogDirectionInverted);
+        Assert.Contains("已在当前运行中生效", viewModel.ConfigurationEditor.Status);
+        Assert.Contains("未向控制器写入任何轴参数", viewModel.ConfigurationEditor.Status);
+
+        await viewModel.Engineer.PressHoldMotionAsync("A-");
+
+        // A− on an inverted axis travels the positive coordinate direction, and the record states why.
+        Assert.Equal([(EngineeringAxis.A, 20d)], controller.Jogs);
+        Assert.Contains("已设置 JOG+ 取反", viewModel.Operator.Message);
+    }
+
+    [Fact]
+    public async Task A_jog_direction_that_cannot_be_applied_still_reports_the_saved_file()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var store = new InMemoryTextFileStore("machine.json", JsonSerializer.Serialize(new ZMotionOptions
+        {
+            ControllerIp = "192.168.0.9",
+            Engineering = new EngineeringConfiguration { X = new EngineeringAxisProfile { Jog = new AxisJogProfile { Speed = 10 } } }
+        }));
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null),
+            machineConfigurationPath: "machine.json", textFileStore: store,
+            machineConfigurationCodec: new ZMotionConfigurationValidator()) { CurrentRole = "设备工程师" };
+        viewModel.ConfigurationEditor.Draft.Axes[0].JogDirectionInverted = true;
+
+        await ((AsyncCommand)viewModel.ConfigurationEditor.SaveJogDirectionsCommand).ExecuteAsync(null);
+
+        // The file is the durable part; a controller that cannot take the change at runtime must not lose the edit.
+        Assert.True(ZMotionOptions.Parse(store.Contents).Engineering!.X!.Jog!.InvertDirection);
+        Assert.Contains("已保存到 machine.json", viewModel.ConfigurationEditor.Status);
+        Assert.Contains("当前运行未更新", viewModel.ConfigurationEditor.Status);
+    }
+
+    private static string JogDirectionsOf(MainWindowViewModel viewModel)
+    {
+        const string prefix = "点动方向（JOG+）：";
+        var text = viewModel.Engineer.JogDirectionText;
+        return text[prefix.Length..text.IndexOf('；')];
+    }
+
+    [Fact]
     public async Task Saving_laser_configuration_applies_immediately_and_refreshes_the_summary()
     {
         await using var controller = new SimulatedMotionController();
@@ -974,6 +1064,7 @@ public sealed class MainWindowViewModelTests
             second.SelectRecipeCommand.Execute("精细");
             second.Width = "400";
             second.Height = "400";
+            second.CenterX = "0";
             await ((AsyncCommand)second.PrecheckCommand).ExecuteAsync();
 
             Assert.True(second.CanStart, string.Join(" ", second.Failures));
@@ -1227,12 +1318,100 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
+    public void Paper_setup_starts_on_the_shipped_values_and_remembers_the_edits()
+    {
+        var store = CreatePaperSetupStore();
+        var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
+        var first = CreateOperatorWithPaper(coordinator, store);
+        Assert.Equal("1000.00", first.PaperDistance);
+        Assert.Equal("210.00", first.Width);
+        Assert.Equal("297.00", first.Height);
+        Assert.Equal("75.00", first.CenterX);
+        Assert.Equal("0.00", first.VerticalOffset);
+
+        first.PaperDistance = "1200";
+        first.Width = "400";
+        first.Height = "300";
+        first.CenterX = "0";
+        first.VerticalOffset = "-5.5";
+
+        var second = CreateOperatorWithPaper(coordinator, store);
+        Assert.Equal("1200", second.PaperDistance);
+        Assert.Equal("400", second.Width);
+        Assert.Equal("300", second.Height);
+        Assert.Equal("0", second.CenterX);
+        Assert.Equal("-5.5", second.VerticalOffset);
+    }
+
+    [Fact]
+    public void Paper_entry_that_cannot_be_used_keeps_the_stored_default()
+    {
+        var store = CreatePaperSetupStore();
+        var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
+        var first = CreateOperatorWithPaper(coordinator, store);
+        first.PaperDistance = "1200";
+        first.Width = "400";
+
+        // Half-typed and out-of-range entry must not become the next start's default: the last usable setup stays.
+        first.Width = "";
+        first.Width = "1,2";
+        first.PaperDistance = "200";
+        first.CenterX = "80";
+
+        var second = CreateOperatorWithPaper(coordinator, store);
+        Assert.Equal("400", second.Width);
+        Assert.Equal("1200", second.PaperDistance);
+        Assert.Equal("75.00", second.CenterX);
+    }
+
+    [Fact]
+    public void A_damaged_paper_file_falls_back_to_the_shipped_values_and_tells_the_operator()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"paper-setup-{Guid.NewGuid():N}.json");
+        var store = new PaperSetupStore(path, new InMemoryTextFileStore(path, "{ not json"));
+        var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
+
+        var viewModel = CreateOperatorWithPaper(coordinator, store);
+
+        Assert.Equal("210.00", viewModel.Width);
+        Assert.Contains("纸面参数读取失败", viewModel.Message);
+    }
+
+    [Fact]
+    public async Task Shipped_paper_default_needs_Xc_inside_the_X_travel_before_the_precheck_passes()
+    {
+        // The shipped setup puts the paper centre at X=+75. Under the structural model every drawn point keeps
+        // X at CenterX (the A/B axes scan the sheet), so with the shipped X soft limit ±75 and the coordinator's
+        // 2 mm safety margin the precheck refuses X=75. Moving Xc inside ±73 — or widening the limit in RTSys —
+        // makes it pass, and the corrected entry is the one remembered for the next start.
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            SoftLimits.Default);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.False(viewModel.Operator.CanStart);
+        Assert.Contains("超出软限位", string.Join(" ", viewModel.Operator.Failures));
+
+        viewModel.Operator.CenterX = "0";
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+    }
+
+    [Fact]
     public async Task Running_a_batch_disables_the_single_job_controls()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
         var drawing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1266,6 +1445,7 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = CreateOperatorWithBatch(coordinator, CreateBatchLibrary());
+        viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
 
@@ -1346,6 +1526,17 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("输出已确认关闭", longForm);
         Assert.Contains("容量", longForm);
     }
+
+    private static IPaperSetupStore CreatePaperSetupStore()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"paper-setup-{Guid.NewGuid():N}.json");
+        return new PaperSetupStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(PaperSetupConfiguration.Default)));
+    }
+
+    private static OperatorViewModel CreateOperatorWithPaper(JobCoordinator coordinator, IPaperSetupStore paperSetupStore) =>
+        new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(SoftLimits.Default)),
+            paperSetupStore: paperSetupStore).Operator;
 
     private static OperatorViewModel CreateOperatorWithBatch(JobCoordinator coordinator, IBatchPlaylistStore batchPlaylistStore) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),

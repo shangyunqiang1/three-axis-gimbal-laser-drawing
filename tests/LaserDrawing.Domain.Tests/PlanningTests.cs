@@ -107,7 +107,7 @@ public class PlanningTests
     public void Planner_emits_sp_profiles_with_zero_contour_boundary_speeds()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        var plan = planner.Plan([new(new(0), new(0)), new(new(10), new(0)), new(new(20), new(0))], Setup, new("test", 10, .2));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(10), new(0)), new(new(20), new(0))], Setup, new("test", 10, .2, MaxSegmentLengthMm: 100));
         var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
 
         Assert.Equal(2, drawing.Length);
@@ -125,7 +125,7 @@ public class PlanningTests
     public void Planner_slows_sp_profile_at_a_sharp_corner()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        var plan = planner.Plan([new(new(0), new(0)), new(new(20), new(0)), new(new(20), new(20))], Setup, new("test", 10, .2));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(20), new(0)), new(new(20), new(20))], Setup, new("test", 10, .2, MaxSegmentLengthMm: 100));
         var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
         var first = Assert.IsType<SegmentSpeedProfile>(drawing[0].SpeedProfile);
         var paperCornerSpeed = first.EndSpeed / (first.CruiseSpeed / 10);
@@ -200,7 +200,9 @@ public class PlanningTests
             var x = (left.X.Value + right.X.Value) / 2;
             Assert.InRange(Math.Abs((left.A.Value + right.A.Value) / 2 - x * x), 0, .1);
         }
-        Assert.Throws<InvalidOperationException>(() => planner.Plan(points, Setup, new("test", 10, .001, 5)));
+        var streamed = planner.Plan(points, Setup, new("test", 10, .001, 5));
+        Assert.True(streamed.Blocks.Count > 1);
+        Assert.All(streamed.Blocks, block => Assert.True(block.IsValid(5)));
     }
 
     private sealed class CurvedModel : IKinematicsModel
@@ -244,18 +246,122 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Buffer_compiler_counts_move_op_transitions_against_the_512_item_limit()
+    public void Buffer_compiler_counts_move_op_transitions_and_splits_at_the_streaming_chunk_limit()
     {
         var point = new AxisPoint(new(0), new(0), new(0));
         var withinCapacity = new List<MotionCommand> { new(point, LaserGate.Off) };
         withinCapacity.AddRange(Enumerable.Repeat(new MotionCommand(point, LaserGate.On), 508));
         withinCapacity.Add(new(point, LaserGate.Off, true));
 
-        var block = Assert.Single(new BufferCompiler().Compile(withinCapacity, 512));
-        Assert.Equal(512, block.ControllerInstructionCount);
+        var blocks = new BufferCompiler().Compile(withinCapacity, 512);
+        Assert.True(blocks.Count > 1);
+        Assert.All(blocks, block =>
+        {
+            Assert.True(block.IsValid(128));
+            Assert.InRange(block.ControllerInstructionCount, 2, 128);
+        });
 
         withinCapacity.Insert(withinCapacity.Count - 1, new(point, LaserGate.On));
-        Assert.Throws<InvalidOperationException>(() => new BufferCompiler().Compile(withinCapacity, 512));
+        Assert.All(new BufferCompiler().Compile(withinCapacity, 512), block => Assert.True(block.IsValid(128)));
+    }
+
+    [Fact]
+    public void Buffer_compiler_splits_a_long_lit_contour_without_dropping_or_travelling_any_draw_moves()
+    {
+        var points = Enumerable.Range(0, 300)
+            .Select(index => new AxisPoint(new(index), new(0), new(0)))
+            .ToArray();
+        var commands = new List<MotionCommand> { new(points[0], LaserGate.Off) };
+        commands.AddRange(points.Select(point => new MotionCommand(point, LaserGate.On, SpeedProfile: new(100, 25, 50))));
+        commands.Add(new(points[^1], LaserGate.Off, IsContourBoundary: true));
+
+        var blocks = new BufferCompiler().Compile(commands, 512);
+
+        Assert.True(blocks.Count > 2);
+        Assert.All(blocks, block =>
+        {
+            Assert.True(block.IsValid(128));
+            Assert.InRange(block.ControllerInstructionCount, 2, 128);
+        });
+        Assert.Equal(points, blocks.SelectMany(block => block.Commands)
+            .Where(command => command.Laser == LaserGate.On)
+            .Select(command => command.Target));
+        Assert.All(blocks.SelectMany(block => block.Commands).Where(command => command.Laser == LaserGate.On),
+            command => Assert.Equal(new SegmentSpeedProfile(100, 25, 50), command.SpeedProfile));
+        for (var index = 0; index < blocks.Count - 1; index++)
+        {
+            Assert.Equal(LaserGate.Off, blocks[index].Commands[^1].Laser);
+            Assert.Equal(LaserGate.Off, blocks[index + 1].Commands[0].Laser);
+            Assert.Equal(blocks[index].Commands[^1].Target, blocks[index + 1].Commands[0].Target);
+        }
+    }
+
+    [Fact]
+    public void Buffer_compiler_rejects_capacity_that_cannot_wrap_one_lit_move()
+    {
+        var point = new AxisPoint(new(0), new(0), new(0));
+
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new BufferCompiler().Compile([new(point, LaserGate.Off), new(point, LaserGate.On), new(point, LaserGate.Off)], 4));
+
+        Assert.Contains("至少需要 5", error.Message);
+    }
+
+    [Fact]
+    public void Buffer_compiler_keeps_a_full_draw_block_safe_when_the_original_tail_contains_off_and_return_moves()
+    {
+        var standby = new AxisPoint(new(0), new(0), new(0));
+        var start = new AxisPoint(new(1), new(0), new(0));
+        var end = new AxisPoint(new(2), new(0), new(0));
+        var blocks = new BufferCompiler().Compile(
+            [new(standby, LaserGate.Off), new(start, LaserGate.Off), new(end, LaserGate.On),
+             new(end, LaserGate.Off), new(standby, LaserGate.Off, IsContourBoundary: true)], 5);
+
+        Assert.Equal(3, blocks.Count);
+        Assert.All(blocks, block => Assert.True(block.IsValid(5)));
+        Assert.Equal(end, blocks[1].Commands[^1].Target);
+        Assert.Equal(end, blocks[2].Commands[0].Target);
+        Assert.Equal(standby, blocks[^1].Commands[^1].Target);
+    }
+
+    [Fact]
+    public void Buffer_compiler_splits_long_off_only_travel_without_exceeding_the_queue_limit()
+    {
+        var commands = Enumerable.Range(0, 12)
+            .Select(index => new MotionCommand(new AxisPoint(new(index), new(0), new(0)), LaserGate.Off))
+            .ToArray();
+
+        var blocks = new BufferCompiler().Compile(commands, 2);
+
+        Assert.True(blocks.Count > 1);
+        Assert.All(blocks, block => Assert.True(block.IsValid(2)));
+        Assert.Equal(commands[0].Target, blocks[0].Commands[0].Target);
+        Assert.Equal(commands[^1].Target, blocks[^1].Commands[^1].Target);
+    }
+
+    [Fact]
+    public void Planner_streams_more_than_one_controller_buffer_without_changing_execution_points()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(60), new(0))], Setup,
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: .1));
+
+        Assert.True(plan.ExecutionPointCount > 512);
+        Assert.True(plan.Blocks.Count > 1);
+        Assert.Equal(plan.ExecutionPointCount - 1, plan.Blocks.SelectMany(block => block.Commands).Count(command => command.Laser == LaserGate.On));
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(128)));
+    }
+
+    [Fact]
+    public void Planner_rejects_more_than_one_hundred_thousand_execution_points()
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+
+        var error = Assert.Throws<InvalidOperationException>(() => planner.Plan(
+            [new(new(0), new(0)), new(new(100), new(0)), new(new(200), new(0))], Setup,
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: .0016)));
+
+        Assert.Contains("100,000", error.Message);
     }
 
     [Fact]
@@ -268,7 +374,7 @@ public class PlanningTests
             [new(new(10), new(0)), new(new(20), new(0))]
         ];
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2));
+        var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
         var commands = Assert.Single(plan.Blocks).Commands;
 
         // 首尾各多一条回待机的空移腿（TTL 关闭）：演示以「关激光 → 待机」开始，也以「关激光 → 待机」结束。

@@ -1,4 +1,4 @@
-﻿using LaserDrawing.Device;
+using LaserDrawing.Device;
 using LaserDrawing.Domain;
 using System.Globalization;
 using System.Text;
@@ -9,8 +9,12 @@ namespace LaserDrawing.Device.ZMotion;
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
 /// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IAxisEnableController
+public sealed class ZMotionController : IMotionController, IStreamingMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IJogDirectionConfigurationApplier, IAxisEnableController
 {
+    private const int SoftLimitStatusMask = 0x200 | 0x400;
+    private const int PausedStatusMask = 0x800000;
+    private const int StreamingBlockInstructionLimit = 128;
+    private const int StreamingReserveLineSlots = 2;
     private ZMotionOptions _options;
     private readonly IZMotionNative _native;
     private readonly SemaphoreSlim _gate = new(1, 1);
@@ -19,10 +23,14 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     private int _preloadedSemanticCommands;
     private int? _preloadedBlockIndex;
     private int _preloadedControllerInstructions;
+    private bool _streamingSessionActive;
+    private bool _streamingStarted;
+    private int _lastSubmittedIndex = -1;
     private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
     private DateTimeOffset? _lastSoftLimitReadAt;
     private DateTimeOffset? _lastSoftLimitReadAttemptedAt;
     private bool? _lastSoftLimitReadSucceeded;
+    private readonly HashSet<EngineeringAxis> _confirmedDriveHoming = [];
 
     public ZMotionController(ZMotionOptions options, IZMotionNative? native = null)
     {
@@ -65,6 +73,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             var previous = _options;
             var reconnect = !string.Equals(previous.ControllerIp, updated.ControllerIp, StringComparison.OrdinalIgnoreCase);
             _options = updated;
+            _confirmedDriveHoming.Clear();
             try
             {
                 if (reconnect)
@@ -145,6 +154,36 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         return profile with { Homing = (profile.Homing ?? new AxisHomingProfile()) with { Offset = offset } };
     }
 
+    public async Task ApplyJogDirectionsAsync(IReadOnlyDictionary<EngineeringAxis, bool> inverted, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(inverted);
+        foreach (var axis in new[] { EngineeringAxis.X, EngineeringAxis.A, EngineeringAxis.B })
+            if (!inverted.ContainsKey(axis))
+                throw new InvalidOperationException($"{axis} 轴点动方向必须给出取值。");
+
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            var engineering = _options.Engineering ?? new EngineeringConfiguration();
+            _options = _options with
+            {
+                Engineering = engineering with
+                {
+                    X = WithJogDirection(engineering.X, inverted[EngineeringAxis.X]),
+                    A = WithJogDirection(engineering.A, inverted[EngineeringAxis.A]),
+                    B = WithJogDirection(engineering.B, inverted[EngineeringAxis.B])
+                }
+            };
+        }
+        finally { _gate.Release(); }
+    }
+
+    private static EngineeringAxisProfile WithJogDirection(EngineeringAxisProfile? profile, bool inverted)
+    {
+        profile ??= new EngineeringAxisProfile();
+        return profile with { Jog = (profile.Jog ?? new AxisJogProfile()) with { InvertDirection = inverted } };
+    }
+
     public async Task EnableAxesAsync(CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -204,9 +243,9 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             var aTelemetry = ReadAxisTelemetry(_options.AAxis);
             var bTelemetry = ReadAxisTelemetry(_options.BAxis);
             var position = new AxisPoint(new Millimeters(xTelemetry.Position), new Degrees(aTelemetry.Position), new Degrees(bTelemetry.Position));
-            var x = ToAxisSnapshot(position, xTelemetry, ReadAxisInputs(EngineeringAxis.X));
-            var a = ToAxisSnapshot(position, aTelemetry, ReadAxisInputs(EngineeringAxis.A));
-            var b = ToAxisSnapshot(position, bTelemetry, ReadAxisInputs(EngineeringAxis.B));
+            var x = ToAxisSnapshot(EngineeringAxis.X, position, xTelemetry, ReadAxisInputs(EngineeringAxis.X));
+            var a = ToAxisSnapshot(EngineeringAxis.A, position, aTelemetry, ReadAxisInputs(EngineeringAxis.A));
+            var b = ToAxisSnapshot(EngineeringAxis.B, position, bTelemetry, ReadAxisInputs(EngineeringAxis.B));
             uint output = 0;
             Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
             var lineBuffer = 0;
@@ -229,76 +268,40 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         catch
         {
             _connected = false;
-            InvalidatePreloadedBlock();
+            _confirmedDriveHoming.Clear();
+            InvalidateStreamingSession();
             throw;
         }
         finally { _gate.Release(); }
     }
+
+    public void ValidateMotionConfiguration() => _options.ValidateForMotion();
 
     public async Task<AcceptedBlock> PreloadAsync(BufferBlock block, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            InvalidatePreloadedBlock();
+            InvalidateStreamingSession();
             EnsureConnected();
             _options.ValidateForMotion();
-            if (!block.IsValid(_options.BufferCapacity))
-                throw new InvalidOperationException("待加载缓冲块不符合已批准的控制器容量或 TTL 配对要求。");
-            if (block.Commands.Any(command => !float.IsFinite((float)command.Target.X.Value) ||
-                !float.IsFinite((float)command.Target.A.Value) || !float.IsFinite((float)command.Target.B.Value)))
-                throw new InvalidOperationException("轨迹坐标超出控制器单精度数值范围，拒绝加载整个缓冲块。");
-            if (block.Commands.Any(command => command.SpeedProfile is { } speed &&
-                (!float.IsFinite((float)speed.CruiseSpeed) || !float.IsFinite((float)speed.StartSpeed) ||
-                 !float.IsFinite((float)speed.EndSpeed) || speed.CruiseSpeed <= 0 ||
-                 speed.StartSpeed < 0 || speed.EndSpeed < 0 ||
-                 speed.StartSpeed > speed.CruiseSpeed || speed.EndSpeed > speed.CruiseSpeed)))
-                throw new InvalidOperationException("SP 速度规划包含无效数值，拒绝加载整个缓冲块。");
-
+            ValidateStreamingBlock(block);
+            await PauseAndVerifyBeforeBufferedWriteAsync(cancellationToken);
             SetLaserImmediately(false);
-            var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
-            Check("ZAux_Direct_SetMerge", _native.SetMerge(_handle, axes[0], 1));
-            var currentGate = LaserGate.Off;
-            foreach (var command in block.Commands)
-            {
-                if (command.Laser != currentGate)
-                {
-                    Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(command.Laser == LaserGate.On)));
-                    currentGate = command.Laser;
-                }
-
-                var target = command.Target;
-                var positions = new[] { (float)target.X.Value, (float)target.A.Value, (float)target.B.Value };
-                if (command.SpeedProfile is { } speed)
-                {
-                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
-                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
-                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
-                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
-                }
-                else
-                {
-                    Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, positions));
-                }
-            }
-
-            if (currentGate != LaserGate.Off)
-                Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(false)));
-
-            _preloadedControllerInstructions = block.ControllerInstructionCount;
-            var reportedLineBuffer = 0;
-            Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref reportedLineBuffer));
-            var acceptedInstructions = TranslateBuffer(reportedLineBuffer).AcceptedItems;
-            if (acceptedInstructions != _preloadedControllerInstructions)
-            {
-                var expectedInstructions = _preloadedControllerInstructions;
-                _preloadedSemanticCommands = 0;
-                _preloadedControllerInstructions = 0;
-                throw new InvalidOperationException($"控制器缓冲读回为 {acceptedInstructions} 项，期望 {expectedInstructions} 项；拒绝启动。");
-            }
+            if (ReadFreeLineSlots() < block.ControllerInstructionCount + StreamingReserveLineSlots)
+                throw new InvalidOperationException("控制器剩余直线缓冲不足以安全预装首块并保留保护余量。");
+            UploadStreamingBlock(block, cancellationToken);
             _preloadedSemanticCommands = block.Commands.Count;
+            _preloadedControllerInstructions = block.ControllerInstructionCount;
             _preloadedBlockIndex = block.Index;
+            _streamingSessionActive = true;
+            _lastSubmittedIndex = block.Index;
             return new AcceptedBlock(block.Index, _preloadedSemanticCommands);
+        }
+        catch
+        {
+            InvalidateStreamingSession();
+            throw;
         }
         finally { _gate.Release(); }
     }
@@ -310,12 +313,54 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         {
             var expectedIndex = _preloadedBlockIndex;
             var acceptedCommands = _preloadedSemanticCommands;
-            InvalidatePreloadedBlock();
             EnsureConnected();
             _options.ValidateForMotion();
             if (acceptedCommands == 0 || expectedIndex != blockIndex)
                 throw new InvalidOperationException("请求块号与已验证的预装载缓冲块不一致，或该块已启动，拒绝启动真实运动。");
-            Check("ZAux_Direct_MoveResume", _native.MoveResume(_handle, _options.BufferAnchorAxis));
+            // Revoke the one-time start permission before the native call: an uncertain Resume is never retried.
+            _preloadedBlockIndex = null;
+            _preloadedSemanticCommands = 0;
+            _preloadedControllerInstructions = 0;
+            try
+            {
+                Check("ZAux_Direct_MoveResume", _native.MoveResume(_handle, _options.BufferAnchorAxis));
+                _streamingStarted = true;
+            }
+            catch
+            {
+                AbortStreamingUnsafe();
+                throw;
+            }
+        }
+        finally { _gate.Release(); }
+    }
+
+    public async Task<AcceptedBlock?> TryAppendAsync(BufferBlock block, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            _options.ValidateForMotion();
+            if (!_streamingSessionActive)
+                throw new InvalidOperationException("当前没有可追加的流式绘图会话；发生部分上传或停止后必须重新预检并从首块开始。");
+            ValidateStreamingBlock(block);
+            if (block.Index != _lastSubmittedIndex + 1)
+                throw new InvalidOperationException("补给块索引不连续或重复，拒绝追加。");
+            if (_streamingStarted)
+                ThrowIfStreamingSupplyWasExhausted();
+            var freeSlots = ReadFreeLineSlots();
+            if (freeSlots < block.ControllerInstructionCount + StreamingReserveLineSlots)
+                return null;
+
+            UploadStreamingBlock(block, cancellationToken);
+            _lastSubmittedIndex = block.Index;
+            return new AcceptedBlock(block.Index, block.Commands.Count);
+        }
+        catch
+        {
+            InvalidateStreamingSession();
+            throw;
         }
         finally { _gate.Release(); }
     }
@@ -396,7 +441,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            InvalidatePreloadedBlock();
+            InvalidateStreamingSession();
             EnsureConnected();
             foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
                 Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode));
@@ -413,6 +458,117 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         _preloadedControllerInstructions = 0;
     }
 
+    private void InvalidateStreamingSession()
+    {
+        InvalidatePreloadedBlock();
+        _streamingSessionActive = false;
+        _streamingStarted = false;
+        _lastSubmittedIndex = -1;
+    }
+
+    private async Task PauseAndVerifyBeforeBufferedWriteAsync(CancellationToken cancellationToken)
+    {
+        // Mode 0 only pauses an existing move and returns 1011 on an idle axis.
+        // ZBasic mode 3 also enters pause from IDLE, allowing safe buffered prefill.
+        Check("ZAux_Direct_MovePause(mode=3)", _native.MovePause(_handle, _options.BufferAnchorAxis, 3));
+        var status = 0;
+        var deadline = System.Diagnostics.Stopwatch.StartNew();
+        do
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, _options.BufferAnchorAxis, ref status));
+            if ((status & PausedStatusMask) != 0) return;
+            await Task.Delay(20, cancellationToken);
+        } while (deadline.Elapsed < TimeSpan.FromSeconds(1));
+        throw new InvalidOperationException($"控制器未在 1 秒内确认运动缓冲已暂停（轴 {_options.BufferAnchorAxis}，AXISSTATUS=0x{status:X}，需要 bit 23），拒绝写入轨迹。");
+    }
+
+    private int ReadFreeLineSlots()
+    {
+        var freeSlots = 0;
+        Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref freeSlots));
+        if (freeSlots < 0 || freeSlots > _options.BufferCapacity)
+            throw new InvalidOperationException($"控制器返回的剩余直线缓冲 {freeSlots} 超出 0..{_options.BufferCapacity}，拒绝写入轨迹。");
+        return _options.ReportedLineBufferIsFreeSlots ? freeSlots : _options.BufferCapacity - freeSlots;
+    }
+
+    private void ThrowIfStreamingSupplyWasExhausted()
+    {
+        var x = ReadAxisTelemetry(_options.XAxis);
+        var a = ReadAxisTelemetry(_options.AAxis);
+        var b = ReadAxisTelemetry(_options.BAxis);
+        uint output = 0;
+        Check("ZAux_Direct_GetOp", _native.GetOp(_handle, _options.LaserOutput, ref output));
+        var freeSlots = ReadFreeLineSlots();
+        if (x.Idle == -1 && a.Idle == -1 && b.Idle == -1 && freeSlots == _options.BufferCapacity)
+            throw new InvalidOperationException("流式补给耗尽：控制器已停顿且缓冲为空，拒绝重新开光续写。请停止作业并重新预检。");
+    }
+
+    private void ValidateStreamingBlock(BufferBlock block)
+    {
+        if (!block.IsValid(_options.BufferCapacity) || block.ControllerInstructionCount > StreamingBlockInstructionLimit)
+            throw new InvalidOperationException($"流式缓冲块必须首尾关闭激光、有效且不超过 {StreamingBlockInstructionLimit} 条控制器指令。");
+        if (block.Commands.Any(command => !float.IsFinite((float)command.Target.X.Value) ||
+            !float.IsFinite((float)command.Target.A.Value) || !float.IsFinite((float)command.Target.B.Value)))
+            throw new InvalidOperationException("轨迹坐标超出控制器单精度数值范围，拒绝加载整个缓冲块。");
+        if (block.Commands.Any(command => command.SpeedProfile is { } speed &&
+            (!float.IsFinite((float)speed.CruiseSpeed) || !float.IsFinite((float)speed.StartSpeed) ||
+             !float.IsFinite((float)speed.EndSpeed) || speed.CruiseSpeed <= 0 ||
+             speed.StartSpeed < 0 || speed.EndSpeed < 0 ||
+             speed.StartSpeed > speed.CruiseSpeed || speed.EndSpeed > speed.CruiseSpeed)))
+            throw new InvalidOperationException("SP 速度规划包含无效数值，拒绝加载整个缓冲块。");
+    }
+
+    private void UploadStreamingBlock(BufferBlock block, CancellationToken cancellationToken)
+    {
+        try
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
+            Check("ZAux_Direct_SetMerge", _native.SetMerge(_handle, axes[0], 1));
+            var currentGate = LaserGate.Off;
+            foreach (var command in block.Commands)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (command.Laser != currentGate)
+                {
+                    Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(command.Laser == LaserGate.On)));
+                    currentGate = command.Laser;
+                }
+
+                var target = command.Target;
+                var positions = new[] { (float)target.X.Value, (float)target.A.Value, (float)target.B.Value };
+                if (command.SpeedProfile is { } speed)
+                {
+                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
+                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
+                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
+                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
+                }
+                else
+                {
+                    Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, positions));
+                }
+            }
+        }
+        catch
+        {
+            // A failing native acknowledgement may still have accepted the command.
+            AbortStreamingUnsafe();
+            throw;
+        }
+    }
+
+    private void AbortStreamingUnsafe()
+    {
+        try { SetLaserImmediately(false); } catch { }
+        foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
+        {
+            try { _native.SingleCancel(_handle, axis, _options.CancelMode); } catch { }
+        }
+        InvalidateStreamingSession();
+    }
+
     public async Task StartHomingAsync(EngineeringAxis axis, CancellationToken cancellationToken)
     {
         await _gate.WaitAsync(cancellationToken);
@@ -426,6 +582,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
             Check("ZAux_Direct_SetCreep", _native.SetCreep(_handle, axisNumber, profile.Creep));
             if (profile.UseDriveHoming)
             {
+                _confirmedDriveHoming.Remove(axis);
                 Check("ZAux_BusCmd_SetDatumOffpos", _native.SetDatumOffpos(_handle, (uint)axisNumber, profile.Offset));
                 var actualOffset = 0f;
                 Check("ZAux_BusCmd_GetDatumOffpos", _native.GetDatumOffpos(_handle, (uint)axisNumber, ref actualOffset));
@@ -484,7 +641,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     /// <summary>
     /// Moves one axis to an absolute position at the commissioning (jog) speed. This is the positioning half of
     /// hold-to-run: the caller owns the release, so the move must be stopped by <see cref="StopAxisAsync"/>.
-    /// A homing status bit is required and must report homed, so positioning can never start on an unhomed axis.
+    /// The configured homing path must report completion, so positioning cannot start on an unhomed axis.
     /// </summary>
     public async Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken)
     {
@@ -531,6 +688,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         }
         return new AxisMotionLimits(jog.MaxDistance, forward, reverse, fromController)
         {
+            JogDirectionInverted = jog.InvertDirection,
             ConfiguredForwardSoftLimit = configuredForward,
             ConfiguredReverseSoftLimit = configuredReverse,
             ControllerReadAt = _lastSoftLimitReadAt,
@@ -609,7 +767,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         await _gate.WaitAsync();
         try
         {
-            InvalidatePreloadedBlock();
+            InvalidateStreamingSession();
             if (_handle == IntPtr.Zero) return;
             try { SetLaserImmediately(false); } catch { /* disposal must still release the SDK handle */ }
             CloseHandle();
@@ -626,7 +784,7 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
     private DeviceIdentity ConnectCore()
     {
         if (_connected) return Identity();
-        InvalidatePreloadedBlock();
+        InvalidateStreamingSession();
         _options.ValidateForConnection();
         if (_native is ZMotionNative)
         {
@@ -665,7 +823,8 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         var handle = _handle;
         _handle = IntPtr.Zero;
         _connected = false;
-        InvalidatePreloadedBlock();
+        _confirmedDriveHoming.Clear();
+        InvalidateStreamingSession();
         if (handle != IntPtr.Zero) _native.Close(handle);
     }
 
@@ -684,11 +843,30 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
         return new AxisTelemetry(position, commandPosition, plannedSpeed, idle, status);
     }
 
-    private AxisSnapshot ToAxisSnapshot(AxisPoint position, AxisTelemetry telemetry, AxisInputs? inputs)
+    private AxisSnapshot ToAxisSnapshot(EngineeringAxis axis, AxisPoint position, AxisTelemetry telemetry, AxisInputs? inputs)
     {
-        var homed = _options.HomedStatusMask != 0 && (telemetry.Status & _options.HomedStatusMask) == _options.HomedStatusMask;
+        var homed = IsAxisHomed(axis, telemetry.Status);
         var alarm = _options.AlarmStatusMask != 0 && (telemetry.Status & _options.AlarmStatusMask) != 0;
-        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1, inputs, telemetry.CommandPosition, telemetry.PlannedSpeed);
+        return new AxisSnapshot(position, homed, alarm, telemetry.Idle != -1, inputs, telemetry.CommandPosition, telemetry.PlannedSpeed)
+        {
+            SoftLimitActive = (telemetry.Status & SoftLimitStatusMask) != 0
+        };
+    }
+
+    private bool IsAxisHomed(EngineeringAxis axis, int axisStatus)
+    {
+        if (_options.Engineering?.ForAxis(axis).Homing?.UseDriveHoming == true)
+        {
+            uint homeStatus = 0;
+            Check("ZAux_BusCmd_GetHomeStatus", _native.GetBusHomeStatus(_handle, (uint)AxisNumber(axis), ref homeStatus));
+            // The SDK reports the last homing outcome. A subsequent soft-limit stop may clear it
+            // without invalidating the coordinate reference established by that successful home.
+            if (homeStatus == 1) _confirmedDriveHoming.Add(axis);
+            return _confirmedDriveHoming.Contains(axis);
+        }
+
+        return _options.HomedStatusMask != 0 &&
+            (axisStatus & _options.HomedStatusMask) == _options.HomedStatusMask;
     }
 
     private AxisInputs? ReadAxisInputs(EngineeringAxis axis)
@@ -750,16 +928,19 @@ public sealed class ZMotionController : IMotionController, IMachineConfiguration
 
     /// <summary>
     /// Positioning is the one commissioning action that needs a reference point, so it is refused unless the
-    /// configuration can report homed and the axis reports homed. An unconfigured status bit cannot prove homing,
+    /// configured homing path reports completion. An unconfigured controller status bit cannot prove homing,
     /// which must fail closed rather than let an absolute move start from an unknown datum.
     /// </summary>
     private void EnsureHomedForPositioning(EngineeringAxis axis)
     {
-        if (_options.HomedStatusMask == 0)
+        var driveHoming = _options.Engineering?.ForAxis(axis).Homing?.UseDriveHoming == true;
+        if (!driveHoming && _options.HomedStatusMask == 0)
             throw new InvalidOperationException($"未配置回零状态位，拒绝 {axis} 轴定位。请在 machine.json 中确认 homedStatusMask。");
         var status = 0;
         Check("ZAux_Direct_GetAxisStatus", _native.GetAxisStatus(_handle, AxisNumber(axis), ref status));
-        if ((status & _options.HomedStatusMask) != _options.HomedStatusMask)
+        if ((status & SoftLimitStatusMask) != 0)
+            throw new InvalidOperationException($"{axis} 轴已触发软限位，拒绝定位。请先排除限位状态。");
+        if (!IsAxisHomed(axis, status))
             throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先执行 {axis} 轴回零。");
     }
 

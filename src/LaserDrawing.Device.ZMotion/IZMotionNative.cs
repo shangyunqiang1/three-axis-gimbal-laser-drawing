@@ -25,6 +25,7 @@ public interface IZMotionNative
     int SetForceSpeed(IntPtr handle, int axis, float value);
     int SetStartMoveSpeed(IntPtr handle, int axis, float value);
     int SetEndMoveSpeed(IntPtr handle, int axis, float value);
+    int MovePause(IntPtr handle, int axis, int mode);
     int MoveResume(IntPtr handle, int axis);
     int SingleCancel(IntPtr handle, int axis, int mode);
     int SetSpeed(IntPtr handle, int axis, float speed);
@@ -47,6 +48,7 @@ public interface IZMotionNative
     int SetDatumOffpos(IntPtr handle, uint axis, float offset);
     int GetDatumOffpos(IntPtr handle, uint axis, ref float offset);
     int BusDatum(IntPtr handle, uint axis, uint mode);
+    int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status);
     int SingleVmove(IntPtr handle, int axis, int direction);
     int SingleMoveAbs(IntPtr handle, int axis, float position);
     int SingleMove(IntPtr handle, int axis, float distance);

@@ -220,7 +220,7 @@
                                     <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                 </StackPanel>
                             </Border>
-                            <WrapPanel Margin="0,16,0,0"><Button Content="X 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="X" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="A 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="A" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="B 轴回零" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="B" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/></WrapPanel>
+                            <WrapPanel Margin="0,16,0,0"><Button Content="X 轴回零" ClickMode="Press" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="X" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="A 轴回零" ClickMode="Press" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="A" Margin="0,0,8,0" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/><Button Content="B 轴回零" ClickMode="Press" Command="{Binding Engineer.HomeAxisCommand}" CommandParameter="B" IsEnabled="{Binding Engineer.CanHomeAxis}" ToolTip="{Binding Engineer.HomeAxisBlocker}" ToolTipService.ShowOnDisabled="True"/></WrapPanel>
                         </StackPanel></Border>
                         <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
                     </Grid>
@@ -230,8 +230,7 @@
                     <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="260"/></Grid.ColumnDefinitions>
                         <Border Style="{StaticResource PanelCard}"><StackPanel>
                             <TextBlock Text="按住式点动与定位" Style="{StaticResource SectionTitle}"/>
-                            <TextBlock Text="按住 JOG 或“按住定位”动作，松开按钮立即停止；一次按住最多移动该轴设置的“点动最大步进”（不得小于 0，0 表示不会移动）。定位需要该轴已回零。" Style="{StaticResource Caption}" Margin="0,5,0,8" TextWrapping="Wrap"/>
-                            <TextBlock Text="{Binding Engineer.HoldMotionText}" FontSize="11" FontWeight="Bold" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,0,0,8" Visibility="{Binding Engineer.IsHoldMotionActive, Converter={StaticResource BoolToVisibility}}"/>
+                            <TextBlock Text="按住 JOG 或“按住定位”动作，松开按钮立即停止；点动最大步进仅限制 JOG。定位需要该轴已回零。回零后的 JOG、定位和规划在软限位内各留 2 mm（X）或 2°（A/B）裕量。" Style="{StaticResource Caption}" Margin="0,5,0,8" TextWrapping="Wrap"/>
                             <UniformGrid Columns="3">
                                 <StackPanel Margin="0,0,12,0">
                                     <DockPanel>
@@ -315,6 +314,15 @@
                                     </Grid>
                                 </StackPanel>
                             </UniformGrid>
+                            <TextBlock Text="{Binding Engineer.HoldMotionText}" FontSize="11" FontWeight="Bold" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,10,0,0" Visibility="{Binding Engineer.IsHoldMotionActive, Converter={StaticResource BoolToVisibility}}"/>
+                            <TextBlock Text="{Binding Engineer.JogDirectionText}" Style="{StaticResource Caption}" Margin="0,10,0,0" TextWrapping="Wrap"/>
+                            <WrapPanel Margin="0,6,0,0">
+                                <CheckBox Content="X 轴 JOG+ 取反" IsChecked="{Binding ConfigurationEditor.Draft.Axes[0].JogDirectionInverted, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Margin="0,0,14,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}" ToolTip="勾选后 X 轴的 JOG+ 朝坐标减小方向运动（只影响手动点动，不影响定位与绘制）。"/>
+                                <CheckBox Content="A 轴 JOG+ 取反" IsChecked="{Binding ConfigurationEditor.Draft.Axes[1].JogDirectionInverted, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Margin="0,0,14,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}" ToolTip="勾选后 A 轴的 JOG+ 朝坐标减小方向运动（只影响手动点动，不影响定位与绘制）。"/>
+                                <CheckBox Content="B 轴 JOG+ 取反" IsChecked="{Binding ConfigurationEditor.Draft.Axes[2].JogDirectionInverted, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Margin="0,0,14,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}" ToolTip="勾选后 B 轴的 JOG+ 朝坐标减小方向运动（只影响手动点动，不影响定位与绘制）。"/>
+                                <Button Content="保存点动方向" Command="{Binding ConfigurationEditor.SaveJogDirectionsCommand}" ToolTip="把三轴的点动方向写入 machine.json 并立即生效；不向控制器写入任何轴参数。"/>
+                            </WrapPanel>
+                            <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel></Border>
                         <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>
                     </Grid>
@@ -373,6 +381,11 @@
                                 <ListBox.ItemTemplate><DataTemplate><StackPanel><TextBlock Text="{Binding Name}" FontWeight="Bold"/><TextBlock Text="{Binding Version}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/><TextBlock Text="{Binding DrawingSpeed, StringFormat=速度 {0} mm/s}" FontSize="11" Opacity="0.78" Margin="0,3,0,0"/></StackPanel></DataTemplate></ListBox.ItemTemplate>
                             </ListBox>
                             <Grid IsEnabled="{Binding ConfigurationEditor.CanEdit}"><Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions><StackPanel Margin="0,0,10,0"><TextBlock Text="绘制速度（mm/s）"/><TextBox Text="{Binding Operator.DrawingSpeed, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方绘制速度"/></StackPanel><StackPanel Grid.Column="1" Margin="0,0,10,0"><TextBlock Text="小线段容差（mm）"/><TextBox Text="{Binding Operator.SegmentTolerance, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方小线段容差"/></StackPanel><StackPanel Grid.Column="2"><TextBlock Text="拐角加速度（mm/s²）"/><TextBox Text="{Binding Operator.CornerAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方拐角加速度"/></StackPanel></Grid>
+                            <StackPanel IsEnabled="{Binding ConfigurationEditor.CanEdit}" Margin="0,10,0,0">
+                                <TextBlock Text="最大线段长度（mm）"/>
+                                <TextBox Text="{Binding Operator.MaxSegmentLength, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方最大线段长度"/>
+                                <TextBlock Text="纸面相邻执行点的间距上限；同时满足投影容差。默认 5 mm；密集轨迹分块补给，点数过多会增加规划与通信负担。" TextWrapping="Wrap" Foreground="#60738A" Margin="0,4,0,0"/>
+                            </StackPanel>
                             <WrapPanel Margin="0,12,0,0"><Button Content="保存三种配方" Command="{Binding ConfigurationEditor.SaveRecipesCommand}" Style="{StaticResource PrimaryButton}" IsEnabled="{Binding ConfigurationEditor.CanEdit}"/></WrapPanel>
                             <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
                             <TextBlock Text="{Binding Operator.MotionPlanText}" Foreground="#0B63D9" Margin="0,10,0,0" TextWrapping="Wrap"/>

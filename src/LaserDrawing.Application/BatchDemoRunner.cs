@@ -144,7 +144,7 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                 case JobState.Stopping:
                     break;
                 default:
-                    return $"作业意外中止：{_coordinator.State}。";
+                    return _coordinator.LastExecutionError ?? $"作业意外中止：{_coordinator.State}。";
             }
         }
         return null;

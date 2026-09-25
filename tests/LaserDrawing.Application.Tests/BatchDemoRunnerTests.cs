@@ -10,7 +10,8 @@ public sealed class BatchDemoRunnerTests
     private static readonly PaperSetup Setup = new(new Millimeters(1000), new Millimeters(0), new Millimeters(800),
         new Millimeters(600), new Millimeters(0), new Millimeters(0), "demo-dh-v1");
 
-    private static readonly Recipe Recipe = new("demo-v1", 120, 0.2);
+    // These tests isolate batch sequencing; dense subdivision has separate planner coverage.
+    private static readonly Recipe Recipe = new("demo-v1", 120, 0.2, MaxSegmentLengthMm: 2000);
 
     [Fact]
     public async Task Plays_every_image_in_order_and_stops_after_the_last_one()

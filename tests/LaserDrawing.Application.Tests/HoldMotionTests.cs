@@ -1,4 +1,4 @@
-﻿using LaserDrawing.Application;
+using LaserDrawing.Application;
 using LaserDrawing.Device;
 using LaserDrawing.Domain;
 
@@ -175,7 +175,7 @@ public sealed class HoldMotionTests
         await coordinator.RefreshAsync(CancellationToken.None);
 
         var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None));
+            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, CancellationToken.None));
 
         Assert.Contains("未回零", refusal.Message);
         Assert.Contains("拒绝定位", refusal.Message);
@@ -184,15 +184,56 @@ public sealed class HoldMotionTests
     }
 
     [Fact]
-    public async Task Positioning_refuses_a_target_beyond_the_travel_budget()
+    public async Task Positioning_ignores_the_jog_budget_but_respects_the_safe_range()
     {
         var (coordinator, controller) = await ConnectedAsync();
 
-        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 120, 20, CancellationToken.None));
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 50, CancellationToken.None);
+        Assert.Equal([(EngineeringAxis.X, 50d)], controller.Moves);
+        await coordinator.EndHoldMotionAsync("已松开按钮", CancellationToken.None);
 
-        Assert.Contains("超过点动最大步进", refusal.Message);
-        Assert.Empty(controller.Moves);
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 120, CancellationToken.None));
+
+        Assert.Contains("软限位安全范围", refusal.Message);
+        Assert.Single(controller.Moves);
+    }
+
+    [Fact]
+    public async Task Homed_jog_stops_at_the_inset_soft_limit_and_unhomed_jog_uses_only_its_budget()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        controller.Advance(EngineeringAxis.X, 70, moving: false);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        await coordinator.BeginJogHoldAsync(EngineeringAxis.X, 1, 10, CancellationToken.None);
+        Assert.Equal([(EngineeringAxis.X, 3d)], controller.Jogs);
+        Assert.Equal(73, coordinator.HoldMotion.Target);
+        controller.Advance(EngineeringAxis.X, 3, moving: false);
+        await coordinator.RefreshAsync(CancellationToken.None);
+        Assert.Contains("软限位安全边界", coordinator.LastHoldStop!.Reason);
+        var outward = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginJogHoldAsync(EngineeringAxis.X, 1, 10, CancellationToken.None));
+        Assert.Contains("安全边界", outward.Message);
+        Assert.Single(controller.Jogs);
+
+        controller.Homed = false;
+        await coordinator.RefreshAsync(CancellationToken.None);
+        await coordinator.BeginJogHoldAsync(EngineeringAxis.X, -1, 2, CancellationToken.None);
+        Assert.Equal((EngineeringAxis.X, -2d), controller.Jogs[^1]);
+    }
+
+    [Fact]
+    public async Task Positioning_accepts_the_inset_boundary_and_rejects_a_coordinate_one_unit_beyond_it()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 73, CancellationToken.None);
+        Assert.Equal((EngineeringAxis.X, 73d), controller.Moves[^1]);
+        await coordinator.EndHoldMotionAsync("已松开按钮", CancellationToken.None);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 74, CancellationToken.None));
+        Assert.Contains("-73.000~73.000", refusal.Message);
     }
 
     [Fact]
@@ -200,16 +241,17 @@ public sealed class HoldMotionTests
     {
         var (coordinator, controller) = await ConnectedAsync();
 
-        // Inside both budget and soft limits, so the press is accepted.
-        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 12, 20, CancellationToken.None);
+        // The target lies inside the safe soft-limit range, so the press is accepted.
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 12, CancellationToken.None);
         Assert.Equal([(EngineeringAxis.X, 12d)], controller.Moves);
         await coordinator.EndHoldMotionAsync("已松开按钮", CancellationToken.None);
 
         controller.ForwardSoftLimit = 10;
         var outside = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 11, 20, CancellationToken.None));
+            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 11, CancellationToken.None));
 
-        Assert.Contains("超出正软限位", outside.Message);
+        Assert.Contains("软限位安全范围", outside.Message);
+        Assert.Contains("8.000", outside.Message);
         Assert.Single(controller.Moves);
     }
 
@@ -218,7 +260,7 @@ public sealed class HoldMotionTests
     {
         var (coordinator, controller) = await ConnectedAsync();
 
-        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None);
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, CancellationToken.None);
 
         Assert.Equal([(EngineeringAxis.X, 10d)], controller.Moves);
         Assert.True(coordinator.HoldMotion.IsActive);
@@ -245,7 +287,7 @@ public sealed class HoldMotionTests
     public async Task Positioning_ends_when_the_axis_reaches_its_target()
     {
         var (coordinator, controller) = await ConnectedAsync();
-        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, 20, CancellationToken.None);
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 10, CancellationToken.None);
 
         controller.Advance(EngineeringAxis.X, 10);
         await coordinator.RefreshAsync(CancellationToken.None);
@@ -257,6 +299,57 @@ public sealed class HoldMotionTests
     }
 
     [Fact]
+    public async Task An_inverted_axis_jogs_the_other_way_while_still_reporting_the_button_that_was_pressed()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        controller.InvertedJogAxes.Add(EngineeringAxis.X);
+
+        await coordinator.BeginJogHoldAsync(EngineeringAxis.X, 1, 20, CancellationToken.None);
+
+        // JOG+ on an axis whose direction is inverted sends the offset the other way, and because the endpoint is
+        // derived from that same offset the session still watches the endpoint the controller was actually given.
+        Assert.Equal([(EngineeringAxis.X, -20d)], controller.Jogs);
+        Assert.Equal(1, coordinator.HoldMotion.Direction);
+        Assert.Equal("X 轴 JOG+", coordinator.HoldMotion.Describe());
+        Assert.Equal(-20, coordinator.HoldMotion.Target!.Value, 3);
+
+        controller.Advance(EngineeringAxis.X, -20, moving: false);
+        await coordinator.RefreshAsync(CancellationToken.None);
+
+        Assert.False(coordinator.HoldMotion.IsActive);
+        Assert.True(coordinator.LastHoldStop!.AutoStopped);
+        Assert.Contains("已达点动最大步进距离", coordinator.LastHoldStop.Reason);
+        Assert.Equal(20, coordinator.LastHoldStop.Traveled, 3);
+    }
+
+    [Fact]
+    public async Task Jog_minus_on_an_inverted_axis_travels_in_the_positive_coordinate_direction()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        controller.InvertedJogAxes.Add(EngineeringAxis.A);
+
+        await coordinator.BeginJogHoldAsync(EngineeringAxis.A, -1, 5, CancellationToken.None);
+
+        Assert.Equal([(EngineeringAxis.A, 5d)], controller.Jogs);
+        Assert.Equal("A 轴 JOG−", coordinator.HoldMotion.Describe());
+    }
+
+    [Fact]
+    public async Task An_inverted_axis_keeps_the_coordinate_convention_for_positioning()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        controller.InvertedJogAxes.Add(EngineeringAxis.X);
+
+        // Only the manual relative jog is flipped: an absolute target is still the coordinate the operator typed,
+        // so a jog mapping can never move the machine outside the coordinates a trajectory was planned in.
+        await coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 12, CancellationToken.None);
+
+        Assert.Equal([(EngineeringAxis.X, 12d)], controller.Moves);
+        Assert.Equal(12, coordinator.HoldMotion.Target);
+        Assert.Equal(1, coordinator.HoldMotion.Direction);
+    }
+
+    [Fact]
     public async Task Only_one_hold_motion_runs_at_a_time()
     {
         var (coordinator, controller) = await ConnectedAsync();
@@ -265,7 +358,7 @@ public sealed class HoldMotionTests
         var otherAxis = await Assert.ThrowsAsync<InvalidOperationException>(
             () => coordinator.BeginJogHoldAsync(EngineeringAxis.A, 1, 20, CancellationToken.None));
         var positioning = await Assert.ThrowsAsync<InvalidOperationException>(
-            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 5, 20, CancellationToken.None));
+            () => coordinator.BeginPositioningHoldAsync(EngineeringAxis.X, 5, CancellationToken.None));
 
         Assert.Contains("已有按住动作未结束", otherAxis.Message);
         Assert.Contains("已有按住动作未结束", positioning.Message);
@@ -313,6 +406,25 @@ public sealed class HoldMotionTests
         Assert.False(start.Passed);
         Assert.Contains(start.Failures, failure => failure.Contains("按住动作未结束"));
         Assert.Equal([(EngineeringAxis.X, 20d)], controller.Jogs);
+    }
+
+    [Fact]
+    public async Task Updating_the_jog_direction_is_refused_while_a_press_is_active()
+    {
+        var (coordinator, controller) = await ConnectedAsync();
+        await coordinator.BeginJogHoldAsync(EngineeringAxis.X, 1, 20, CancellationToken.None);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => coordinator.ApplyJogDirectionsAsync(
+                new Dictionary<EngineeringAxis, bool> { [EngineeringAxis.X] = true }, CancellationToken.None));
+
+        Assert.Contains("按住动作未结束", refusal.Message);
+        Assert.Empty(controller.InvertedJogAxes);
+
+        await coordinator.EndHoldMotionAsync("已松开按钮", CancellationToken.None);
+        await coordinator.ApplyJogDirectionsAsync(
+            new Dictionary<EngineeringAxis, bool> { [EngineeringAxis.X] = true }, CancellationToken.None);
+        Assert.Contains(EngineeringAxis.X, controller.InvertedJogAxes);
     }
 
     [Fact]

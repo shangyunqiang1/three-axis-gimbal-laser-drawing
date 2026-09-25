@@ -23,12 +23,15 @@ public sealed record ZMotionOptions
     public int AlarmStatusMask { get; init; } = 0x400000;
     public int HomedStatusMask { get; init; }
     public bool BufferStateVerified { get; init; }
-    public bool ReportedLineBufferIsFreeSlots { get; init; }
+    // ZAux_Direct_GetRemain_LineBuffer reports available line slots, not queued instructions.
+    public bool ReportedLineBufferIsFreeSlots { get; init; } = true;
     public bool BufferedMoveAbsRequiresResume { get; init; }
     public int CancelMode { get; init; } = 2;
     public KinematicCalibration? Kinematics { get; init; }
     public EngineeringConfiguration? Engineering { get; init; }
     public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _);
+    public bool CanVerifyHoming => HomedStatusMask != 0 ||
+        Engineering is { X.Homing.UseDriveHoming: true, A.Homing.UseDriveHoming: true, B.Homing.UseDriveHoming: true };
 
     public static ZMotionOptions LoadDefault() => LoadDefaultWithStatus().Options;
 
@@ -91,8 +94,13 @@ public sealed record ZMotionOptions
     public void ValidateForMotion()
     {
         ValidateForConnection();
-        if (!BufferStateVerified || !BufferedMoveAbsRequiresResume || HomedStatusMask == 0)
-            throw new InvalidOperationException("真实运动配置不完整。请在 machine.json 中确认缓冲语义、MoveAbs/Resume 启动语义和回零状态位。");
+        if (!BufferStateVerified)
+            throw new InvalidOperationException("真实运动配置不完整：bufferStateVerified=false，尚未核验缓冲读数语义。");
+        // Kept only for compatibility with existing machine.json files. The streaming protocol explicitly
+        // pauses and verifies AXISSTATUS bit 23 before it writes any buffered instruction, then resumes once.
+        // It no longer assumes a configuration flag can prove the controller's runtime state.
+        if (!CanVerifyHoming)
+            throw new InvalidOperationException("真实运动配置不完整：尚未配置可核验的回零状态读取方式。");
         if (Kinematics is null) throw new InvalidOperationException("未配置机构标定，拒绝真实运动。" );
         Kinematics.Validate();
     }
@@ -207,6 +215,16 @@ public sealed record AxisJogProfile
     /// The value actually enforced always comes from the operator input, so the axis can never run unbounded.
     /// </summary>
     public float MaxDistance { get; init; }
+
+    /// <summary>
+    /// Whether this axis's JOG+ button is mapped to the decreasing coordinate direction. Which way the mechanism
+    /// physically moves for a positive coordinate change is fixed by the drive and the mechanics, and the app
+    /// cannot read it — a machine whose JOG+ was found to run the other way is corrected here instead of by
+    /// rewiring or re-commissioning the drive. Only the manual relative jog flips: homing, absolute positioning
+    /// and drawing keep the coordinate convention, so the setting cannot push the machine outside the coordinates
+    /// a trajectory was planned in.
+    /// </summary>
+    public bool InvertDirection { get; init; }
 
     public void Validate(EngineeringAxis axis, string axisPropertyName = "x")
     {

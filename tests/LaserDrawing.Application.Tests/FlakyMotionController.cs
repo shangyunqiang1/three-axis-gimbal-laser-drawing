@@ -7,7 +7,7 @@ namespace LaserDrawing.Application.Tests;
 /// Controller double whose connect and read outcomes can be switched per test. Reads succeed with a
 /// healthy snapshot so the coordinator reaches Ready, and fail on demand so it reaches Unknown.
 /// </summary>
-internal sealed class FlakyMotionController : IMotionController
+internal sealed class FlakyMotionController : IMotionController, IJogDirectionConfigurationApplier
 {
     private bool _connected;
     private readonly Dictionary<EngineeringAxis, double> _positions = new()
@@ -26,6 +26,8 @@ internal sealed class FlakyMotionController : IMotionController
     public double MaxJogDistance { get; set; } = 20;
     /// <summary>False models a controller that cannot report travel limits at all.</summary>
     public bool ReportMotionLimits { get; set; } = true;
+    /// <summary>Axes whose JOG+ was mapped to the decreasing coordinate direction in machine.json.</summary>
+    public HashSet<EngineeringAxis> InvertedJogAxes { get; } = [];
     public double? ForwardSoftLimit { get; set; } = 75;
     public double? ReverseSoftLimit { get; set; } = -75;
     public bool Homed { get; set; } = true;
@@ -99,6 +101,17 @@ internal sealed class FlakyMotionController : IMotionController
 
     public AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) => ReportMotionLimits
         ? new AxisMotionLimits(MaxJogDistance, ForwardSoftLimit, ReverseSoftLimit)
+        {
+            JogDirectionInverted = InvertedJogAxes.Contains(axis)
+        }
         : null;
+    public Task ApplyJogDirectionsAsync(IReadOnlyDictionary<EngineeringAxis, bool> inverted, CancellationToken cancellationToken)
+    {
+        InvertedJogAxes.Clear();
+        foreach (var (axis, flip) in inverted)
+            if (flip) InvertedJogAxes.Add(axis);
+        return Task.CompletedTask;
+    }
+
     public ValueTask DisposeAsync() => ValueTask.CompletedTask;
 }

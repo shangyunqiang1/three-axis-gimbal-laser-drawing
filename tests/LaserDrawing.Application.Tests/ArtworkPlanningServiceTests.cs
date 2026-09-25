@@ -100,6 +100,23 @@ public sealed class ArtworkPlanningServiceTests
         Assert.Equal(400, prepared.Layout.Scale);
     }
 
+    [Fact]
+    public async Task Imported_straight_line_is_subdivided_in_paper_units_and_length_changes_plan_identity()
+    {
+        var artwork = await Import("0\nSECTION\n2\nENTITIES\n0\nLINE\n10\n0\n20\n0\n11\n10\n21\n0\n0\nENDSEC\n0\nEOF\n");
+        var service = new ArtworkPlanningService();
+        var coarse = service.Prepare(artwork, Setup, new("test", 20, .2, MaxSegmentLengthMm: 10), Model);
+        var fine = service.Prepare(artwork, Setup, new("test", 20, .2, MaxSegmentLengthMm: 5), Model);
+        Assert.True(fine.Plan.ExecutionPointCount > coarse.Plan.ExecutionPointCount);
+        Assert.NotEqual(coarse.Plan.Hash, fine.Plan.Hash);
+        var points = Assert.Single(fine.Plan.ExecutionContours);
+        Assert.Equal(fine.Layout.Contours[0][0], points[0]);
+        Assert.Equal(fine.Layout.Contours[0][^1], points[^1]);
+        foreach (var pair in points.Zip(points.Skip(1)))
+            Assert.InRange(Math.Sqrt(Math.Pow(pair.Second.U.Value - pair.First.U.Value, 2) +
+                Math.Pow(pair.Second.V.Value - pair.First.V.Value, 2)), 0, 5 + 1e-9);
+    }
+
     private static async Task<ArtworkDocument> Import(string text, ImportOptions? options = null)
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");

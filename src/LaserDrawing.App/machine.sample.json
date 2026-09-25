@@ -12,7 +12,7 @@
   "alarmStatusMask": 4194304,
   "homedStatusMask": 0,
   "bufferStateVerified": false,
-  "reportedLineBufferIsFreeSlots": false,
+  "reportedLineBufferIsFreeSlots": true,
   "bufferedMoveAbsRequiresResume": false,
   "cancelMode": 2,
   "engineering": {
@@ -41,7 +41,8 @@
       "jog": {
         "speed": 100,
         "stopMode": 2,
-        "maxDistance": 1.0
+        "maxDistance": 1.0,
+        "invertDirection": false
       }
     },
     "a": {
@@ -69,7 +70,8 @@
       "jog": {
         "speed": 20,
         "stopMode": 2,
-        "maxDistance": 1.0
+        "maxDistance": 1.0,
+        "invertDirection": false
       }
     },
     "b": {
@@ -97,7 +99,8 @@
       "jog": {
         "speed": 20,
         "stopMode": 2,
-        "maxDistance": 1.0
+        "maxDistance": 1.0,
+        "invertDirection": false
       }
     }
   },
