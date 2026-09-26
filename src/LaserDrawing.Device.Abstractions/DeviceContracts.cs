@@ -45,10 +45,17 @@ public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
 /// <summary>
 /// 一个轴在控制器上当前生效的驱动速度/加速度参数（用该轴自身的工程单位：X 为 mm，A/B 为 °）。
 /// 轨迹规划用它核验各轴速度与加减速需求；null 表示控制器无法报告该参数——此时不做该核验，也不假装已核验。
+/// FromController 区分控制器读回值与离线兜底的配置值；读回失败时保持上一次读回值（或配置）生效。
+/// Configured* 与读取时间戳供界面展示值来源，与 AxisMotionLimits 的软限位元数据同构。
 /// </summary>
-public sealed record AxisDynamicProfile(double Speed, double Accel)
+public sealed record AxisDynamicProfile(double Speed, double Accel, bool FromController = false)
 {
     public bool IsUsable => double.IsFinite(Speed) && Speed > 0 && double.IsFinite(Accel) && Accel > 0;
+    public DateTimeOffset? ControllerReadAt { get; init; }
+    public DateTimeOffset? ControllerReadAttemptedAt { get; init; }
+    public bool? LastControllerReadSucceeded { get; init; }
+    public double? ConfiguredSpeed { get; init; }
+    public double? ConfiguredAccel { get; init; }
 }
 
 /// <summary>Appends complete, laser-off-terminated blocks while motion consumes the queue.
@@ -170,7 +177,8 @@ public interface IMotionController : IAsyncDisposable
     Task ApplyAxisProfileAsync(EngineeringAxis axis, CancellationToken cancellationToken);
     /// <summary>
     /// 该轴当前生效的驱动速度/加速度参数（轴自身工程单位），无法报告时返回 null。
-    /// 实现应反映最近一次 ApplyAxisProfileAsync / machine.json 应用后的实际生效值，供规划核验动态约束。
+    /// 实现应优先读回控制器自身的 SPEED/ACCEL 参数（与软限位同一刷新节奏），
+    /// machine.json 驱动参数只作离线兜底；供规划核验动态约束。
     /// </summary>
     AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) => null;
     /// <summary>
@@ -197,9 +205,10 @@ public interface IMotionController : IAsyncDisposable
     AxisMotionLimits? TryGetAxisMotionLimits(EngineeringAxis axis) => null;
 
     /// <summary>
-    /// Re-reads the axis soft limits from the controller itself (RTSys owns them there; the local
-    /// configuration only carries the last known values for offline operation). Returns false when the
-    /// controller does not answer, in which case the configured values stay in force.
+    /// Re-reads the axis soft limits and the drive speed/acceleration registers from the controller itself
+    /// (RTSys owns them there; the local configuration only carries the last known values for offline
+    /// operation). Returns false when the controller does not answer, in which case the configured values
+    /// stay in force.
     /// </summary>
     Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken) => Task.FromResult(false);
 }

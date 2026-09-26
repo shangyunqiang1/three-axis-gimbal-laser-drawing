@@ -105,6 +105,7 @@ public sealed record XReciprocationPlanInfo(
 
 public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBlock> Blocks, TimeSpan EstimatedDuration)
 {
+    public DrawingSpeedPriorityInfo? DrawingSpeedPriority { get; init; }
     public ArtworkPlanProvenance? ArtworkProvenance { get; init; }
 
     /// <summary>规划本计划时使用的激光开关等待时间；预检用它拒绝与当前配方不一致的过期计划。</summary>
@@ -364,7 +365,7 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
     }
 }
 
-public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
+public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
 {
     /// <summary>
     /// A cancellation-aware upper bound for the inverse-kinematic points in one plan.  This prevents a bad
@@ -397,6 +398,8 @@ public sealed class TrajectoryPlanner(IKinematicsModel kinematics)
     public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
         XReciprocationSettings? xReciprocation, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken = default)
     {
+        if (xReciprocation is { PrioritizeDrawingSpeed: true })
+            return PlanSpeedPriority(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken);
         if (xReciprocation is not { Enabled: true }) return PlanFixedX(contours, setup, recipe, cancellationToken);
         return xReciprocation.CountMode is XRoundTripCountMode.Auto
             ? PlanReciprocatedAuto(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken)

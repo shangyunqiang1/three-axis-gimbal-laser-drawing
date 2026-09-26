@@ -20,7 +20,7 @@ PrjDown=-1
 PrjPlusplusDown=-1
 [OpenList]
 OpenFile1=Startup.bas
-OpenLine1=193
+OpenLine1=148
 Active=1
 [AinMap]
 Name0=本地
@@ -57,7 +57,7 @@ SerialNo5=0
 [AxisAddress]
 AxisAddress0=1
 AxisAddress1=2
-AxisAddress2=3
+AxisAddress2=0
 [AxisDefSel]
 AxisDefSel3=0
 AxisDefSel4=0
@@ -157,7 +157,7 @@ DatumParaBuf3=0.000000
 DatumParaBuf4=1000.000000
 DatumParaBuf5=1000.000000
 [DatumPara2]
-DatumParaBuf0=11.000000
+DatumParaBuf0=0.000000
 DatumParaBuf1=100.000000
 DatumParaBuf2=100.000000
 DatumParaBuf3=0.000000
@@ -3039,7 +3039,7 @@ IOState1=0
 IONum0=-1
 IONum1=-1
 IOState0=0
-IOState1=1
+IOState1=0
 [OutMap]
 Name0=本地
 Name1=

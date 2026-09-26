@@ -1284,9 +1284,9 @@ public sealed class ZMotionControllerTests
 
     private static ZMotionOptions VerifiedOptions() => Options();
     [Fact]
-    public async Task Dynamic_profile_reports_the_configured_drive_speed_and_acceleration()
+    public async Task Dynamic_profile_falls_back_to_the_configuration_before_the_controller_is_read()
     {
-        // 控制器生效的驱动参数是规划动态核验的来源：X mm、A/B °，随 machine.json 走。
+        // 控制器读回前的兜底是 machine.json 驱动参数：X mm、A/B °；未连接（或读回失败）时以此生效。
         await using var controller = new ZMotionController(VerifiedOptions(), new FakeZMotionNative());
         var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
         var a = controller.TryGetDynamicProfile(EngineeringAxis.A);
@@ -1294,7 +1294,42 @@ public sealed class ZMotionControllerTests
         Assert.Equal(50, x!.Speed, 6);
         Assert.Equal(500, x.Accel, 6);
         Assert.Equal(20, a!.Speed, 6);
+        Assert.False(x.FromController);
         Assert.True(x.IsUsable);
+    }
+
+    [Fact]
+    public async Task Dynamic_profiles_are_read_from_the_controller_and_outrank_the_configuration()
+    {
+        var options = Options();
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(options, native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
+
+        Assert.NotNull(x);
+        Assert.True(x!.FromController);
+        // 读回值（575/1000）与配置（50/500）不同，证明生效的是控制器寄存器而非配置兜底。
+        Assert.Equal(575, x.Speed, 6);
+        Assert.Equal(1000, x.Accel, 6);
+        Assert.Contains(native.DirectCommands, command => command == "?SPEED(0)");
+        Assert.Contains(native.DirectCommands, command => command == "?ACCEL(0)");
+    }
+
+    [Fact]
+    public async Task A_controller_that_does_not_answer_keeps_the_configured_dynamic_profile()
+    {
+        var native = new FakeZMotionNative { FailDirectCommand = true };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
+
+        Assert.NotNull(x);
+        Assert.False(x!.FromController);
+        Assert.Equal(50, x.Speed, 6);
+        Assert.Equal(500, x.Accel, 6);
     }
 
     [Fact]
@@ -1498,6 +1533,14 @@ public sealed class ZMotionControllerTests
             [2] = (20, -20)
         };
 
+        /// <summary>Drive SPEED / ACCEL registers the fake controller reports, per axis number.</summary>
+        public Dictionary<int, (double Speed, double Accel)> DynamicProfiles { get; } = new()
+        {
+            [0] = (575, 1000),
+            [1] = (180, 360),
+            [2] = (180, 360)
+        };
+
         /// <summary>TABLE 易失区内容；测试直接清空它即可建模整机断电。</summary>
         public Dictionary<int, float> Table { get; } = [];
         /// <summary>非 0 时 TABLE 读写返回该错误码，建模控制器拒绝访问。</summary>
@@ -1527,6 +1570,14 @@ public sealed class ZMotionControllerTests
                 var axis = int.Parse(command[(command.IndexOf('(') + 1)..command.IndexOf(')')], CultureInfo.InvariantCulture);
                 if (!SoftLimits.TryGetValue(axis, out var limits)) return 1;
                 response.Append((forward ? limits.Forward : limits.Reverse).ToString("R", CultureInfo.InvariantCulture));
+                return 0;
+            }
+            if (command.StartsWith("?SPEED(", StringComparison.Ordinal) || command.StartsWith("?ACCEL(", StringComparison.Ordinal))
+            {
+                var speed = command.StartsWith("?SPEED(", StringComparison.Ordinal);
+                var axis = int.Parse(command[(command.IndexOf('(') + 1)..command.IndexOf(')')], CultureInfo.InvariantCulture);
+                if (!DynamicProfiles.TryGetValue(axis, out var profile)) return 1;
+                response.Append((speed ? profile.Speed : profile.Accel).ToString("R", CultureInfo.InvariantCulture));
                 return 0;
             }
             return 0;

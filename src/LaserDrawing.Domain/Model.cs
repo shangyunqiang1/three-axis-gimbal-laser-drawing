@@ -117,6 +117,11 @@ public sealed record XReciprocationSettings(
     XRoundTripCountMode CountMode = XRoundTripCountMode.Manual,
     XRoundTripAutoStrategy? AutoStrategy = null)
 {
+    /// <summary>工程师选项：先减少次数与行程保持纸面速度，最后才允许固定 X 降速。</summary>
+    public bool PrioritizeDrawingSpeed { get; init; }
+    // 仅允许规划器生成零行程候选；操作员输入仍要求最小位置小于最大位置。
+    internal bool AllowStationaryCandidate { get; init; }
+
     /// <summary>每次开启往返时建议的上限：在给出实测依据前先限制换向频率。</summary>
     public const int MaxRoundTrips = 10;
 
@@ -133,7 +138,8 @@ public sealed record XReciprocationSettings(
     {
         var errors = new List<string>();
         if (!double.IsFinite(MinX.Value) || !double.IsFinite(MaxX.Value)) errors.Add("X 往返范围必须为有限数值。");
-        else if (MinX.Value >= MaxX.Value) errors.Add("X 最小位置必须小于最大位置。");
+        else if (MinX.Value > MaxX.Value || (MinX.Value == MaxX.Value && !AllowStationaryCandidate))
+            errors.Add("X 最小位置必须小于最大位置。");
         // 手动次数始终参与校验（切回手动时必须立即可用）；自动模式下它只是休眠的手动数值，不校验，
         // 也不参与规划——有效次数由自动选择器确定并写进最终计划。
         if (CountMode is XRoundTripCountMode.Manual && RoundTrips is < 1 or > MaxRoundTrips)
@@ -160,8 +166,8 @@ public sealed record XReciprocationSettings(
 }
 
 /// <summary>
-/// 规划时使用的各轴动态参数上限（来自控制器生效的 machine.json 驱动参数，控制器读回优先）。
-/// X 以 mm/s、mm/s² 计，A/B 以 °/s、°/s² 计。
+/// 规划时使用的各轴动态参数上限（控制器 SPEED/ACCEL 读回优先，与软限位同一刷新节奏；
+/// machine.json 驱动参数为离线兜底）。X 以 mm/s、mm/s² 计，A/B 以 °/s、°/s² 计。
 /// </summary>
 public sealed record AxisDynamicLimits(
     double XSpeedMmPerSecond,

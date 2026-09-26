@@ -32,10 +32,17 @@ public sealed class SimulatedMotionController : IMotionController
     /// </summary>
     public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) => axis switch
     {
-        EngineeringAxis.X => new(575, 1000),
-        EngineeringAxis.A => new(180, 360),
-        EngineeringAxis.B => new(180, 360),
+        EngineeringAxis.X => DynamicProfile(575, 1000),
+        EngineeringAxis.A => DynamicProfile(180, 360),
+        EngineeringAxis.B => DynamicProfile(180, 360),
         _ => null
+    };
+
+    private AxisDynamicProfile DynamicProfile(double speed, double accel) => new(speed, accel, FromController: true)
+    {
+        ControllerReadAt = _softLimitsReadAt,
+        ControllerReadAttemptedAt = _softLimitsReadAt,
+        LastControllerReadSucceeded = _softLimitsReadAt is null ? null : true
     };
 
     /// <summary>How often the app re-read the limits from this controller; used to prove the read happens.</summary>

@@ -30,9 +30,13 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private bool _streamingStarted;
     private int _lastSubmittedIndex = -1;
     private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
+    private readonly Dictionary<EngineeringAxis, (double Speed, double Accel)> _controllerDynamicProfiles = [];
     private DateTimeOffset? _lastSoftLimitReadAt;
     private DateTimeOffset? _lastSoftLimitReadAttemptedAt;
     private bool? _lastSoftLimitReadSucceeded;
+    private DateTimeOffset? _lastDynamicReadAt;
+    private DateTimeOffset? _lastDynamicReadAttemptedAt;
+    private bool? _lastDynamicReadSucceeded;
     private readonly HashSet<EngineeringAxis> _confirmedDriveHoming = [];
 
     /// <summary>
@@ -733,14 +737,31 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     }
 
     /// <summary>
-    /// Reports the drive speed/acceleration profile currently in force for the axis (machine.json values as
-    /// applied to the controller), in the axis's own engineering unit. Planning reuses this source to verify
-    /// per-axis dynamic constraints instead of assuming separate numbers.
+    /// Reports the drive speed/acceleration profile currently in force for the axis, in the axis's own
+    /// engineering unit. The controller's own SPEED/ACCEL registers are the authority (refreshed on connect
+    /// and together with the soft limits); the machine.json configuration is only the offline fallback.
+    /// Planning reuses this source to verify per-axis dynamic constraints instead of assuming separate numbers.
     /// </summary>
     public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis)
     {
         var drive = _options.Engineering?.ForAxis(axis).Drive;
-        return drive is null ? null : new(drive.Speed, drive.Accel);
+        if (_controllerDynamicProfiles.TryGetValue(axis, out var controller))
+            return new(controller.Speed, controller.Accel, FromController: true)
+            {
+                ControllerReadAt = _lastDynamicReadAt,
+                ControllerReadAttemptedAt = _lastDynamicReadAttemptedAt,
+                LastControllerReadSucceeded = _lastDynamicReadSucceeded,
+                ConfiguredSpeed = drive?.Speed,
+                ConfiguredAccel = drive?.Accel
+            };
+        return drive is null ? null : new(drive.Speed, drive.Accel)
+        {
+            ControllerReadAt = _lastDynamicReadAt,
+            ControllerReadAttemptedAt = _lastDynamicReadAttemptedAt,
+            LastControllerReadSucceeded = _lastDynamicReadSucceeded,
+            ConfiguredSpeed = drive.Speed,
+            ConfiguredAccel = drive.Accel
+        };
     }
 
     /// <summary>
@@ -783,8 +804,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         drive is { ForwardSoftLimit: not 0, ReverseSoftLimit: not 0 } && drive.ForwardSoftLimit > drive.ReverseSoftLimit;
 
     /// <summary>
-    /// Reads FS_LIMIT / RS_LIMIT for the three axes. A read that does not answer leaves the previous values
-    /// (or the configuration) in force instead of inventing a limit.
+    /// Reads FS_LIMIT / RS_LIMIT and the drive SPEED / ACCEL registers for the three axes. A read that does
+    /// not answer leaves the previous values (or the configuration) in force instead of inventing a limit;
+    /// the two groups refresh independently and the result is true only when both succeeded.
     /// </summary>
     public async Task<bool> RefreshSoftLimitsAsync(CancellationToken cancellationToken)
     {
@@ -792,7 +814,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         try
         {
             EnsureConnected();
-            return ReadSoftLimitsCore();
+            return ReadSoftLimitsCore() & ReadDynamicProfilesCore();
         }
         finally { _gate.Release(); }
     }
@@ -818,6 +840,34 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         foreach (var (axis, limits) in read) _controllerSoftLimits[axis] = limits;
         _lastSoftLimitReadAt = attemptedAt;
         _lastSoftLimitReadSucceeded = true;
+        return true;
+    }
+
+    /// <summary>
+    /// Reads the drive SPEED / ACCEL registers per axis — the values ApplyAxisProfile writes, in the axis's
+    /// engineering unit. Any unanswered query keeps the previous controller values — or, before the first
+    /// successful read, the configuration — in force instead of inventing a profile.
+    /// </summary>
+    private bool ReadDynamicProfilesCore()
+    {
+        var attemptedAt = DateTimeOffset.Now;
+        _lastDynamicReadAttemptedAt = attemptedAt;
+        var read = new Dictionary<EngineeringAxis, (double Speed, double Accel)>();
+        foreach (var axis in ConfiguredMotionAxes())
+        {
+            var number = AxisNumber(axis);
+            if (!TryQueryAxisValue($"?SPEED({number})", out var speed) || speed <= 0 ||
+                !TryQueryAxisValue($"?ACCEL({number})", out var accel) || accel <= 0)
+            {
+                _lastDynamicReadSucceeded = false;
+                return false;
+            }
+            read[axis] = (speed, accel);
+        }
+        _controllerDynamicProfiles.Clear();
+        foreach (var (axis, profile) in read) _controllerDynamicProfiles[axis] = profile;
+        _lastDynamicReadAt = attemptedAt;
+        _lastDynamicReadSucceeded = true;
         return true;
     }
 
@@ -888,9 +938,10 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         try
         {
             SetLaserImmediately(false);
-            // Soft limits are read from the controller on every connect: RTSys owns them there, and the
-            // configuration file only carries the offline fallback.
+            // Soft limits and drive speed/acceleration are read from the controller on every connect: RTSys
+            // owns them there, and the configuration file only carries the offline fallback.
             ReadSoftLimitsCore();
+            ReadDynamicProfilesCore();
             RestoreHomingFromTableUnsafe();
             return Identity();
         }

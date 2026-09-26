@@ -260,6 +260,9 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     /// </summary>
     public AxisMotionLimits? TryGetMotionLimits(EngineeringAxis axis) => controller.TryGetAxisMotionLimits(axis);
 
+    /// <summary>轴动态参数（速度/加速度）的只读视图，供界面显示值来源；规划核验共用同一来源。</summary>
+    public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) => controller.TryGetDynamicProfile(axis);
+
     /// <summary>The most recent hold-to-run outcome, so the UI can report why it ended (no event payload bookkeeping).</summary>
     public HoldMotionStop? LastHoldStop { get; private set; }
 

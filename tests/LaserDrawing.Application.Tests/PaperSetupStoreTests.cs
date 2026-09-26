@@ -48,7 +48,7 @@ public sealed class PaperSetupStoreTests
     {
         Assert.True(PaperSetupConfiguration.Default.XRoundTripCountAuto);
         Assert.Equal("1", PaperSetupConfiguration.Default.XRoundTrips);
-        // 目标周期是自动模式的节奏偏好，随包默认 15 秒，操作员页可改并持久化。
+        // 目标周期是自动模式的节奏偏好，随包默认 15 秒，设备工程师页可改并持久化。
         Assert.Equal("15", PaperSetupConfiguration.Default.XRoundTripTargetPeriod);
     }
 

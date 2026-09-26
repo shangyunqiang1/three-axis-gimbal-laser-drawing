@@ -3,7 +3,8 @@ using System.Text.Json;
 
 namespace LaserDrawing.App;
 
-public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecipeName, IReadOnlyList<RecipeCard> Recipes)
+public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecipeName, IReadOnlyList<RecipeCard> Recipes,
+    bool PrioritizeDrawingSpeed = false)
 {
     public static RecipeConfiguration Default { get; } = new(
         1,

@@ -1154,15 +1154,16 @@ public sealed class MainWindowViewModelTests
 
             await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
             Assert.Single(viewModel.CustomPatterns);
-            Assert.False(viewModel.CanSaveCustomPattern);
-            Assert.Contains(Path.GetFileName(path), viewModel.CustomPatternSaveBlocker);
-            Assert.Contains("内容相同", viewModel.CustomPatternSaveBlocker);
+            // 重复内容不再自动提示：按钮保持可按，按下保存后才出现解释。
+            Assert.True(viewModel.CanSaveCustomPattern);
+            Assert.Null(viewModel.CustomPatternSaveBlocker);
 
-            // The same content is already stored, so the command is refused rather than duplicated.
-            Assert.False(((AsyncCommand)viewModel.SaveCustomPatternCommand).CanExecute(null));
+            // The same content is already stored, so pressing save explains instead of duplicating.
             await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
 
             Assert.Single(viewModel.CustomPatterns);
+            Assert.Contains(Path.GetFileName(path), viewModel.CustomPatternSaveBlocker);
+            Assert.Contains("内容相同", viewModel.CustomPatternSaveBlocker);
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
@@ -1190,10 +1191,13 @@ public sealed class MainWindowViewModelTests
             viewModel.SelectCustomPatternCommand.Execute(Assert.Single(viewModel.CustomPatterns));
 
             // Saving a library entry back into the library is pointless, but that is not the operator picking a
-            // file that duplicates one: the panel has to say where the pattern came from.
-            Assert.False(viewModel.CanSaveCustomPattern);
-            Assert.DoesNotContain("内容相同", viewModel.CustomPatternSaveBlocker);
+            // file that duplicates one: the explanation is withheld until the operator presses save.
+            Assert.True(viewModel.CanSaveCustomPattern);
+            Assert.Null(viewModel.CustomPatternSaveBlocker);
+            await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
+            Assert.Single(viewModel.CustomPatterns);
             Assert.Contains("图案库", viewModel.CustomPatternSaveBlocker);
+            Assert.Contains("无需重复保存", viewModel.CustomPatternSaveBlocker);
             // The status line describes what is loaded now rather than leaving the previous import on screen.
             Assert.Contains("saved-cat.dxf", viewModel.ImportStatus);
             Assert.DoesNotContain(Path.GetFileName(path), viewModel.ImportStatus);

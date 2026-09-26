@@ -85,6 +85,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _xRoundTripTargetPeriod = "15";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
+    private bool _prioritizeDrawingSpeed;
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
     private bool _canStart, _hasPrechecked;
@@ -99,6 +100,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     private ArtworkDocument? _customArtwork;
     /// <summary>Whether the loaded artwork came from the pattern library rather than from an imported file.</summary>
     private bool _customArtworkFromLibrary;
+    /// <summary>Set only when the operator presses save on an unsaveable pattern; cleared on any pattern switch.</summary>
+    private string? _customPatternSaveHint;
     private readonly ICustomPatternStore? _customPatternStore;
     private readonly AutoConnectRunner? _autoConnect;
     private readonly IBatchPlaylistStore? _batchPlaylistStore;
@@ -200,6 +203,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             new("snowflake", "雪花", "演示", Snowflake())
         ];
         var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
+        _prioritizeDrawingSpeed = loadedRecipes.PrioritizeDrawingSpeed;
         Recipes = loadedRecipes.Recipes.ToArray();
         SelectedPattern = Patterns[0];
         var initialRecipe = Recipes.FirstOrDefault(recipe => recipe.Name == loadedRecipes.SelectedRecipeName) ?? Recipes[0];
@@ -219,6 +223,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             CancelPendingImport();
             SelectedPattern = pattern;
             PatternSource = "内置图案";
+            SetCustomPatternSaveHint(null);
             ApplyRecipe(pattern.Recipe);
             CurrentStep = 1;
         });
@@ -486,6 +491,16 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(IsXRoundTripTargetPeriodInputEnabled));
     }
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
+
+    public bool PrioritizeDrawingSpeed
+    {
+        get => _prioritizeDrawingSpeed;
+        internal set
+        {
+            if (!Set(ref _prioritizeDrawingSpeed, value)) return;
+            InvalidatePrecheck();
+        }
+    }
     public string DrawingSpeed
     {
         get => _drawingSpeed;
@@ -593,26 +608,24 @@ public sealed class OperatorViewModel : ObservableViewModel
     public IReadOnlyList<string> ImportIssues => _customArtwork?.Issues.Select(issue => $"[{issue.Code}] {issue.Message}").ToArray() ?? [];
     public IReadOnlyList<SavedPatternCard> CustomPatterns => _customPatterns;
     public SavedPatternCard? SelectedCustomPattern { get => _selectedCustomPattern; private set => Set(ref _selectedCustomPattern, value); }
+    // 来自图案库或内容重复的图案也保持保存按钮可按：提示只在按下保存后出现，不在选中/导入时自动显示。
     public bool CanSaveCustomPattern
     {
         get
         {
-            if (_customPatternStore is null || _customArtworkFromLibrary || _customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return false;
-            return !_customPatterns.Any(card => string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
+            if (_customPatternStore is null || _customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return false;
+            return true;
         }
     }
-    /// <summary>Explains a disabled save action: either the pattern is already stored, or it came from the library.</summary>
-    public string? CustomPatternSaveBlocker
+    /// <summary>Explains a refused save attempt; empty until the operator presses save, cleared when the pattern changes.</summary>
+    public string? CustomPatternSaveBlocker => _customPatternStore is null ? "当前运行未配置图案库存储位置。" : _customPatternSaveHint;
+
+    private void SetCustomPatternSaveHint(string? hint)
     {
-        get
-        {
-            if (_customPatternStore is null) return "当前运行未配置图案库存储位置。";
-            if (_customArtwork is not { IsUsable: true } artwork || artwork.Source is null) return null;
-            if (_customArtworkFromLibrary) return "当前图案来自图案库，无需重复保存。";
-            var existing = _customPatterns.FirstOrDefault(card =>
-                string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
-            return existing is null ? null : $"当前文件与已保存的“{existing.Name}”内容相同，已避免重复保存。";
-        }
+        if (string.Equals(_customPatternSaveHint, hint, StringComparison.Ordinal)) return;
+        _customPatternSaveHint = hint;
+        OnPropertyChanged(nameof(CustomPatternSaveBlocker));
+        NotifyCommandState();
     }
     public string CustomPatternLibraryStatus => _customPatternStore is null
         ? "当前运行未配置图案库存储位置。"
@@ -718,6 +731,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             _importCancellation = null;
             _customArtwork = artwork;
             _customArtworkFromLibrary = false;
+            SetCustomPatternSaveHint(null);
             PatternSource = "自定义图案";
             UpdatePreview(CurrentArtwork());
             NotifyArtworkProperties();
@@ -764,7 +778,19 @@ public sealed class OperatorViewModel : ObservableViewModel
             var artwork = _customArtwork;
             if (artwork is null || !artwork.IsUsable || artwork.Source is null || artwork.TessellationOptions is null)
                 throw new InvalidOperationException("请先导入一份可用的 DXF 图案。");
-            if (!CanSaveCustomPattern) throw new InvalidOperationException($"“{artwork.SourceName}”已在图案库中。");
+            // The save button stays enabled for these cases; pressing save is what surfaces the explanation.
+            if (_customArtworkFromLibrary)
+            {
+                SetCustomPatternSaveHint("当前图案来自图案库，无需重复保存。");
+                return;
+            }
+            var existing = _customPatterns.FirstOrDefault(card =>
+                string.Equals(card.SourceHash, artwork.Source.Sha256, StringComparison.Ordinal));
+            if (existing is not null)
+            {
+                SetCustomPatternSaveHint($"当前文件与已保存的“{existing.Name}”内容相同，已避免重复保存。");
+                return;
+            }
 
             var saved = new SavedPattern(
                 Guid.NewGuid().ToString("N"),
@@ -793,6 +819,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         // the stored contours only avoid re-parsing until then.
         _customArtwork = SavedPatternArtwork(saved);
         _customArtworkFromLibrary = true;
+        SetCustomPatternSaveHint(null);
         PatternSource = "自定义图案";
         UpdatePreview(CurrentArtwork());
         NotifyArtworkProperties();
@@ -815,6 +842,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             _customPatternStore.Save(new CustomPatternLibrary(CustomPatternLibrary.CurrentSchemaVersion, updated));
             _savedPatterns = updated;
             SelectedCustomPattern = null;
+            SetCustomPatternSaveHint(null);
             if (_customArtwork?.Source is { } source && string.Equals(source.Sha256, card.SourceHash, StringComparison.Ordinal))
             {
                 _customArtwork = null;
@@ -1512,7 +1540,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// </summary>
     private XReciprocationSettings BuildXReciprocation()
     {
-        if (!XReciprocationEnabled) return new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1);
+        if (!XReciprocationEnabled) return new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1)
+            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed };
         var minX = Parse(XMinPosition);
         var maxX = Parse(XMaxPosition);
         var roundTrips = 1;
@@ -1528,7 +1557,8 @@ public sealed class OperatorViewModel : ObservableViewModel
                 $"自动往返的目标周期必须是 {PaperSetupConfiguration.MinTargetPeriodSeconds:0.#}–{PaperSetupConfiguration.MaxTargetPeriodSeconds:0.#} 秒之间的数值。");
         var settings = new XReciprocationSettings(XReciprocationEnabled, new(minX), new(maxX), roundTrips,
             CountMode: IsXRoundTripAuto ? XRoundTripCountMode.Auto : XRoundTripCountMode.Manual,
-            AutoStrategy: IsXRoundTripAuto ? new XRoundTripAutoStrategy(targetPeriod) : null);
+            AutoStrategy: IsXRoundTripAuto ? new XRoundTripAutoStrategy(targetPeriod) : null)
+            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed };
         var errors = settings.Validate();
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         return settings;
@@ -1540,6 +1570,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// </summary>
     private static string DescribePlanX(PlanSnapshot plan)
     {
+        if (plan.DrawingSpeedPriority is { } priority) return priority.Reason;
         if (plan.XReciprocation is not { } reciprocation) return "X 固定为 Xc，";
         var slowdown = reciprocation.SpeedScale < 1 ? $"（为满足轴动态参数已同步降速至 {reciprocation.SpeedScale:P0}）" : "";
         if (plan.AutoSelection is { } selection)
@@ -1548,7 +1579,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     }
 
     /// <summary>批量预检中单张图的次数描述：列表与摘要按图对应，不互相代表。</summary>
-    private static string DescribeBatchPlanCount(PlanSnapshot plan) => plan.AutoSelection is { } selection
+    private static string DescribeBatchPlanCount(PlanSnapshot plan) => plan.DrawingSpeedPriority is { } priority
+        ? priority.Reason
+        : plan.AutoSelection is { } selection
         ? $"自动 {plan.XReciprocation!.RoundTrips} 次"
         : plan.XReciprocation is { } reciprocation ? $"手动 {reciprocation.RoundTrips} 次" : "X 固定";
 
@@ -1611,7 +1644,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
-        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray());
+        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed);
     }
 
     private void ApplyRecipe(string name)

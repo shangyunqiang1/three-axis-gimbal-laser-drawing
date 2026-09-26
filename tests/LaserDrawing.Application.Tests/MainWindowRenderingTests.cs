@@ -257,6 +257,14 @@ public sealed class MainWindowRenderingTests
                 root.Arrange(new Rect(0, 0, 1440, 920));
                 root.UpdateLayout();
 
+                // X 往返输入已移至设备工程师页“工艺配方”页签：先按操作员完成首次布局，再切角色并选中
+                // 该页签，让工程师页内容真正进入视觉树；操作员页折叠后其视觉树仍然保留。
+                vm.CurrentRole = "设备工程师";
+                vm.Engineer.EngineerTab = "工艺配方";
+                root.Measure(new Size(1440, 920));
+                root.Arrange(new Rect(0, 0, 1440, 920));
+                root.UpdateLayout();
+
                 var expectedInputs = new Dictionary<string, (string Name, string BindingPath)>
                 {
                     ["PaperDistanceInput"] = ("纸面距离", "Operator.PaperDistance"),
@@ -310,7 +318,8 @@ public sealed class MainWindowRenderingTests
                 Assert.Equal("Operator.IsXRoundTripTargetPeriodInputEnabled", periodIsEnabled.Path?.Path);
 
 
-                // 界面顺序：Xc 之后是往返开关，随后是 X 范围、次数模式选择器与手动次数输入。
+                // 界面顺序：操作员页 Xc 之后是往返开关；X 范围、次数模式选择器与手动次数输入
+                // 位于设备工程师页（树中更靠后），但相对顺序保持：范围 → 次数模式 → 手动次数。
                 var tree = Descendants(root).ToArray();
                 var toggleTreeIndex = Array.IndexOf(tree, toggle);
                 var minXTreeIndex = Array.IndexOf(tree,
@@ -318,7 +327,7 @@ public sealed class MainWindowRenderingTests
                 var centerTreeIndex = Array.IndexOf(tree,
                     tree.OfType<TextBox>().First(input => AutomationProperties.GetAutomationId(input) == "PaperCenterXInput"));
                 Assert.True(centerTreeIndex < toggleTreeIndex && toggleTreeIndex < minXTreeIndex,
-                    "往返开关必须位于 Xc 与 X 范围输入之间");
+                    "往返开关必须位于 Xc 之后、X 范围输入之前");
                 var modeSelectorTreeIndex = Array.IndexOf(tree, modeSelector);
                 var roundTripsTreeIndex = Array.IndexOf(tree, roundTripsInput.Input);
                 var maxXTreeIndex = Array.IndexOf(tree,
@@ -526,7 +535,8 @@ public sealed class MainWindowRenderingTests
 
                     Assert.True(Descendants(root).OfType<Button>()
                         .Single(button => button.Content?.ToString() == "删除所选图案").IsEnabled);
-                    Assert.False(Descendants(root).OfType<Button>()
+                    // 库图案不自动显示“无需重复保存”：保存按钮保持可按，按下保存才出现提示。
+                    Assert.True(Descendants(root).OfType<Button>()
                         .Single(button => button.Content?.ToString() == "保存到图案库").IsEnabled);
 
                     var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
@@ -761,6 +771,8 @@ public sealed class MainWindowRenderingTests
     [InlineData("轴状态", "真实控制器快照", 1160, 720)]
     [InlineData("轴参数", "只读轴参数", 1440, 920)]
     [InlineData("轴参数", "只读轴参数", 1160, 720)]
+    [InlineData("轴参数", "轴动态参数（驱动速度 / 加速度）", 1440, 920)]
+    [InlineData("轴参数", "轴动态参数（驱动速度 / 加速度）", 1160, 720)]
     [InlineData("伺服回零", "伺服本身回零", 1440, 920)]
     [InlineData("伺服回零", "伺服本身回零", 1160, 720)]
     [InlineData("手动动作", "按住式点动与定位", 1440, 920)]
@@ -791,6 +803,17 @@ public sealed class MainWindowRenderingTests
 
                 Assert.Single(Descendants(root).OfType<TabItem>(), item => item.IsSelected && item.Header?.ToString() == tabName);
                 Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == marker);
+                if (tabName == "工艺配方")
+                {
+                    var toggle = Descendants(root).OfType<CheckBox>().Single(box =>
+                        AutomationProperties.GetAutomationId(box) == "DrawingSpeedPriorityToggle");
+                    Assert.True(toggle.IsEnabled);
+                    Assert.False(toggle.IsChecked);
+                    toggle.IsChecked = true;
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    toggle.IsChecked = false;
+                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                }
                 if (tabName == "伺服回零")
                 {
                     var homeButtons = Descendants(root).OfType<Button>()
