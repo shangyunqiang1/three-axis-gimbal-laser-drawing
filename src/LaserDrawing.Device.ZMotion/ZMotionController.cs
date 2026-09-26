@@ -9,7 +9,7 @@ namespace LaserDrawing.Device.ZMotion;
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
 /// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController, IStreamingMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IJogDirectionConfigurationApplier, IAxisEnableController
+public sealed class ZMotionController : IMotionController, IStreamingMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IJogDirectionConfigurationApplier, IAxisEnableController, IStandbyPositioningController
 {
     private const int SoftLimitStatusMask = 0x200 | 0x400;
     private const int PausedStatusMask = 0x800000;
@@ -718,7 +718,11 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     /// hold-to-run: the caller owns the release, so the move must be stopped by <see cref="StopAxisAsync"/>.
     /// The configured homing path must report completion, so positioning cannot start on an unhomed axis.
     /// </summary>
-    public async Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken)
+    public async Task MoveAxisToAsync(EngineeringAxis axis, double position, CancellationToken cancellationToken) =>
+        await MoveAxisToAsync(axis, position, null, keepLaserState: false, cancellationToken);
+
+    /// <inheritdoc cref="IStandbyPositioningController"/>
+    public async Task MoveAxisToAsync(EngineeringAxis axis, double position, double? speed, bool keepLaserState, CancellationToken cancellationToken)
     {
         var target = (float)position;
         if (!float.IsFinite(target)) throw new ArgumentOutOfRangeException(nameof(position), "目标坐标必须是有效的有限数值。");
@@ -726,14 +730,33 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         try
         {
             EnsureConnected();
-            var profile = _options.RequireJogProfile(axis);
+            var jog = _options.RequireJogProfile(axis);
+            var velocity = ResolvePositioningSpeed(axis, jog, speed);
             EnsureHomedForPositioning(axis);
-            EnsureEngineeringIdle();
+            EnsureEngineeringIdle(keepLaserState);
             var axisNumber = AxisNumber(axis);
-            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, profile.Speed));
+            Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, velocity));
             Check("ZAux_Direct_Single_MoveAbs", _native.SingleMoveAbs(_handle, axisNumber, target));
         }
         finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// 待机定位速度：X 轴直接采用配方待机动作速度（null 时沿用点动速度）；A/B 轴按各自点动速度与
+    /// X 点动速度的配置比例缩放，保持既有定位的轴间节奏，最后都以该轴驱动速度上限封顶，
+    /// 避免待机动作速度设得过大时向驱动下发超过整定能力的速度。
+    /// </summary>
+    private float ResolvePositioningSpeed(EngineeringAxis axis, AxisJogProfile jog, double? speed)
+    {
+        if (speed is not { } requested) return jog.Speed;
+        if (!double.IsFinite(requested) || requested <= 0)
+            throw new ArgumentOutOfRangeException(nameof(speed), "待机动作速度必须是大于 0 的有限数值。");
+        double scaled = requested;
+        if (axis is not EngineeringAxis.X && _options.Engineering?.X?.Jog?.Speed is { } xJog && xJog > 0)
+            scaled = requested * jog.Speed / xJog;
+        var drive = _options.Engineering?.ForAxis(axis).Drive;
+        if (drive is { Speed: > 0 } limit) scaled = Math.Min(scaled, limit.Speed);
+        return (float)scaled;
     }
 
     /// <summary>
@@ -1097,8 +1120,15 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         EngineeringAxis.B => _options.BAxis,
         _ => throw new ArgumentOutOfRangeException(nameof(axis))
     };
-    private void EnsureEngineeringIdle()
-    {        SetLaserImmediately(false);
+    /// <summary>
+    /// 工程动作前的静止确认。默认先强制关光（手动激光绝不能在无人看管的工程动作中保持输出）；
+    /// keepLaserState 为 true 时（手动激光开启期间的空走定位）跳过关光，只确认三轴静止与缓冲状态，
+    /// TTL 由协调器的手动激光会话继续看护。
+    /// </summary>
+    private void EnsureEngineeringIdle(bool keepLaserState = false)
+    {
+        if (!keepLaserState)
+            SetLaserImmediately(false);
         var x = ReadAxisTelemetry(_options.XAxis);
         var a = ReadAxisTelemetry(_options.AAxis);
         var b = ReadAxisTelemetry(_options.BAxis);

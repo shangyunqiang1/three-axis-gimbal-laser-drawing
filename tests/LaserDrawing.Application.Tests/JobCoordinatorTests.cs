@@ -797,6 +797,64 @@ public class JobCoordinatorTests
         Assert.Contains("模拟控制器不支持", error.Message);
     }
 
+    [Fact]
+    public async Task Move_axes_to_position_stays_allowed_with_the_manual_laser_on_and_keeps_the_beam()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StartManualLaserTestAsync(CancellationToken.None);
+        Assert.True(coordinator.IsManualLaserTestActive);
+
+        await coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+        {
+            [EngineeringAxis.X] = 10,
+            [EngineeringAxis.A] = -5,
+            [EngineeringAxis.B] = 3
+        }, "测试定位", CancellationToken.None, standbySpeedMmPerSecond: 300);
+
+        // 手动激光开启期间定位被放行：不强制关光，速度与保持出光标记逐轴下发，会话不被结束。
+        Assert.Equal([300d, 300d, 300d], controller.RapidMoves.Select(move => move.Speed));
+        Assert.All(controller.RapidMoves, move => Assert.True(move.KeepLaser));
+        Assert.Equal(0, controller.LaserOffCalls);
+        Assert.True(coordinator.IsManualLaserTestActive);
+        Assert.Equal(OutputState.On, coordinator.LatestSnapshot?.Laser);
+    }
+
+    [Fact]
+    public async Task Move_axes_to_position_without_a_manual_laser_still_forces_the_laser_off_and_forwards_the_speed()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+        {
+            [EngineeringAxis.X] = 10,
+            [EngineeringAxis.A] = -5,
+            [EngineeringAxis.B] = 3
+        }, "测试定位", CancellationToken.None, standbySpeedMmPerSecond: 300);
+
+        Assert.Equal(1, controller.LaserOffCalls);
+        Assert.All(controller.RapidMoves, move => Assert.False(move.KeepLaser));
+        Assert.All(controller.RapidMoves, move => Assert.Equal(300d, move.Speed));
+    }
+
+    [Fact]
+    public async Task Manual_laser_still_blocks_homing_while_positioning_is_allowed()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await coordinator.StartManualLaserTestAsync(CancellationToken.None);
+
+        var homing = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.StartHomingAsync(EngineeringAxis.X, CancellationToken.None));
+        Assert.Contains("手动激光输出已开启", homing.Message);
+        // 定位放行不代表其余工程动作放行：回零仍然要求先关光。
+        Assert.Equal(0, controller.LaserOffCalls);
+    }
+
     private static PaperSetup Setup() => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     private static PlanSnapshot Plan(params BufferBlock[] blocks) => new("test", "hash", blocks, TimeSpan.Zero);

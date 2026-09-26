@@ -204,7 +204,10 @@ public sealed class EngineerViewModel : ObservableViewModel
         "工艺配方" =>
         [
             new("当前配方", _owner.Operator.SelectedRecipeName, _owner.Operator.CurrentRecipe.Version),
-            new("绘制速度", $"{_owner.Operator.DrawingSpeed} mm/s", "实际进入轨迹估时和预检"),
+            new("画直线速度", $"{_owner.Operator.DrawingSpeed} mm/s", "直线绘制段巡航；实际进入轨迹估时和预检"),
+            new("画曲线速度", $"{_owner.Operator.CurveSpeed} mm/s", "已知圆/圆弧/椭圆绘制段巡航"),
+            new("空走速度", $"{_owner.Operator.RapidSpeed} mm/s", "轮廓间关激光定位空移"),
+            new("待机动作速度", $"{_owner.Operator.StandbySpeed} mm/s", "去待机/回待机空移与到待机/打包定位"),
             new("线段容差", $"{_owner.Operator.SegmentTolerance} mm", "实际进入预检"),
             new("直线加减速度", $"{_owner.Operator.CornerAcceleration} mm/s²", "路径切向加减速前瞻"),
             new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²", "按半径限制已知曲线速度"),

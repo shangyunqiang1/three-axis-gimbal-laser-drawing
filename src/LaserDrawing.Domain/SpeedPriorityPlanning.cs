@@ -38,9 +38,14 @@ public sealed partial class TrajectoryPlanner
                 CountMode = XRoundTripCountMode.Manual, AutoStrategy = null, AllowStationaryCandidate = count == 0
             };
             // 时间伸缩：速度 ×k、加速度 ×k²，保持原纸面拐角模型且确实可降低角加速度。
+            // 曲线速度、空走速度与待机动作速度同样按 k 缩放；null（沿用下级速度）保持 null，
+            // 由缩放后的下级速度兜底。
             var adjusted = recipe with
             {
                 DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * scale,
+                CurveSpeedMmPerSecond = recipe.CurveSpeedMmPerSecond is { } curveSpeed ? curveSpeed * scale : null,
+                RapidSpeedMmPerSecond = recipe.RapidSpeedMmPerSecond is { } rapidSpeed ? rapidSpeed * scale : null,
+                StandbySpeedMmPerSecond = recipe.StandbySpeedMmPerSecond is { } standbySpeed ? standbySpeed * scale : null,
                 CornerAccelerationMmPerSecondSquared = recipe.CornerAccelerationMmPerSecondSquared * scale * scale,
                 CurveCentripetalAccelerationMmPerSecondSquared =
                     recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * scale * scale
@@ -135,12 +140,12 @@ public sealed partial class TrajectoryPlanner
                 (!recipe.PreserveCorners || !MustStopAtCorner(drawing[i - 1].Segment, s)))
             {
                 var p = drawing[i - 1].Segment;
-                // 已知曲线使用局部巡航上限；否则仍保守按设定速度核验。
+                // 已知曲线使用局部巡航上限；否则按直线/曲线速度中较大者保守核验。
                 var curvatureSpeed = recipe.PreserveCorners && p.End.IncomingCurveRadiusMm is not null &&
                     s.End.IncomingCurveRadiusMm is not null
                     ? Math.Max(profile.CruiseSpeed / mapping,
                         commands[p.CommandIndex].SpeedProfile!.CruiseSpeed / (p.AxisLength / p.PaperLength))
-                    : recipe.DrawingSpeedMmPerSecond;
+                    : Math.Max(recipe.DrawingSpeedMmPerSecond, recipe.EffectiveCurveSpeedMmPerSecond);
                 var factor = curvatureSpeed * curvatureSpeed / ((s.PaperLength + p.PaperLength) / 2);
                 aCurve = factor * Math.Abs(aSlope - (p.EndAxes.A.Value - p.StartAxes.A.Value) / p.PaperLength);
                 bCurve = factor * Math.Abs(bSlope - (p.EndAxes.B.Value - p.StartAxes.B.Value) / p.PaperLength);

@@ -956,18 +956,22 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
     /// <summary>
     /// Moves all three axes to one absolute target pose in one action (e.g. the operator's 到待机位置 / 到打包位置).
     /// Same safety premises as hold-to-run positioning — connected, homed, idle, no alarms or soft limits, targets
-    /// inside the margin-trimmed soft range — plus the engineering rejections (batch demo, running job, hold press,
-    /// manual laser output). The laser is forced off first so no manual motion can ever draw; arrival is proven by
-    /// the periodic readback, not by this call returning.
+    /// inside the margin-trimmed soft range — plus the rejections for batch demo, running job and hold press.
+    /// A manual laser session does not block this move: the operator may travel to the standby or packing pose with
+    /// the beam on, so the laser is forced off only when no manual session is active, and the session keeps owning
+    /// the TTL output. <paramref name="standbySpeedMmPerSecond"/> is the recipe standby-action speed; controllers
+    /// that implement <see cref="IStandbyPositioningController"/> use it instead of the commissioning jog speed,
+    /// with the per-axis mapping defined there. Arrival is proven by the periodic readback, not by this call returning.
     /// </summary>
-    public async Task MoveAxesToAsync(IReadOnlyDictionary<EngineeringAxis, double> targets, string actionName, CancellationToken cancellationToken)
+    public async Task MoveAxesToAsync(IReadOnlyDictionary<EngineeringAxis, double> targets, string actionName,
+        CancellationToken cancellationToken, double? standbySpeedMmPerSecond = null)
     {
         ArgumentNullException.ThrowIfNull(targets);
         if (targets.Count == 0) throw new ArgumentException("定位目标为空。", nameof(targets));
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            RejectEngineeringMotionDuringExecution();
+            RejectPositioningDuringBusyState();
             RejectWhileHoldMotionActive(actionName);
             await RefreshAxisLimitsBestEffortAsync(cancellationToken);
             var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
@@ -976,8 +980,11 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 throw new InvalidOperationException("控制器未连接或状态未知，拒绝定位。");
             if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
                 throw new InvalidOperationException("三轴仍在运动，请等待静止后再执行定位。");
-            // 先强制关光再运动：手动定位绝不能拖着亮着的激光在纸面上划线。
-            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            // 手动激光开启时保持出光（这正是该动作的用途：开光观察待机/打包位光斑）；
+            // 无手动会话时保持先关光再运动的兜底，手动定位绝不能意外拖着亮着的激光划线。
+            var keepLaser = IsManualLaserTestActive;
+            if (!keepLaser)
+                await controller.RequestImmediateLaserOffAsync(cancellationToken);
             foreach (var (axis, target) in targets)
             {
                 if (!double.IsFinite(target))
@@ -992,7 +999,12 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                         $"{axis} 轴定位目标 {target:F3} 超出预留 {SoftLimitSafetyMargin:F0} 裕量的软限位安全范围 {reverse:F3}~{forward:F3}，拒绝定位。");
             }
             foreach (var (axis, target) in targets)
-                await controller.MoveAxisToAsync(axis, target, cancellationToken);
+            {
+                if (controller is IStandbyPositioningController standbyPositioning)
+                    await standbyPositioning.MoveAxisToAsync(axis, target, standbySpeedMmPerSecond, keepLaser, cancellationToken);
+                else
+                    await controller.MoveAxisToAsync(axis, target, cancellationToken);
+            }
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
         finally { _gate.Release(); }
@@ -1399,6 +1411,21 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             throw new InvalidOperationException("手动激光输出已开启，无法执行工程轴动作。请先关闭激光并确认 TTL 已关闭。");
         if (HasActiveExecution || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
             throw new InvalidOperationException("作业运行或切换中，拒绝工程轴动作。请先停止作业。" );
+    }
+
+    /// <summary>
+    /// 待机/打包定位的占用检查：与工程动作相比，手动激光开启是明确允许的（开光观察光斑），
+    /// 其余占用状态（批量演示、故障锁定、状态不确定、作业运行或切换中）仍一律拒绝。
+    /// 回零、按住动轴等其余工程动作维持原有联锁，不在本放行范围内。
+    /// </summary>
+    private void RejectPositioningDuringBusyState()
+    {
+        if (_batchDemoActive)
+            throw new InvalidOperationException("批量演示进行中，拒绝手动定位。请先停止批量演示。");
+        if (_connectionUncertain || State == JobState.FaultLocked)
+            throw new InvalidOperationException("控制器处于故障锁定或状态不确定，拒绝手动定位。请先确认激光关闭并重新连接。");
+        if (HasActiveExecution || State is JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping)
+            throw new InvalidOperationException("作业运行或切换中，拒绝手动定位。请先停止作业。" );
     }
 
     private void ClearExecutionPlan()

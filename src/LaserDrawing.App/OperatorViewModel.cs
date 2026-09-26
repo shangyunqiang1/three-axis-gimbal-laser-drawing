@@ -16,7 +16,8 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
     public override string ToString() => $"{Name}，{ContourVertexCount} 个轮廓顶点{(IsClosed ? "（闭合）" : "")}，推荐：{Recipe}";
 }
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration,
-    string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null);
+    string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null,
+    string? CurveSpeed = null, string? RapidSpeed = null, string? StandbySpeed = null);
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -86,7 +87,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _xRoundTripTargetPeriod = "15";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00",
-        _curveCentripetalAcceleration = "700.00";
+        _curveCentripetalAcceleration = "700.00", _curveSpeed = "120.00", _rapidSpeed = "300.00", _standbySpeed = "300.00";
     private bool _prioritizeDrawingSpeed;
     private bool _preserveCorners;
     private string _patternSource = "内置图案", _message = "";
@@ -217,6 +218,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         _maxSegmentLength = initialRecipe.MaxSegmentLength;
         _cornerAcceleration = initialRecipe.CornerAcceleration;
         _curveCentripetalAcceleration = initialRecipe.CurveCentripetalAcceleration ?? initialRecipe.CornerAcceleration;
+        _curveSpeed = initialRecipe.CurveSpeed ?? initialRecipe.DrawingSpeed;
+        _rapidSpeed = initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
+        _standbySpeed = initialRecipe.StandbySpeed ?? initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
         UpdatePreview(SelectedPattern.Points);
         RefreshCustomPatterns();
         RefreshBatchPlaylist();
@@ -572,6 +576,40 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(MotionPlanText));
         }
     }
+    /// <summary>画曲线速度（mm/s）：已知圆/圆弧/椭圆绘制段的巡航上限；空值或无效值在预检中被拒绝。</summary>
+    public string CurveSpeed
+    {
+        get => _curveSpeed;
+        set
+        {
+            if (!Set(ref _curveSpeed, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+            OnPropertyChanged(nameof(MotionPlanText));
+        }
+    }
+    /// <summary>空走速度（mm/s）：计划内轮廓间关激光定位空移的行驶速度。</summary>
+    public string RapidSpeed
+    {
+        get => _rapidSpeed;
+        set
+        {
+            if (!Set(ref _rapidSpeed, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+        }
+    }
+    /// <summary>待机动作速度（mm/s）：开场去待机、收尾回待机空移与到待机/打包位置定位的行驶速度。</summary>
+    public string StandbySpeed
+    {
+        get => _standbySpeed;
+        set
+        {
+            if (!Set(ref _standbySpeed, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+        }
+    }
     public bool CanStart
     {
         get => _canStart;
@@ -731,7 +769,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         _machineOptions?.LaserOnDelayMs ?? 0, _machineOptions?.LaserOffDelayMs ?? 0)
         {
             PreserveCorners = PreserveCorners,
-            CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(CurveCentripetalAcceleration)
+            CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(CurveCentripetalAcceleration),
+            CurveSpeedMmPerSecond = ParseRecipeValue(CurveSpeed),
+            RapidSpeedMmPerSecond = ParseRecipeValue(RapidSpeed),
+            StandbySpeedMmPerSecond = ParseRecipeValue(StandbySpeed)
         };
     public string MotionPlanText
     {
@@ -1073,6 +1114,13 @@ public sealed class OperatorViewModel : ObservableViewModel
             var items = ResolveBatchItems();
             if (items.Count == 0) throw new InvalidOperationException("播放清单中没有可解析的图案，请重新添加。");
 
+            // 激光开启时也允许开始批量演示：先以读回确认结束手动激光会话，再预检与启动。
+            if (!await StopManualLaserBeforeDemoAsync("开始批量演示前自动关闭激光"))
+            {
+                BatchProgressText = Message;
+                return;
+            }
+
             // 批量预检并入演示按钮：清单尚未预检或结果已失效时先逐张预检，未通过则不启动。
             // 已通过的重复播放（同一清单、参数未变）不再重复预检。
             if (!_batchPrecheckPassed)
@@ -1348,9 +1396,35 @@ public sealed class OperatorViewModel : ObservableViewModel
         finally { NotifyDeviceProperties(); }
     }
 
+    /// <summary>
+    /// 开始（批量）演示前自动结束手动激光会话：预检要求 TTL 确认关闭，演示中的开关光由控制器缓冲
+    /// 中的 MOVE_OP 接管，手动输出不能与它并存。返回 false 表示未能确认关闭（协调器已锁定），不启动。
+    /// </summary>
+    private async Task<bool> StopManualLaserBeforeDemoAsync(string reason)
+    {
+        if (!_coordinator.IsManualLaserTestActive) return true;
+        try
+        {
+            await _coordinator.StopManualLaserTestAsync(reason, CancellationToken.None);
+        }
+        catch (Exception error)
+        {
+            Message = $"{reason}未确认：{error.Message}";
+            await RecordAsync("ManualLaserStopFailed", Message);
+            NotifyDeviceProperties();
+            return false;
+        }
+        Message = $"{reason}（控制器读回确认）";
+        NotifyDeviceProperties();
+        return true;
+    }
+
     private async Task StartAsync()
     {
         if (!CanStartDemo) return;
+        // 激光开启时也允许点击演示：先以控制器读回确认结束手动激光会话（预检要求 TTL 关闭，
+        // 演示的门控由控制器缓冲接管），再进入预检与启动。无法确认关光时不启动。
+        if (!await StopManualLaserBeforeDemoAsync("开始演示前自动关闭激光")) return;
         // 预检并入演示按钮：先规划轨迹并核对参数与设备状态，未通过时给出原因且不启动。
         await PrecheckAsync();
         if (!CanStart || _plan is null) return;
@@ -1445,7 +1519,8 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     /// <summary>
     /// 到待机位置：目标位姿由当前纸面参数逆解纸面中心得出（与演示计划的首尾空移腿同一坐标约定），
-    /// 由协调器按已连接、已回零、软限位安全范围与先关光的前提交给控制器执行。
+    /// 由协调器按已连接、已回零与软限位安全范围交给控制器执行，行驶速度取配方待机动作速度。手动激光
+    /// 开启时同样可执行且保持出光，便于开光观察待机位光斑；无手动会话时仍先关光再动。
     /// </summary>
     private async Task MoveToStandbyAsync()
     {
@@ -1454,13 +1529,14 @@ public sealed class OperatorViewModel : ObservableViewModel
             var standby = _preparation.ComputeStandbyPose(BuildSetup());
             if (!standby.IsSuccess) throw new InvalidOperationException(standby.Error ?? "无法计算待机位。");
             var pose = standby.Value!;
+            var standbySpeed = RequireStandbySpeed();
             await _coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
             {
                 [EngineeringAxis.X] = pose.X.Value,
                 [EngineeringAxis.A] = pose.A.Value,
                 [EngineeringAxis.B] = pose.B.Value
-            }, "移动到待机位置", CancellationToken.None);
-            Message = $"已下发待机位定位：X {pose.X.Value:F2} mm · A {pose.A.Value:F2}° · B {pose.B.Value:F2}°；光斑对准纸面中心，到位状态以控制器读回为准。";
+            }, "移动到待机位置", CancellationToken.None, standbySpeed);
+            Message = $"已下发待机位定位：X {pose.X.Value:F2} mm · A {pose.A.Value:F2}° · B {pose.B.Value:F2}°；待机动作速度 {standbySpeed:F2} mm/s，光斑对准纸面中心，到位状态以控制器读回为准。";
             await RecordAsync("StandbyPositioning", Message);
         }
         catch (Exception error)
@@ -1471,20 +1547,21 @@ public sealed class OperatorViewModel : ObservableViewModel
         finally { NotifyDeviceProperties(); }
     }
 
-    /// <summary>到打包位置：目标来自设备工程师维护的 machine.json 配置，三个分量缺一不可。</summary>
+    /// <summary>到打包位置：目标来自设备工程师维护的 machine.json 配置，三个分量缺一不可；行驶速度取配方待机动作速度。</summary>
     private async Task MoveToPackingPositionAsync()
     {
         try
         {
             if (_machineOptions is not { PackingPositionX: { } x, PackingPositionA: { } a, PackingPositionB: { } b })
                 throw new InvalidOperationException("打包位置未配置：请由设备工程师在工程页“手动动作”中设置并保存。");
+            var standbySpeed = RequireStandbySpeed();
             await _coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
             {
                 [EngineeringAxis.X] = x,
                 [EngineeringAxis.A] = a,
                 [EngineeringAxis.B] = b
-            }, "移动到打包位置", CancellationToken.None);
-            Message = $"已下发打包位定位：X {x:F2} mm · A {a:F2}° · B {b:F2}°；到位状态以控制器读回为准。";
+            }, "移动到打包位置", CancellationToken.None, standbySpeed);
+            Message = $"已下发打包位定位：X {x:F2} mm · A {a:F2}° · B {b:F2}°；待机动作速度 {standbySpeed:F2} mm/s，到位状态以控制器读回为准。";
             await RecordAsync("PackingPositioning", Message);
         }
         catch (Exception error)
@@ -1495,12 +1572,21 @@ public sealed class OperatorViewModel : ObservableViewModel
         finally { NotifyDeviceProperties(); }
     }
 
+    /// <summary>待机动作速度必须可用：无效输入在动作入口就拒绝，而不是到控制器层才失败。</summary>
+    private double RequireStandbySpeed()
+    {
+        var standby = ParseRecipeValue(StandbySpeed);
+        if (!double.IsFinite(standby) || standby <= 0)
+            throw new InvalidOperationException("待机动作速度无效：请在工程页“工艺配方”中填写大于 0 的待机动作速度（mm/s）。");
+        return standby;
+    }
+
     private async Task LaserOnAsync()
     {
         try
         {
             await _coordinator.StartManualLaserTestAsync(CancellationToken.None);
-            Message = "激光输出已开启（控制器读回确认）；演示与工程动作在其开启期间被拒绝，请用「关闭激光」恢复。";
+            Message = "激光输出已开启（控制器读回确认）；到待机位置、到打包位置与开始演示仍可执行（开始演示会先自动关光），回零与按住动轴仍需先关光。请用「关闭激光」恢复。";
             await RecordAsync("ManualLaserStarted", Message);
         }
         catch (Exception error)
@@ -1671,7 +1757,12 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             var validation = new Recipe(recipe.Version, ParseRecipeValue(recipe.DrawingSpeed), ParseRecipeValue(recipe.SegmentTolerance),
                 EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration), ParseRecipeValue(recipe.MaxSegmentLength))
-                { CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration) }.Validate();
+            {
+                CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration),
+                CurveSpeedMmPerSecond = ParseRecipeValue(recipe.CurveSpeed ?? recipe.DrawingSpeed),
+                RapidSpeedMmPerSecond = ParseRecipeValue(recipe.RapidSpeed ?? recipe.DrawingSpeed),
+                StandbySpeedMmPerSecond = ParseRecipeValue(recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed)
+            }.Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
@@ -1688,6 +1779,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         MaxSegmentLength = recipe.MaxSegmentLength;
         CornerAcceleration = recipe.CornerAcceleration;
         CurveCentripetalAcceleration = recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration;
+        CurveSpeed = recipe.CurveSpeed ?? recipe.DrawingSpeed;
+        RapidSpeed = recipe.RapidSpeed ?? recipe.DrawingSpeed;
+        StandbySpeed = recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -1702,6 +1796,9 @@ public sealed class OperatorViewModel : ObservableViewModel
             SegmentTolerance = SegmentTolerance,
             CornerAcceleration = CornerAcceleration,
             CurveCentripetalAcceleration = CurveCentripetalAcceleration,
+            CurveSpeed = CurveSpeed,
+            RapidSpeed = RapidSpeed,
+            StandbySpeed = StandbySpeed,
             MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;

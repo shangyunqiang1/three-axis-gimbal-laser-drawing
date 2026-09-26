@@ -271,7 +271,7 @@ public sealed class MainWindowViewModelTests
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
             // and 激光控制 lists TTL output, polarity, gate delays, readback and manual output.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 6, _ => 4 };
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 9, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 

@@ -399,9 +399,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     /// the travel legs hold the current X, and the standby pose aims at the paper center (B from ΔZ).
     /// When disabled (or null) the plan is the unchanged fixed-X path. X-axis dynamic limits, when provided
     /// and usable, are verified per drawing segment and the whole synchronized trajectory is slowed down
-    /// together until they hold. Every laser-off travel leg (approach to standby, contour positioning,
-    /// return to standby) carries an SP profile so it moves at the demo drawing pace instead of the axes'
-    /// default speed.
+    /// together until they hold. Every laser-off travel leg carries an SP profile: contour positioning moves
+    /// at the recipe's rapid speed, the approach to and return from standby at the standby-action speed,
+    /// instead of the axes' default speed.
     /// </summary>
     public PlanSnapshot PlanContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
         XReciprocationSettings? xReciprocation, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken = default)
@@ -474,10 +474,10 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         // 待机位不再是 (Xc, 0, 0)：X=Xc、A=0，B 按纸面 ΔZ 逆解求出，保证光斑落在纸面中心 (Xc, ΔZ)。
         // 空移腿与绘制命令同属一份计划，所以预检会按控制器软限位一并校验待机点，而不是只在演示中途才发现不可达。
         var standby = RequireStandbyPose(setup);
-        // 开场去待机腿的起始位姿在规划期未知，按 X 平移与纸面 1:1 的映射取绘制速度，
-        // 使空移与绘制同节奏，而不是按轴默认速度突进；段首段尾零速与轮廓首尾结点衔接。
+        // 开场去待机腿的起始位姿在规划期未知，按 X 平移与纸面 1:1 的映射取待机动作速度，
+        // 使待机空移按配方待机动作速度行驶，而不是按轴默认速度突进；段首段尾零速与轮廓首尾结点衔接。
         commands.Add(new MotionCommand(standby, LaserGate.Off,
-            SpeedProfile: new SegmentSpeedProfile(recipe.DrawingSpeedMmPerSecond, 0, 0)));
+            SpeedProfile: new SegmentSpeedProfile(recipe.EffectiveStandbySpeedMmPerSecond, 0, 0)));
         AxisPoint? previous = null;
         var previousPaper = StandbyPaperPoint(setup);
         var drawingSeconds = 0.0;
@@ -500,7 +500,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (!result.IsSuccess) throw new PlanningException(result.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 if (index == 0)
                     commands.Add(new(result.Value!, LaserGate.Off,
-                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.DrawingSpeedMmPerSecond)));
+                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.EffectiveRapidSpeedMmPerSecond)));
                 else AppendSegment(contour[index - 1], point, previous!, result.Value!, 0);
                 previous = commands[^1].Target;
                 previousPaper = point;
@@ -562,11 +562,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         }
         // 收尾空移并入最后一块：保留轮廓的关闭命令，再补一条回待机的空移，由它承担块边界。缓冲块必须以
         // TTL 关闭开始和结束，且不允许只剩一个命令的尾块，所以边界标记随空移腿一起后移。
-        // 回待机腿的纸面几何已知：光点按绘制速度从最后一个轨迹点滑回纸面中心。
+        // 回待机腿的纸面几何已知：光点按待机动作速度从最后一个轨迹点滑回纸面中心。
         commands[^1] = commands[^1] with { IsContourBoundary = false };
         commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true,
             SpeedProfile: TravelProfile(commands[^1].Target, standby, previousPaper, StandbyPaperPoint(setup),
-                recipe.DrawingSpeedMmPerSecond)));
+                recipe.EffectiveStandbySpeedMmPerSecond)));
         cancellationToken.ThrowIfCancellationRequested();
         var compiler = new BufferCompiler();
         var blocks = compiler.Compile(commands, recipe.EffectiveBufferCapacity, laserTiming);
@@ -704,11 +704,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         }
 
         // 收尾空移并入最后一块（与固定 X 规划同一规则）：保留轮廓的关闭命令，再补一条回待机的空移。
-        // 光点按（可能同步降速后的）绘制速度从最后一个轨迹点滑回纸面中心。
+        // 光点按（可能同步降速后的）待机动作速度从最后一个轨迹点滑回纸面中心。
         commands[^1] = commands[^1] with { IsContourBoundary = false };
         commands.Add(new MotionCommand(standby, LaserGate.Off, IsContourBoundary: true,
             SpeedProfile: TravelProfile(commands[^1].Target, standby, sampledContours[^1][^1].Point,
-                StandbyPaperPoint(setup), ScaleRecipe(recipe, speedScale).DrawingSpeedMmPerSecond)));
+                StandbyPaperPoint(setup), ScaleRecipe(recipe, speedScale).EffectiveStandbySpeedMmPerSecond)));
         cancellationToken.ThrowIfCancellationRequested();
         var laserTiming = LaserGateTiming.From(recipe);
         var blocks = new BufferCompiler().Compile(commands, recipe.EffectiveBufferCapacity, laserTiming);
@@ -762,7 +762,13 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
 
     private static Recipe ScaleRecipe(Recipe recipe, double speedScale) => speedScale is 1.0
         ? recipe
-        : recipe with { DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * speedScale };
+        : recipe with
+        {
+            DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * speedScale,
+            CurveSpeedMmPerSecond = recipe.CurveSpeedMmPerSecond is { } curveSpeed ? curveSpeed * speedScale : null,
+            RapidSpeedMmPerSecond = recipe.RapidSpeedMmPerSecond is { } rapidSpeed ? rapidSpeed * speedScale : null,
+            StandbySpeedMmPerSecond = recipe.StandbySpeedMmPerSecond is { } standbySpeed ? standbySpeed * speedScale : null
+        };
 
     private (List<MotionCommand> Commands, List<IReadOnlyList<PaperPoint>> ExecutionContours,
         List<(PlannedSegment Segment, double StartProgress, double EndProgress)> DrawingSegments, double DrawingSeconds)
@@ -779,9 +785,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         var laserTiming = LaserGateTiming.From(recipe);
         // 演示动作序列与固定 X 规划一致：先关激光回待机位（B 按 ΔZ 对准纸面中心），再开始绘制；
         // 绘制结束后按同一规则回到待机位。开场去待机腿的起始位姿在规划期未知，按 X 平移与纸面
-        // 1:1 的映射取（降速后的）绘制速度。
+        // 1:1 的映射取（降速后的）待机动作速度。
         commands.Add(new MotionCommand(standby, LaserGate.Off,
-            SpeedProfile: new SegmentSpeedProfile(recipe.DrawingSpeedMmPerSecond, 0, 0)));
+            SpeedProfile: new SegmentSpeedProfile(recipe.EffectiveStandbySpeedMmPerSecond, 0, 0)));
         AxisPoint? previous = null;
         var previousPaper = StandbyPaperPoint(setup);
         var drawingSeconds = 0.0;
@@ -805,7 +811,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (!result.IsSuccess) throw new PlanningException(result.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 if (index == 0)
                     commands.Add(new(result.Value!, LaserGate.Off,
-                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.DrawingSpeedMmPerSecond)));
+                        SpeedProfile: TravelProfile(commands[^1].Target, result.Value!, previousPaper, point, recipe.EffectiveRapidSpeedMmPerSecond)));
                 else AppendSegment(samples[index - 1], samples[index], previous!, result.Value!, 0);
                 previous = commands[^1].Target;
                 previousPaper = point;
@@ -970,12 +976,12 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     }
 
     /// <summary>
-    /// 关激光空移腿（开场去待机、轮廓定位、收尾回待机）的速度规划：与绘制同节奏。已知纸面几何时
-    /// 按纸面速度=绘制速度映射为控制器向量速度（上限 1:1，防止退化几何产生超速）；几何不可得时按
-    /// X 平移与纸面 1:1 取绘制速度。段首段尾速度为 0，与轮廓首尾段的零速结点衔接，空移不再按轴默认
-    /// 速度突进。零行程空移返回 null，保持无速度指令。
+    /// 关激光空移腿的速度规划：轮廓定位腿按配方空走速度、去待机/回待机腿按配方待机动作速度行驶。
+    /// 已知纸面几何时按纸面速度=设定速度映射为控制器向量速度（上限 1:1，防止退化几何产生超速）；
+    /// 几何不可得时按 X 平移与纸面 1:1 取设定速度。段首段尾速度为 0，与轮廓首尾段的零速结点衔接，
+    /// 空移不再按轴默认速度突进。零行程空移返回 null，保持无速度指令。
     /// </summary>
-    private static SegmentSpeedProfile? TravelProfile(AxisPoint from, AxisPoint to, PaperPoint? paperFrom, PaperPoint? paperTo, double drawingSpeed)
+    private static SegmentSpeedProfile? TravelProfile(AxisPoint from, AxisPoint to, PaperPoint? paperFrom, PaperPoint? paperTo, double paperSpeed)
     {
         var axisLength = Math.Sqrt(Math.Pow(to.X.Value - from.X.Value, 2) +
             Math.Pow(to.A.Value - from.A.Value, 2) + Math.Pow(to.B.Value - from.B.Value, 2));
@@ -990,7 +996,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (double.IsFinite(mapped)) scale = Math.Min(mapped, 1.0);
             }
         }
-        return new SegmentSpeedProfile(drawingSpeed * scale, 0, 0);
+        return new SegmentSpeedProfile(paperSpeed * scale, 0, 0);
     }
 
 
@@ -1012,11 +1018,14 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         // A straight junction retains the requested speed; sharp turns progressively reduce it,
         // and a reversal stops. Backward then forward passes enforce acceleration constraints.
         var junctionSpeeds = new double[segments.Count + 1];
-        // 已知曲线按 v²/r 限制局部巡航速度，不让短线段细分掩盖小圆的向心加速度。
-        var cruiseSpeeds = segments.Select(segment => recipe.PreserveCorners &&
-            segment.End.IncomingCurveRadiusMm is double radius && double.IsFinite(radius) && radius > 0
-                ? Math.Min(recipe.DrawingSpeedMmPerSecond, Math.Sqrt(recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * radius))
-                : recipe.DrawingSpeedMmPerSecond).ToArray();
+        // 已知曲线（圆/圆弧/椭圆的内部采样段）按画曲线速度限制巡航；尖角保真开启时再叠加
+        // v²/r 向心限速，不让短线段细分掩盖小圆的向心加速度。其余绘制段按画直线（绘制）速度。
+        var cruiseSpeeds = segments.Select(segment => segment.End.IncomingCurveRadiusMm is { } radius && double.IsFinite(radius) && radius > 0
+            ? Math.Min(recipe.EffectiveCurveSpeedMmPerSecond,
+                recipe.PreserveCorners
+                    ? Math.Sqrt(recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * radius)
+                    : double.PositiveInfinity)
+            : recipe.DrawingSpeedMmPerSecond).ToArray();
         for (var index = 1; index < junctionSpeeds.Length - 1; index++)
             junctionSpeeds[index] = recipe.PreserveCorners && MustStopAtCorner(segments[index - 1], segments[index])
                 ? 0 : Math.Min(Math.Min(cruiseSpeeds[index - 1], cruiseSpeeds[index]),

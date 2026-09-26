@@ -821,6 +821,22 @@ public sealed class MainWindowRenderingTests
                     var curveAcceleration = Descendants(root).OfType<TextBox>().Single(box =>
                         AutomationProperties.GetName(box) == "配方曲线向心加速度");
                     Assert.Equal(vm.Operator.CurveCentripetalAcceleration, curveAcceleration.Text);
+                    // 画曲线速度与空走速度输入框按名称可寻址，且与操作员 VM 双向绑定。
+                    var curveSpeed = Descendants(root).OfType<TextBox>().Single(box =>
+                        AutomationProperties.GetName(box) == "配方画曲线速度");
+                    Assert.Equal(vm.Operator.CurveSpeed, curveSpeed.Text);
+                    curveSpeed.Text = "44.00";
+                    Assert.Equal(44, vm.Operator.CurrentRecipe.CurveSpeedMmPerSecond);
+                    var rapidSpeed = Descendants(root).OfType<TextBox>().Single(box =>
+                        AutomationProperties.GetName(box) == "配方空走速度");
+                    Assert.Equal(vm.Operator.RapidSpeed, rapidSpeed.Text);
+                    rapidSpeed.Text = "260.00";
+                    Assert.Equal(260, vm.Operator.CurrentRecipe.RapidSpeedMmPerSecond);
+                    var standbySpeed = Descendants(root).OfType<TextBox>().Single(box =>
+                        AutomationProperties.GetName(box) == "配方待机动作速度");
+                    Assert.Equal(vm.Operator.StandbySpeed, standbySpeed.Text);
+                    standbySpeed.Text = "150.00";
+                    Assert.Equal(150, vm.Operator.CurrentRecipe.StandbySpeedMmPerSecond);
                 }
                 if (tabName == "伺服回零")
                 {

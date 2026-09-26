@@ -106,6 +106,19 @@ public interface IMachineConfigurationApplier
 }
 
 /// <summary>
+/// 支持以配方待机动作速度执行单轴绝对定位，并可选地保持激光输出状态不变（操作员在手动激光开启期间
+/// 使用「到待机位置 / 到打包位置」观察光斑）。capability interface 的实现契约：
+/// <paramref name="speed"/> 是配方待机动作速度（纸面 mm/s 语义）——X 轴直接以该速度行驶；A/B 轴按
+/// 各自点动速度与 X 点动速度的配置比例缩放（speed 等于 X 点动速度时与既有定位节奏完全一致），
+/// 且都以该轴驱动速度上限封顶；为 null 时沿用该轴点动速度。<paramref name="keepLaserState"/> 为
+/// true 时实现不得改变 TTL 输出（也不得先关光再动）；为 false 时与既有定位一致，先确保激光关闭。
+/// </summary>
+public interface IStandbyPositioningController
+{
+    Task MoveAxisToAsync(EngineeringAxis axis, double position, double? speed, bool keepLaserState, CancellationToken cancellationToken);
+}
+
+/// <summary>
 /// Replaces only the in-memory homing offsets used by subsequent homing commands. Persisting the
 /// values remains the configuration editor's responsibility; no motion is started by this operation.
 /// </summary>

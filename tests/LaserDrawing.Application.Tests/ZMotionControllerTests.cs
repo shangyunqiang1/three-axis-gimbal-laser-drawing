@@ -319,6 +319,44 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Standby_positioning_scales_ab_speeds_by_the_jog_ratio_and_caps_at_the_drive_limit()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, 25, keepLaserState: false, CancellationToken.None);
+        await controller.MoveAxisToAsync(EngineeringAxis.A, 5, 25, keepLaserState: false, CancellationToken.None);
+        await controller.MoveAxisToAsync(EngineeringAxis.B, -5, 12, keepLaserState: false, CancellationToken.None);
+
+        // X 直接用待机动作速度；A/B 按各自点动速度与 X 点动速度的配置比例（8/10）缩放，并以驱动速度上限封顶。
+        Assert.Equal([(0, 25f), (1, 20f), (2, 9.6f)], native.SetSpeeds);
+
+        var invalid = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(
+            () => controller.MoveAxisToAsync(EngineeringAxis.X, 1, 0, keepLaserState: false, CancellationToken.None));
+        Assert.Contains("待机动作速度", invalid.Message);
+        Assert.Equal(3, native.SetSpeeds.Count);
+    }
+
+    [Fact]
+    public async Task Standby_positioning_with_keep_laser_leaves_the_ttl_output_untouched()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        var writesBefore = native.SetOpWrites.Count;
+        await controller.MoveAxisToAsync(EngineeringAxis.X, 12.5, 25, keepLaserState: true, CancellationToken.None);
+        Assert.Equal(writesBefore, native.SetOpWrites.Count);
+        Assert.Equal([(0, 12.5f)], native.SingleMoveAbsRequests);
+
+        // 默认定位保持先关光的兜底：keepLaserState=false 时写入 TTL 关闭。
+        await controller.MoveAxisToAsync(EngineeringAxis.X, 13.5, 25, keepLaserState: false, CancellationToken.None);
+        Assert.True(native.SetOpWrites.Count > writesBefore);
+        Assert.Contains(native.SetOpWrites, write => write.Value == 0u);
+    }
+
+    [Fact]
     public async Task Jog_uses_the_operator_budget_so_a_missing_configured_one_is_not_a_refusal()
     {
         var baseline = VerifiedOptions();

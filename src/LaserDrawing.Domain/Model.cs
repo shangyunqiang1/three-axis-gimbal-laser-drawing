@@ -210,6 +210,20 @@ public sealed record Recipe(
     public double? CurveCentripetalAccelerationMmPerSecondSquared { get; init; }
     public double EffectiveCurveCentripetalAccelerationMmPerSecondSquared =>
         CurveCentripetalAccelerationMmPerSecondSquared ?? CornerAccelerationMmPerSecondSquared;
+    /// <summary>画曲线速度（纸面 mm/s）：已知圆/圆弧/椭圆的绘制段巡航上限。null 沿用绘制速度，兼容旧配方。</summary>
+    public double? CurveSpeedMmPerSecond { get; init; }
+    public double EffectiveCurveSpeedMmPerSecond => CurveSpeedMmPerSecond ?? DrawingSpeedMmPerSecond;
+    /// <summary>
+    /// 空走速度（纸面 mm/s）：计划内轮廓间的关激光定位空移行驶速度。null 沿用绘制速度，兼容旧配方。
+    /// </summary>
+    public double? RapidSpeedMmPerSecond { get; init; }
+    public double EffectiveRapidSpeedMmPerSecond => RapidSpeedMmPerSecond ?? DrawingSpeedMmPerSecond;
+    /// <summary>
+    /// 待机动作速度（纸面 mm/s）：计划内开场去待机与收尾回待机的关激光空移腿，以及操作员
+    /// 「到待机位置 / 到打包位置」定位的行驶速度。null 沿用空走速度（再回退绘制速度），兼容旧配方。
+    /// </summary>
+    public double? StandbySpeedMmPerSecond { get; init; }
+    public double EffectiveStandbySpeedMmPerSecond => StandbySpeedMmPerSecond ?? EffectiveRapidSpeedMmPerSecond;
     /// <summary>
     /// 激光开关等待时间的产品上限（毫秒）。激光器响应补偿的典型值远小于该值；固件对 MOVE_DELAY 的
     /// 实际取值范围以实机核验为准，这里只拒绝明显无意义的输入，不做静默截断。
@@ -222,6 +236,9 @@ public sealed record Recipe(
         CornerAccelerationMmPerSecondSquared <= 0 ||
         (CurveCentripetalAccelerationMmPerSecondSquared is double curveAcceleration &&
             (!double.IsFinite(curveAcceleration) || curveAcceleration <= 0)) ||
+        (CurveSpeedMmPerSecond is double curveSpeed && (!double.IsFinite(curveSpeed) || curveSpeed <= 0)) ||
+        (RapidSpeedMmPerSecond is double rapidSpeed && (!double.IsFinite(rapidSpeed) || rapidSpeed <= 0)) ||
+        (StandbySpeedMmPerSecond is double standbySpeed && (!double.IsFinite(standbySpeed) || standbySpeed <= 0)) ||
         !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
         LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs
             ? ["配方参数无效。"]

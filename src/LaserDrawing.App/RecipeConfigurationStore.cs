@@ -11,9 +11,9 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
         1,
         "演示",
         [
-            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00"),
-            new RecipeCard("精细", "precision-v1", "80.00", "0.10", "500.00"),
-            new RecipeCard("快速", "fast-v1", "180.00", "0.35", "1000.00")
+            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00", CurveSpeed: "120.00", RapidSpeed: "300.00", StandbySpeed: "300.00"),
+            new RecipeCard("精细", "precision-v1", "80.00", "0.10", "500.00", CurveSpeed: "80.00", RapidSpeed: "200.00", StandbySpeed: "200.00"),
+            new RecipeCard("快速", "fast-v1", "180.00", "0.35", "1000.00", CurveSpeed: "180.00", RapidSpeed: "400.00", StandbySpeed: "400.00")
         ]);
 }
 
