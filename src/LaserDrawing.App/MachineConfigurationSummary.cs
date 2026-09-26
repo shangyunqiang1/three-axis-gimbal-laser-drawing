@@ -26,7 +26,10 @@ public sealed record MachineConfigurationSummary(
     bool IsConnectionConfigured,
     KinematicCalibration? Kinematics = null,
     int LaserOnDelayMs = 0,
-    int LaserOffDelayMs = 0)
+    int LaserOffDelayMs = 0,
+    double? PackingPositionX = null,
+    double? PackingPositionA = null,
+    double? PackingPositionB = null)
 {
     public static MachineConfigurationSummary Unconfigured { get; } = new(
         "未加载",

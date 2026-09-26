@@ -81,6 +81,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _paperDistance, _width, _height, _centerX, _verticalOffset;
     private bool _xReciprocationEnabled = XReciprocationSettings.Default.Enabled;
     private string _xMinPosition = "50.00", _xMaxPosition = "100.00", _xRoundTrips = "1";
+    private bool _xRoundTripAuto;
+    private string _xRoundTripTargetPeriod = "15";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
     private string _patternSource = "内置图案", _message = "";
@@ -116,6 +118,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _batchProgressText = "";
     private string? _batchPlaylistError;
     private int _reportedBatchImages;
+    /// <summary>批量演示进行中正在绘制（或准备）的那张图：驱动播放清单选中与中部预览切换。</summary>
+    private int? _batchPlayingIndex;
+    private string? _batchDrawingName;
+    private IReadOnlyList<IReadOnlyList<PaperPoint>>? _batchDrawingContours;
     private IReadOnlyList<SavedPattern> _savedPatterns = [];
     private IReadOnlyList<SavedPatternCard> _customPatterns = [];
     private SavedPatternCard? _selectedCustomPattern;
@@ -164,6 +170,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         _xMinPosition = paperSetupLoad.Configuration.XMinPosition ?? "50.00";
         _xMaxPosition = paperSetupLoad.Configuration.XMaxPosition ?? "100.00";
         _xRoundTrips = paperSetupLoad.Configuration.XRoundTrips ?? "1";
+        _xRoundTripAuto = paperSetupLoad.Configuration.XRoundTripCountAuto ?? paperSetupLoad.Configuration.XRoundTrips is null;
+        _xRoundTripTargetPeriod = paperSetupLoad.Configuration.XRoundTripTargetPeriod ?? "15";
         if (paperSetupLoad.Error is not null) Message = paperSetupLoad.Error;
         _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;
@@ -231,6 +239,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         ClearBatchCommand = new RelayCommand(_ => ClearBatchPlaylist());
         StartBatchCommand = new AsyncCommand(_ => RunBatchAsync(), _ => CanStartBatch);
         StopBatchCommand = new AsyncCommand(_ => { _batchRunner.RequestStop(); return Task.CompletedTask; }, _ => IsBatchRunning);
+        MoveToStandbyCommand = new AsyncCommand(_ => MoveToStandbyAsync(), _ => CanManualPositioning);
+        MoveToPackingPositionCommand = new AsyncCommand(_ => MoveToPackingPositionAsync(), _ => CanManualPositioning);
+        LaserOnCommand = new AsyncCommand(_ => LaserOnAsync(), _ => CanManualLaserOn);
+        LaserOffCommand = new AsyncCommand(_ => LaserOffAsync(), _ => CanManualLaserOff);
         PrecheckBatchCommand = new AsyncCommand(_ => PrecheckBatchAsync(), _ => CanPrecheckBatch);
         PrecheckCommand = new AsyncCommand(_ => PrecheckAsync());
         StartCommand = new AsyncCommand(_ => StartAsync(), _ => CanStartDemo);
@@ -283,6 +295,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     public ICommand ClearBatchCommand { get; }
     public ICommand StartBatchCommand { get; }
     public ICommand StopBatchCommand { get; }
+    public ICommand MoveToStandbyCommand { get; }
+    public ICommand MoveToPackingPositionCommand { get; }
+    public ICommand LaserOnCommand { get; }
+    public ICommand LaserOffCommand { get; }
     public ICommand PrecheckBatchCommand { get; }
     public ICommand PrecheckCommand { get; }
     public ICommand StartCommand { get; }
@@ -423,7 +439,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         set
         {
             if (!Set(ref _xReciprocationEnabled, value)) return;
-            OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
+            NotifyXReciprocationInputAvailability();
             AdvanceToPaperStep();
             SavePaperSetup();
         }
@@ -431,8 +447,44 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string XMinPosition { get => _xMinPosition; set { if (Set(ref _xMinPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string XMaxPosition { get => _xMaxPosition; set { if (Set(ref _xMaxPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string XRoundTrips { get => _xRoundTrips; set { if (Set(ref _xRoundTrips, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
+    /// <summary>往返次数模式（0=自动，1=手动）。切换不覆盖手动次数；模式变化使预检失效并保存。</summary>
+    public int XRoundTripModeIndex
+    {
+        get => _xRoundTripAuto ? 0 : 1;
+        set
+        {
+            var auto = value == 0;
+            if (!Set(ref _xRoundTripAuto, auto)) return;
+            OnPropertyChanged(nameof(IsXRoundTripAuto));
+            NotifyXReciprocationInputAvailability();
+            AdvanceToPaperStep();
+            SavePaperSetup();
+        }
+    }
+    public bool IsXRoundTripAuto => _xRoundTripAuto;
+    /// <summary>自动模式的目标周期（秒）：预检按它初选往返次数；仅自动模式（且往返开启）可编辑。</summary>
+    public string XRoundTripTargetPeriod
+    {
+        get => _xRoundTripTargetPeriod;
+        set { if (Set(ref _xRoundTripTargetPeriod, value)) { AdvanceToPaperStep(); SavePaperSetup(); } }
+    }
     /// <summary>关闭往返后保留参数值并禁用相关输入；批量占用设备时与其它纸面输入一同禁用。</summary>
     public bool IsXReciprocationInputEnabled => IsManualControlEnabled && XReciprocationEnabled;
+    /// <summary>手动往返次数仅在手动模式（且往返开启）下可编辑；自动模式下次数由预检确定。</summary>
+    public bool IsXRoundTripsInputEnabled => IsXReciprocationInputEnabled && !IsXRoundTripAuto;
+    /// <summary>目标周期仅在自动模式（且往返开启）下可编辑；手动模式按设定次数执行，周期休眠。</summary>
+    public bool IsXRoundTripTargetPeriodInputEnabled => IsXReciprocationInputEnabled && IsXRoundTripAuto;
+
+    /// <summary>
+    /// 往返输入可用性由开关、模式与批量占用共同决定：任一来源变化都必须刷新全部派生属性，
+    /// 否则输入框会停留在过期的启用状态（关闭往返后仍可编辑，或批量结束后仍被禁用）。
+    /// </summary>
+    private void NotifyXReciprocationInputAvailability()
+    {
+        OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
+        OnPropertyChanged(nameof(IsXRoundTripsInputEnabled));
+        OnPropertyChanged(nameof(IsXRoundTripTargetPeriodInputEnabled));
+    }
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
     public string DrawingSpeed
     {
@@ -495,6 +547,17 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// </summary>
     public bool CanStartDemo => IsManualControlEnabled && !_isStopInProgress &&
         _coordinator.State is not (JobState.Prechecking or JobState.Preloading or JobState.Running or JobState.Stopping);
+
+    /// <summary>
+    /// 待机位/打包位定位与手动出光只在设备空闲时可用：已连接、批量未占用设备、停止确认未在进行中。
+    /// 批量运行期间这四个按钮整体隐藏（页脚区域），协调器侧另有同口径的设备状态拒绝。
+    /// </summary>
+    public bool CanManualPositioning => IsConnected && IsManualControlEnabled && !_isStopInProgress;
+    public bool CanManualLaserOn => CanManualPositioning && !_coordinator.IsManualLaserTestActive;
+    public bool CanManualLaserOff => CanManualPositioning;
+    public string ManualActionButtonBlocker => !IsConnected ? "控制器未连接，无法执行设备动作。"
+        : _isStopInProgress ? "停止处理中：正在等待控制器读回确认。"
+        : "批量演示进行中，手动动作不可用。";
     public PatternCard? SelectedPattern
     {
         get => _selectedPattern;
@@ -510,13 +573,16 @@ public sealed class OperatorViewModel : ObservableViewModel
     public IReadOnlyList<string> Failures { get => _failures; private set => Set(ref _failures, value); }
     public PointCollection PreviewPoints { get => _previewPoints; private set => Set(ref _previewPoints, value); }
     public Geometry PreviewGeometry { get => _previewGeometry; private set => Set(ref _previewGeometry, value); }
-    public string DrawingName => PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择";
-    public string DrawingSize => TryGetLaidOutArtwork(out var artwork, out _)
+    /// <summary>
+    /// 批量演示进行中显示正在播放的那张图（清单选中与中部预览随之切换），否则显示操作员正在编辑的图案。
+    /// </summary>
+    public string DrawingName => _batchDrawingName ?? (PatternSource == "自定义图案" ? _customArtwork?.SourceName ?? "尚未导入" : SelectedPattern?.Name ?? "未选择");
+    public string DrawingSize => _batchDrawingContours is { } batchContours ? DescribeContours(batchContours) : TryGetLaidOutArtwork(out var artwork, out _)
         ? DescribeDimensions(artwork, _plan?.ExecutionPointCount)
         : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
     public int? ActualTrajectoryPointCount => _plan?.ExecutionPointCount;
     public string TheoreticalDrawingDuration => _plan is not null
-        ? $"SP 前瞻预计时长 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}（含拐角降速与加减速）"
+        ? $"有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（绘制段加减速与转角）· 绘图及开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
         : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
@@ -561,7 +627,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (!Set(ref _isBatchRunning, value)) return;
             OnPropertyChanged(nameof(IsManualControlEnabled));
-            OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
+            NotifyXReciprocationInputAvailability();
             NotifyCommandState();
         }
     }
@@ -963,6 +1029,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             var xReciprocation = BuildXReciprocation();
             InvalidateSinglePrecheck();
             _reportedBatchImages = 0;
+            _batchPlayingIndex = null;
             IsBatchRunning = true;
             BatchProgressText = $"正在启动批量演示：{items.Count} 张图…";
             await RecordAsync("BatchStarted", $"批量演示开始：{items.Count} 张图，循环 {(BatchLoop ? "开启" : "关闭")}，图间间隔 {dwell.TotalSeconds:F0} 秒。");
@@ -977,7 +1044,11 @@ public sealed class OperatorViewModel : ObservableViewModel
             BatchProgressText = $"批量演示未启动：{error.Message}";
             await RecordAsync("BatchStopped", BatchProgressText);
         }
-        finally { IsBatchRunning = false; }
+        finally
+        {
+            IsBatchRunning = false;
+            EndBatchDisplayTakeover();
+        }
     }
 
     /// <summary>
@@ -1002,7 +1073,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             var xReciprocation = BuildXReciprocation();
             var failures = new List<string>();
             var executionPoints = 0;
-            PlanSnapshot? lastPlan = null;
+            // 每张图独立选次数（自动模式下按各自基准估时确定）；摘要逐图给出结果，不互相代表。
+            var perImageCounts = new List<string>(items.Count);
             foreach (var item in items)
             {
                 var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, xReciprocation, CancellationToken.None);
@@ -1016,14 +1088,15 @@ public sealed class OperatorViewModel : ObservableViewModel
                 else
                 {
                     executionPoints += preparation.Prepared.Plan.ExecutionPointCount;
-                    lastPlan = preparation.Prepared.Plan;
+                    perImageCounts.Add($"{item.Name} {DescribeBatchPlanCount(preparation.Prepared.Plan)}");
                 }
             }
             HasBatchPrechecked = true;
             if (failures.Count == 0)
             {
                 _batchPrecheckPassed = true;
-                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图，{DescribePlanX(lastPlan!)}共 {executionPoints} 个实际轨迹点（执行前逐张复核）。";
+                BatchPrecheckMessage = $"批量预检通过：{items.Count} 张图（{string.Join("、", perImageCounts)}），" +
+                    $"共 {executionPoints} 个实际轨迹点（执行前逐张复核）。";
             }
             else
             {
@@ -1068,11 +1141,51 @@ public sealed class OperatorViewModel : ObservableViewModel
         RunOnUiThread(() =>
         {
             BatchProgressText = progress.Status;
+            // 演示到哪张，播放清单就选中哪张，中部图纸显示同步换成对应图案；循环播放时随轮次继续跟随。
+            if (progress.CurrentIndex >= 0 && progress.CurrentIndex < _batchPlaylist.Count &&
+                progress.CurrentIndex != _batchPlayingIndex)
+            {
+                _batchPlayingIndex = progress.CurrentIndex;
+                SelectedBatchItem = _batchPlaylistCards.ElementAtOrDefault(progress.CurrentIndex);
+                var contours = BatchArtworkAt(progress.CurrentIndex);
+                if (contours is not null)
+                {
+                    _batchDrawingContours = contours;
+                    _batchDrawingName = progress.CurrentName;
+                    UpdatePreview(contours);
+                    NotifyArtworkProperties();
+                }
+            }
             if (progress.CompletedImages <= _reportedBatchImages) return;
             _reportedBatchImages = progress.CompletedImages;
             _ = RecordAsync("BatchImageCompleted",
                 $"批量演示已完成第 {progress.CompletedImages}/{progress.TotalImages} 张：{progress.CurrentName}。");
         });
+    }
+
+    /// <summary>Resolves a playlist position back to its paper contours, or null when the entry is gone.</summary>
+    private IReadOnlyList<IReadOnlyList<PaperPoint>>? BatchArtworkAt(int index)
+    {
+        if (index < 0 || index >= _batchPlaylist.Count) return null;
+        var entry = _batchPlaylist[index];
+        if (entry.Kind == "内置图案")
+            return Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } pattern ? [pattern.Points] : null;
+        return _savedPatterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } saved
+            ? saved.Contours.Select(ToContour).ToArray()
+            : null;
+    }
+
+    /// <summary>
+    /// Ends the batch's takeover of the shared display: the playlist selection and the center preview return to
+    /// the operator's edited artwork, so a stopped batch never leaves the page showing a list image.
+    /// </summary>
+    private void EndBatchDisplayTakeover()
+    {
+        _batchPlayingIndex = null;
+        _batchDrawingName = null;
+        _batchDrawingContours = null;
+        UpdatePreview(CurrentArtwork());
+        NotifyArtworkProperties();
     }
 
     /// <summary>
@@ -1144,8 +1257,10 @@ public sealed class OperatorViewModel : ObservableViewModel
             CanStart = result.Passed;
             HasPrechecked = true;
             CurrentStep = 3;
-            // 预检摘要给出实际计划的 X 范围、往返次数、预计时长（降速已在估时中体现）及阻断原因。
-            Message = result.Passed ? $"预检通过：{DescribePlanX(plan)}预计时长 {plan.EstimatedDuration.TotalSeconds:F1} 秒，自动开始演示"
+            // 预检摘要给出实际计划的 X 范围、最终次数（自动/手动）、有效绘图时长与绘图+开关光等待
+            // 时长（不含准备/收尾空移，故不称"总耗时"）以及阻断原因。
+            Message = result.Passed ? $"预检通过：{DescribePlanX(plan)}有效绘图预计 {plan.EffectiveDrawingSeconds:F1} 秒，" +
+                $"绘图及开关光等待预计 {plan.EstimatedDuration.TotalSeconds:F1} 秒，自动开始演示"
                 : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
         }
         catch (Exception ex)
@@ -1270,6 +1385,92 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     internal void ReportMessage(string message) => Message = message;
 
+    /// <summary>
+    /// 到待机位置：目标位姿由当前纸面参数逆解纸面中心得出（与演示计划的首尾空移腿同一坐标约定），
+    /// 由协调器按已连接、已回零、软限位安全范围与先关光的前提交给控制器执行。
+    /// </summary>
+    private async Task MoveToStandbyAsync()
+    {
+        try
+        {
+            var standby = _preparation.ComputeStandbyPose(BuildSetup());
+            if (!standby.IsSuccess) throw new InvalidOperationException(standby.Error ?? "无法计算待机位。");
+            var pose = standby.Value!;
+            await _coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+            {
+                [EngineeringAxis.X] = pose.X.Value,
+                [EngineeringAxis.A] = pose.A.Value,
+                [EngineeringAxis.B] = pose.B.Value
+            }, "移动到待机位置", CancellationToken.None);
+            Message = $"已下发待机位定位：X {pose.X.Value:F2} mm · A {pose.A.Value:F2}° · B {pose.B.Value:F2}°；光斑对准纸面中心，到位状态以控制器读回为准。";
+            await RecordAsync("StandbyPositioning", Message);
+        }
+        catch (Exception error)
+        {
+            Message = $"到待机位置被拒绝：{error.Message}";
+            await RecordAsync("StandbyPositioningRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    /// <summary>到打包位置：目标来自设备工程师维护的 machine.json 配置，三个分量缺一不可。</summary>
+    private async Task MoveToPackingPositionAsync()
+    {
+        try
+        {
+            if (_machineOptions is not { PackingPositionX: { } x, PackingPositionA: { } a, PackingPositionB: { } b })
+                throw new InvalidOperationException("打包位置未配置：请由设备工程师在工程页“手动动作”中设置并保存。");
+            await _coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+            {
+                [EngineeringAxis.X] = x,
+                [EngineeringAxis.A] = a,
+                [EngineeringAxis.B] = b
+            }, "移动到打包位置", CancellationToken.None);
+            Message = $"已下发打包位定位：X {x:F2} mm · A {a:F2}° · B {b:F2}°；到位状态以控制器读回为准。";
+            await RecordAsync("PackingPositioning", Message);
+        }
+        catch (Exception error)
+        {
+            Message = $"到打包位置被拒绝：{error.Message}";
+            await RecordAsync("PackingPositioningRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task LaserOnAsync()
+    {
+        try
+        {
+            await _coordinator.StartManualLaserTestAsync(CancellationToken.None);
+            Message = "激光输出已开启（控制器读回确认）；演示与工程动作在其开启期间被拒绝，请用「关闭激光」恢复。";
+            await RecordAsync("ManualLaserStarted", Message);
+        }
+        catch (Exception error)
+        {
+            Message = $"打开激光被拒绝：{error.Message}";
+            await RecordAsync("ManualLaserRejected", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
+    private async Task LaserOffAsync()
+    {
+        try
+        {
+            await _coordinator.StopManualLaserTestAsync("操作员关闭激光", CancellationToken.None);
+            Message = _coordinator.LatestSnapshot?.Laser == OutputState.Off
+                ? "已确认激光输出关闭（控制器读回）。"
+                : "关光状态未知：未能由控制器读回确认 TTL 已关闭。";
+            await RecordAsync("ManualLaserStopped", Message);
+        }
+        catch (Exception error)
+        {
+            Message = $"关闭激光未确认：{error.Message}";
+            await RecordAsync("ManualLaserStopFailed", Message);
+        }
+        finally { NotifyDeviceProperties(); }
+    }
+
     private Task RecordAsync(string eventType, string summary) => _recordAsync(eventType, summary);
 
     private void AdvanceToPaperStep()
@@ -1288,7 +1489,8 @@ public sealed class OperatorViewModel : ObservableViewModel
     {
         if (_paperSetupStore is null) return;
         var candidate = new PaperSetupConfiguration(PaperSetupConfiguration.CurrentSchemaVersion, _paperDistance, _width, _height,
-            _centerX, _verticalOffset, _xReciprocationEnabled, _xMinPosition, _xMaxPosition, _xRoundTrips);
+            _centerX, _verticalOffset, _xReciprocationEnabled, _xMinPosition, _xMaxPosition, _xRoundTrips, _xRoundTripAuto,
+            _xRoundTripTargetPeriod);
         if (!PaperSetupConfiguration.TryParse(candidate, out _, out _)) return;
         try
         {
@@ -1301,33 +1503,54 @@ public sealed class OperatorViewModel : ObservableViewModel
     }
 
     /// <summary>
-    /// Reads the X reciprocation inputs as a planning-input snapshot. When the toggle is off the values stay
-    /// editable-preserved but the plan returns to the fixed-Xc behaviour, so only the toggle decides motion.
-    /// Throws with the domain message when an enabled value is not usable — the precheck surfaces it like any
-    /// other rejected parameter and nothing is started or persisted over the last valid save.
+    /// Reads the X reciprocation inputs as a planning-input snapshot. When the toggle is off the plan returns
+    /// to the fixed-Xc behaviour and EVERY reciprocation input (范围/模式/次数/周期) is dormant: stale or
+    /// invalid values are ignored for motion, must not block the precheck, and stay in the boxes untouched.
+    /// 自动模式下手动次数是休眠数值；手动模式下目标周期休眠。Throws with the domain message when an active
+    /// value is not usable — the precheck surfaces it like any other rejected parameter and nothing is started
+    /// or persisted over the last valid save.
     /// </summary>
     private XReciprocationSettings BuildXReciprocation()
     {
+        if (!XReciprocationEnabled) return new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1);
         var minX = Parse(XMinPosition);
         var maxX = Parse(XMaxPosition);
-        if (!int.TryParse(_xRoundTrips, System.Globalization.NumberStyles.Integer,
-                System.Globalization.CultureInfo.InvariantCulture, out var roundTrips))
+        var roundTrips = 1;
+        if (!IsXRoundTripAuto && !int.TryParse(_xRoundTrips, System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture, out roundTrips))
             throw new InvalidOperationException($"每张图往返次数必须是 1–{XReciprocationSettings.MaxRoundTrips} 的整数。");
-        var settings = new XReciprocationSettings(XReciprocationEnabled, new(minX), new(maxX), roundTrips);
-        if (XReciprocationEnabled)
-        {
-            var errors = settings.Validate();
-            if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
-        }
+        var targetPeriod = XRoundTripAutoStrategy.Default.TargetPeriodSeconds;
+        if (IsXRoundTripAuto && (!double.TryParse(_xRoundTripTargetPeriod, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out targetPeriod) ||
+                targetPeriod < PaperSetupConfiguration.MinTargetPeriodSeconds ||
+                targetPeriod > PaperSetupConfiguration.MaxTargetPeriodSeconds))
+            throw new InvalidOperationException(
+                $"自动往返的目标周期必须是 {PaperSetupConfiguration.MinTargetPeriodSeconds:0.#}–{PaperSetupConfiguration.MaxTargetPeriodSeconds:0.#} 秒之间的数值。");
+        var settings = new XReciprocationSettings(XReciprocationEnabled, new(minX), new(maxX), roundTrips,
+            CountMode: IsXRoundTripAuto ? XRoundTripCountMode.Auto : XRoundTripCountMode.Manual,
+            AutoStrategy: IsXRoundTripAuto ? new XRoundTripAutoStrategy(targetPeriod) : null);
+        var errors = settings.Validate();
+        if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         return settings;
     }
 
-    /// <summary>预检摘要中的 X 描述：开启往返时给出实际计划范围与次数（含同步降速提示），关闭时说明 X 固定。</summary>
-    private static string DescribePlanX(PlanSnapshot plan) => plan.XReciprocation is { } reciprocation
-        ? $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次" +
-          (reciprocation.SpeedScale < 1 ? $"（为满足轴动态参数已同步降速至 {reciprocation.SpeedScale:P0}）" : "")
-          + "，"
-        : "X 固定为 Xc，";
+    /// <summary>
+    /// 预检摘要中的 X 描述：自动模式给出最终次数与选择原因；手动模式给出设定次数；都附带同步降速
+    /// 提示；关闭往返时说明 X 固定。时长在预检消息中与有效绘图/绘图及开关光等待一并给出。
+    /// </summary>
+    private static string DescribePlanX(PlanSnapshot plan)
+    {
+        if (plan.XReciprocation is not { } reciprocation) return "X 固定为 Xc，";
+        var slowdown = reciprocation.SpeedScale < 1 ? $"（为满足轴动态参数已同步降速至 {reciprocation.SpeedScale:P0}）" : "";
+        if (plan.AutoSelection is { } selection)
+            return $"本图自动往返 {reciprocation.RoundTrips} 次，X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返{slowdown}；{selection.Reason}";
+        return $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次{slowdown}，";
+    }
+
+    /// <summary>批量预检中单张图的次数描述：列表与摘要按图对应，不互相代表。</summary>
+    private static string DescribeBatchPlanCount(PlanSnapshot plan) => plan.AutoSelection is { } selection
+        ? $"自动 {plan.XReciprocation!.RoundTrips} 次"
+        : plan.XReciprocation is { } reciprocation ? $"手动 {reciprocation.RoundTrips} 次" : "X 固定";
 
     private void InvalidatePrecheck()
     {
@@ -1519,6 +1742,14 @@ public sealed class OperatorViewModel : ObservableViewModel
         return $"{points.Max(point => point.U.Value) - points.Min(point => point.U.Value):F2} × {points.Max(point => point.V.Value) - points.Min(point => point.V.Value):F2} mm · 轮廓顶点 {contourVertices}{execution}";
     }
 
+    /// <summary>批量演示中正在播放的图样的尺寸行：只描述图面本身，不带单张演示的预检状态。</summary>
+    private static string DescribeContours(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
+    {
+        var points = contours.SelectMany(contour => contour).ToArray();
+        if (points.Length == 0) return "空图样";
+        return $"{points.Max(point => point.U.Value) - points.Min(point => point.U.Value):F2} × {points.Max(point => point.V.Value) - points.Min(point => point.V.Value):F2} mm · 轮廓顶点 {contours.Sum(ContourVertexCount)}";
+    }
+
     private static int ContourVertexCount(IReadOnlyList<PaperPoint> contour) =>
         contour.Count > 1 && contour[0] == contour[^1] ? contour.Count - 1 : contour.Count;
 
@@ -1602,6 +1833,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     private void NotifyCommandState()
     {
         OnPropertyChanged(nameof(StartBatchBlocker));
+        OnPropertyChanged(nameof(CanManualPositioning));
+        OnPropertyChanged(nameof(CanManualLaserOn));
+        OnPropertyChanged(nameof(CanManualLaserOff));
+        OnPropertyChanged(nameof(ManualActionButtonBlocker));
         if (StartCommand is AsyncCommand start) start.NotifyCanExecuteChanged();
         if (PauseCommand is AsyncCommand pause) pause.NotifyCanExecuteChanged();
         if (SaveCustomPatternCommand is AsyncCommand save) save.NotifyCanExecuteChanged();
@@ -1609,5 +1844,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         if (StartBatchCommand is AsyncCommand batchStart) batchStart.NotifyCanExecuteChanged();
         if (StopBatchCommand is AsyncCommand batchStop) batchStop.NotifyCanExecuteChanged();
         if (PrecheckBatchCommand is AsyncCommand batchPrecheck) batchPrecheck.NotifyCanExecuteChanged();
+        if (MoveToStandbyCommand is AsyncCommand standby) standby.NotifyCanExecuteChanged();
+        if (MoveToPackingPositionCommand is AsyncCommand packing) packing.NotifyCanExecuteChanged();
+        if (LaserOnCommand is AsyncCommand laserOn) laserOn.NotifyCanExecuteChanged();
+        if (LaserOffCommand is AsyncCommand laserOff) laserOff.NotifyCanExecuteChanged();
     }
 }

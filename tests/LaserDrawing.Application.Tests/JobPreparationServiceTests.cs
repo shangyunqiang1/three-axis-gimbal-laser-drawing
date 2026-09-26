@@ -138,9 +138,10 @@ public sealed class JobPreparationServiceTests
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "dh-v1");
         var artwork = new ArtworkDocument("test", [[new(new(-100), new(0)), new(new(100), new(0))]], []);
 
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+        var error = await Assert.ThrowsAsync<PlanningException>(() =>
             service.PrepareAndCheckAsync(artwork, setup, new Recipe("test", 120, .2), xReciprocation: null, CancellationToken.None));
 
+        Assert.Equal(PlanningFailureCategory.TrajectoryInfeasible, error.Category);
         Assert.Contains("软限位", error.Message);
         Assert.Contains("1.00", error.Message);
         Assert.DoesNotContain("38", error.Message);

@@ -15,7 +15,8 @@ public class PlanningTests
         Assert.Throws<OperationCanceledException>(() => planner.Plan(
             [new(new(0), new(0)), new(new(10), new(10)), new(new(20), new(20))],
             Setup, new("test", 10, .2), cancellation.Token));
-        Assert.Equal(2, model.InverseCalls);
+        // 第一次逆解是待机位求解（Xc=0、ΔZ=0 时即 (0,0,0)），其后是各轨迹点；取消应发生在绘制段的投影检查中。
+        Assert.Equal(3, model.InverseCalls);
     }
 
     private sealed class CancelingModel(CancellationTokenSource cancellation) : IKinematicsModel
@@ -31,7 +32,7 @@ public class PlanningTests
         }
         public KinematicsResult<PaperPoint> Forward(AxisPoint axes)
         {
-            // 第一次投影是规划开场的待机位投影；取消应发生在绘制段的投影检查中。
+            // 取消应发生在绘制段的投影检查中：待机位求解只用逆解，不再消耗正解次数。
             if (++_forwardCalls >= 2) cancellation.Cancel();
             return _inner.Forward(axes);
         }
@@ -52,8 +53,8 @@ public class PlanningTests
     public void Planner_rejects_zero_length_and_out_of_paper_paths()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        Assert.Throws<InvalidOperationException>(() => planner.Plan([new(new(0), new(0)), new(new(0), new(0))], Setup, new("test", 10, .2)));
-        Assert.Throws<InvalidOperationException>(() => planner.Plan([new(new(0), new(0)), new(new(450), new(0))], Setup, new("test", 10, .2)));
+        Assert.Throws<PlanningException>(() => planner.Plan([new(new(0), new(0)), new(new(0), new(0))], Setup, new("test", 10, .2)));
+        Assert.Throws<PlanningException>(() => planner.Plan([new(new(0), new(0)), new(new(450), new(0))], Setup, new("test", 10, .2)));
         var point = new AxisPoint(new(0), new(0), new(0));
         Assert.False(new BufferBlock(0, [new(point, LaserGate.Off), new(point, (LaserGate)42), new(point, LaserGate.Off)], "").IsValid(512));
     }
@@ -287,7 +288,7 @@ public class PlanningTests
     {
         var point = new AxisPoint(new(0), new(0), new(0));
         var compiler = new BufferCompiler();
-        Assert.Throws<InvalidOperationException>(() => compiler.Compile([new(point, LaserGate.On), new(point, LaserGate.Off)], 512));
+        Assert.Throws<PlanningException>(() => compiler.Compile([new(point, LaserGate.On), new(point, LaserGate.Off)], 512));
         var blocks = compiler.Compile([new(point, LaserGate.Off), new(point, LaserGate.On), new(point, LaserGate.Off)], 512);
         Assert.Single(blocks);
         Assert.True(blocks[0].IsValid(512));
@@ -350,7 +351,7 @@ public class PlanningTests
     {
         var point = new AxisPoint(new(0), new(0), new(0));
 
-        var error = Assert.Throws<InvalidOperationException>(() =>
+        var error = Assert.Throws<PlanningException>(() =>
             new BufferCompiler().Compile([new(point, LaserGate.Off), new(point, LaserGate.On), new(point, LaserGate.Off)], 4));
 
         Assert.Contains("至少需要 5", error.Message);
@@ -406,7 +407,7 @@ public class PlanningTests
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
 
-        var error = Assert.Throws<InvalidOperationException>(() => planner.Plan(
+        var error = Assert.Throws<PlanningException>(() => planner.Plan(
             [new(new(0), new(0)), new(new(100), new(0)), new(new(200), new(0))], Setup,
             new Recipe("test", 10, .2, MaxSegmentLengthMm: .0016)));
 
@@ -468,24 +469,66 @@ public class PlanningTests
     }
 
     [Fact]
-    public void Calibrated_zero_ray_defines_the_paper_normal_and_center()
+    public void Calibrated_zero_ray_defines_the_paper_normal_and_v_origin()
     {
         var calibration = new KinematicCalibration("installed-v1", SchemaVersion: 2, LaserOffsetX: 12, LaserOffsetY: 8, LaserOffsetZ: -4,
             LaserYawDegrees: .4, LaserPitchDegrees: -.3, AxisOffsetX: 2, AxisOffsetZ: 1);
         var model = new CalibratedKinematicsModel(calibration, SoftLimits.Default);
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(25), new(-30), "installed-v1");
 
+        // 零位光斑落点定义纸面法向与 V 原点：轴位 (Xc,0,0) 投影为 V=0；ΔZ 是打印区域中心的真实高度偏移，
+        // 需要俯仰 B≈atan2(ΔZ, Dcorr) 才能照准纸面中心 (Xc, ΔZ)。
         var center = model.Forward(new(new(25), new(0), new(0)), setup);
+        var standby = model.Inverse(new(new(25), new(-30)), setup, null);
         var axes = model.Inverse(new(new(125), new(70)), setup, null);
         var roundTrip = model.Forward(axes.Value!, setup);
 
         Assert.True(center.IsSuccess);
         Assert.Equal(25, center.Value!.U.Value, 6);
-        Assert.Equal(-30, center.Value.V.Value, 6);
+        Assert.Equal(0, center.Value.V.Value, 6);
+        Assert.True(standby.IsSuccess);
+        Assert.Equal(25, standby.Value!.X.Value, 6);
+        Assert.InRange(standby.Value.A.Value, -0.5, 0.5);
+        // ΔZ<0 → 待机位俯仰向下；安装偏置使精确角度偏离 atan2(ΔZ, Dcorr)，照准由正解回投断言保证。
+        Assert.True(standby.Value.B.Value < 0);
+        var standbyPaper = model.Forward(standby.Value!, setup);
+        Assert.True(standbyPaper.IsSuccess);
+        // 逆解按纸面误差 1e-5 收敛：待机回投的 V 以四位小数核对。
+        Assert.Equal(25, standbyPaper.Value!.U.Value, 4);
+        Assert.Equal(-30, standbyPaper.Value.V.Value, 4);
         Assert.True(axes.IsSuccess);
         Assert.True(roundTrip.IsSuccess);
         Assert.Equal(125, roundTrip.Value!.U.Value, 4);
         Assert.Equal(70, roundTrip.Value.V.Value, 4);
+    }
+
+    [Fact]
+    public void Standby_legs_aim_at_the_paper_center_of_a_vertically_offset_paper()
+    {
+        var model = new CalibratedKinematicsModel(new("p0-structure-v1", SchemaVersion: 2), SoftLimits.Default);
+        var planner = new TrajectoryPlanner(model);
+        // ΔZ=50：打印区域中心比零位光斑落点高 50 mm，待机腿的 B 必须抬向纸面中心。
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(50), "structure-v1");
+        var plan = planner.Plan([new(new(-200), new(50)), new(new(200), new(50))], setup,
+            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
+
+        // 演示以「关激光 → 待机」开始、以「关激光 → 待机」结束，两条腿都指向逆解出的待机位。
+        var standby = commands[0].Target;
+        Assert.Equal(new AxisPoint(new(0), new(0), standby.B), standby);
+        Assert.Equal(Math.Atan2(50, 1000) * 180 / Math.PI, standby.B.Value, 2);
+        Assert.Equal(standby, commands[^1].Target);
+        var paper = model.Forward(standby, setup);
+        Assert.True(paper.IsSuccess, paper.Error);
+        Assert.Equal(0, paper.Value!.U.Value, 4);
+        Assert.Equal(50, paper.Value.V.Value, 4);
+
+        // 待机位随 ΔZ 回零：ΔZ=0 时待机腿仍是 (Xc, 0, 0)。
+        var levelPlan = planner.Plan([new(new(-200), new(0)), new(new(200), new(0))], setup with { VerticalOffsetZ = new(0) },
+            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
+        var levelCommands = levelPlan.Blocks.SelectMany(block => block.Commands).ToArray();
+        Assert.Equal(new AxisPoint(new(0), new(0), new(0)), levelCommands[0].Target);
+        Assert.Equal(new AxisPoint(new(0), new(0), new(0)), levelCommands[^1].Target);
     }
 
     [Fact]
@@ -622,7 +665,7 @@ public class PlanningTests
         var point = new AxisPoint(new(0), new(0), new(0));
         var commands = new[] { new MotionCommand(point, LaserGate.Off), new MotionCommand(point, LaserGate.On), new MotionCommand(point, LaserGate.Off) };
 
-        var error = Assert.Throws<InvalidOperationException>(() =>
+        var error = Assert.Throws<PlanningException>(() =>
             new BufferCompiler().Compile(commands, 5, new LaserGateTiming(10, 20)));
 
         Assert.Contains("至少需要 7", error.Message);

@@ -139,6 +139,33 @@ public sealed class ArtworkPlanningServiceTests
                 Math.Pow(pair.Second.V.Value - pair.First.V.Value, 2)), 0, 5 + 1e-9);
     }
 
+    [Fact]
+    public void Auto_count_mode_flows_through_import_planning_and_blocks_without_dynamic_limits()
+    {
+        // 导入规划与内置图形共用同一规划输入：自动模式随 XReciprocationSettings 进入规划，
+        // 选定候选计划被冻结返回；动态参数缺失时自动模式明确阻断。
+        var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(75), new(0), "structure-v1");
+        var model = new CalibratedKinematicsModel(new("recip-test-v1", SchemaVersion: 2, LaserOffsetZ: 55),
+            new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40)));
+        var artwork = new ArtworkDocument("line", [[new PaperPoint(new(-200), new(0)), new PaperPoint(new(400), new(0))]], []);
+        var settings = new XReciprocationSettings(true, new(50), new(100), 1,
+            CountMode: XRoundTripCountMode.Auto, AutoStrategy: XRoundTripAutoStrategy.Default);
+        var limits = new AxisDynamicLimits(5000, 5000, 180, 360, 180, 360);
+        var recipe = new Recipe("test", 100, .2, MaxSegmentLengthMm: 50);
+
+        var prepared = new ArtworkPlanningService().Prepare(artwork, setup, recipe, model, settings, limits);
+
+        Assert.NotNull(prepared.Plan.AutoSelection);
+        Assert.Equal(1, prepared.Plan.XReciprocation!.RoundTrips);
+        Assert.Equal(XRoundTripCountMode.Auto, prepared.Plan.XReciprocation.Mode);
+        Assert.Equal(1, prepared.Plan.AutoSelection!.InitialCandidate);
+        Assert.True(prepared.Plan.EffectiveDrawingSeconds > 0);
+
+        var blocked = Assert.Throws<PlanningException>(() =>
+            new ArtworkPlanningService().Prepare(artwork, setup, recipe, model, settings, null));
+        Assert.Contains("无法取得 X 轴动态参数", blocked.Message);
+    }
+
     private static async Task<ArtworkDocument> Import(string text, ImportOptions? options = null)
     {
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");

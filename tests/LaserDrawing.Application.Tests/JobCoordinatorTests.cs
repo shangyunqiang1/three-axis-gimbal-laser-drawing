@@ -8,9 +8,23 @@ namespace LaserDrawing.Application.Tests;
 public class JobCoordinatorTests
 {
     [Fact]
+    public async Task X_dynamic_limits_remain_available_when_ab_profiles_are_missing()
+    {
+        await using var controller = new SequencedController { XDynamicProfile = new(575, 1000) };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var limits = coordinator.TryGetAxisDynamicLimits();
+        Assert.NotNull(limits);
+        Assert.True(limits.IsXUsable);
+        Assert.Equal(575, limits.XSpeedMmPerSecond);
+        Assert.Equal(0, limits.ASpeedDegreesPerSecond);
+        controller.XDynamicProfile = new(0, 1000);
+        Assert.Null(coordinator.TryGetAxisDynamicLimits());
+    }
+
+    [Fact]
     public async Task Dynamic_limits_come_from_the_controller_or_are_absent_without_one()
     {
-        // 仿真控制器报告各轴驱动参数：规划据此核验各轴速度/加速度。
+        // 仿真控制器报告各轴驱动参数：当前往返规划只核验 X 速度/加速度。
         await using var simulator = new SimulatedMotionController();
         var withSimulator = new JobCoordinator(simulator, new PreflightService());
         await withSimulator.ConnectAsync(CancellationToken.None);
@@ -816,6 +830,76 @@ public class JobCoordinatorTests
         public void Advance() { }
     }
 
+    [Fact]
+    public async Task Move_axes_to_position_sends_all_three_targets_after_forcing_the_laser_off()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        await coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+        {
+            [EngineeringAxis.X] = 10,
+            [EngineeringAxis.A] = -5,
+            [EngineeringAxis.B] = 3
+        }, "测试定位", CancellationToken.None);
+
+        Assert.Equal([(EngineeringAxis.X, 10d), (EngineeringAxis.A, -5d), (EngineeringAxis.B, 3d)], controller.Moves);
+    }
+
+    [Fact]
+    public async Task Move_axes_to_position_rejects_targets_outside_the_safe_soft_range()
+    {
+        await using var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var refusal = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+            {
+                [EngineeringAxis.X] = 74.5,
+                [EngineeringAxis.A] = 0,
+                [EngineeringAxis.B] = 0
+            }, "测试定位", CancellationToken.None));
+
+        // ±75 扣除 2 mm 裕量后为 ±73：74.5 越界，且不能发出任何移动。
+        Assert.Contains("软限位安全范围", refusal.Message);
+        Assert.Empty(controller.Moves);
+    }
+
+    [Fact]
+    public async Task Move_axes_to_position_rejects_an_unhomed_or_moving_axis()
+    {
+        await using var controller = new FlakyMotionController { Homed = false };
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+
+        var unhomed = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            coordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+            {
+                [EngineeringAxis.X] = 0,
+                [EngineeringAxis.A] = 0,
+                [EngineeringAxis.B] = 0
+            }, "测试定位", CancellationToken.None));
+        Assert.Contains("X 轴未回零", unhomed.Message);
+        Assert.Empty(controller.Moves);
+
+        await using var movingController = new FlakyMotionController();
+        var movingCoordinator = new JobCoordinator(movingController, new PreflightService());
+        await movingCoordinator.ConnectAsync(CancellationToken.None);
+        movingController.Advance(EngineeringAxis.B, 2);
+
+        var moving = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            movingCoordinator.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+            {
+                [EngineeringAxis.X] = 0,
+                [EngineeringAxis.A] = 0,
+                [EngineeringAxis.B] = 0
+            }, "测试定位", CancellationToken.None));
+        Assert.Contains("三轴仍在运动", moving.Message);
+        Assert.Empty(movingController.Moves);
+    }
+
     /// <summary>
     /// Controller double for the stop confirmation: reports a moving axis for the first
     /// <see cref="MovingReadsRemaining"/> reads (the deceleration window) and idle afterwards, and can
@@ -906,6 +990,10 @@ public class JobCoordinatorTests
 
     private sealed class SequencedController : IMotionController
     {
+        public AxisDynamicProfile? XDynamicProfile { get; set; }
+        public AxisDynamicProfile? TryGetDynamicProfile(EngineeringAxis axis) =>
+            axis == EngineeringAxis.X ? XDynamicProfile : null;
+
         private BufferBlock? _block;
         private bool _moving;
         private OutputState _laser = OutputState.Off;

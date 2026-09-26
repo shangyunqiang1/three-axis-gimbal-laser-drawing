@@ -232,7 +232,7 @@
                         <Border Style="{StaticResource PanelCard}"><StackPanel>
                             <TextBlock Text="按住式点动与定位" Style="{StaticResource SectionTitle}"/>
                             <TextBlock Text="按住 JOG 或“按住定位”动作，松开按钮立即停止；点动最大步进仅限制 JOG。定位需要该轴已回零。回零后的 JOG、定位和规划在软限位内各留 2 mm（X）或 2°（A/B）裕量。" Style="{StaticResource Caption}" Margin="0,5,0,8" TextWrapping="Wrap"/>
-                            <UniformGrid Columns="3">
+                            <UniformGrid Columns="3" AutomationProperties.AutomationId="AxisHoldControls">
                                 <StackPanel Margin="0,0,12,0">
                                     <DockPanel>
                                         <Ellipse DockPanel.Dock="Right" Width="9" Height="9" VerticalAlignment="Center" Margin="6,0,0,0" Fill="{Binding Engineer.XAxisHomingBrush}" ToolTip="伺服回零状态（实际读回）"/>
@@ -323,6 +323,35 @@
                                 <CheckBox Content="B 轴 JOG+ 取反" IsChecked="{Binding ConfigurationEditor.Draft.Axes[2].JogDirectionInverted, UpdateSourceTrigger=PropertyChanged}" VerticalAlignment="Center" Margin="0,0,14,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}" ToolTip="勾选后 B 轴的 JOG+ 朝坐标减小方向运动（只影响手动点动，不影响定位与绘制）。"/>
                                 <Button Content="保存点动方向" Command="{Binding ConfigurationEditor.SaveJogDirectionsCommand}" ToolTip="把三轴的点动方向写入 machine.json 并立即生效；不向控制器写入任何轴参数。"/>
                             </WrapPanel>
+                            <Border Background="#F6F9FC" BorderBrush="#D9E3EE" BorderThickness="1" CornerRadius="4" Padding="12" Margin="0,14,0,0" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                <StackPanel>
+                                    <TextBlock Text="打包位置" FontWeight="Bold" Foreground="#31506F"/>
+                                    <TextBlock Text="操作员页「到打包位置」按钮的目标位姿：X 为伺服坐标（mm），A/B 为轴角（°）。保存写入 machine.json 并立即生效；执行时仍受已回零、软限位安全范围与先关光等检查约束。" Style="{StaticResource Caption}" Margin="0,4,0,10" TextWrapping="Wrap"/>
+                                    <UniformGrid Columns="3">
+                                        <Grid Margin="0,0,14,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="X" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.PackingPositionX, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" AutomationProperties.Name="打包位置 X" VerticalContentAlignment="Center" local:DecimalField.Decimals="3"/>
+                                            <TextBlock Grid.Column="2" Text="mm" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                        <Grid Margin="0,0,14,0">
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="A" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.PackingPositionA, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" AutomationProperties.Name="打包位置 A" VerticalContentAlignment="Center" local:DecimalField.Decimals="3"/>
+                                            <TextBlock Grid.Column="2" Text="°" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                        <Grid>
+                                            <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="32"/></Grid.ColumnDefinitions>
+                                            <TextBlock Text="B" VerticalAlignment="Center" FontWeight="SemiBold"/>
+                                            <TextBox Grid.Column="1" Text="{Binding ConfigurationEditor.Draft.PackingPositionB, UpdateSourceTrigger=LostFocus, TargetNullValue=''}" AutomationProperties.Name="打包位置 B" VerticalContentAlignment="Center" local:DecimalField.Decimals="3"/>
+                                            <TextBlock Grid.Column="2" Text="°" VerticalAlignment="Center" Margin="6,0,0,0" Foreground="#60738A"/>
+                                        </Grid>
+                                    </UniformGrid>
+                                    <WrapPanel Margin="0,10,0,0">
+                                        <Button Content="保存打包位置" Command="{Binding ConfigurationEditor.SavePackingPositionCommand}" Style="{StaticResource PrimaryButton}"/>
+                                    </WrapPanel>
+                                </StackPanel>
+                            </Border>
                             <TextBlock Text="{Binding ConfigurationEditor.Status}" Foreground="#0B63D9" TextWrapping="Wrap" Margin="0,8,0,0"/>
                         </StackPanel></Border>
                         <ContentControl Grid.Column="1" Content="{Binding}" ContentTemplate="{StaticResource GuidanceTemplate}" Margin="16,0,0,0"/>

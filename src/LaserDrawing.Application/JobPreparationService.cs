@@ -14,6 +14,16 @@ public sealed class JobPreparationService(
 
     public string? KinematicsModelVersion => _kinematics?.ModelVersion;
 
+    /// <summary>
+    /// 待机位（X=Xc、A=0、B 按纸面 ΔZ 对准纸面中心）。供操作员「到待机位置」动作使用，
+    /// 与轨迹规划的首尾空移腿保持同一坐标约定；未加载有效机构模型时返回失败原因。
+    /// </summary>
+    public KinematicsResult<AxisPoint> ComputeStandbyPose(PaperSetup setup)
+    {
+        if (_kinematics is not { } model) return KinematicsResult<AxisPoint>.Failure("未加载有效的机构标定，无法计算待机位。");
+        return TrajectoryPlanner.ComputeStandbyPose(model, setup);
+    }
+
     public void UpdateKinematics(KinematicCalibration? calibration)
     {
         if (calibration is null)

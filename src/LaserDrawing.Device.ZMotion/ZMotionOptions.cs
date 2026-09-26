@@ -26,6 +26,13 @@ public sealed record ZMotionOptions
     public int LaserOnDelayMs { get; init; } = 0;
     /// <summary>发出关光信号后，运动队列在下一条运动前等待的毫秒数（0 与现状一致）。</summary>
     public int LaserOffDelayMs { get; init; } = 0;
+    /// <summary>
+    /// 打包位置（操作员「到打包位置」动作的目标位姿）：X 为 mm，A/B 为 °。设备工程师在工程页面维护；
+    /// 任一分量未配置（null）时该动作明确拒绝，不猜测默认位置。
+    /// </summary>
+    public double? PackingPositionX { get; init; }
+    public double? PackingPositionA { get; init; }
+    public double? PackingPositionB { get; init; }
     public int BufferCapacity { get; init; } = 512;
     public int AlarmStatusMask { get; init; } = 0x400000;
     public int HomedStatusMask { get; init; }

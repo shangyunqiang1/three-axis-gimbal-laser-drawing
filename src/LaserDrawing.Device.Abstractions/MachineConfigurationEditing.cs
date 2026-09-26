@@ -17,6 +17,10 @@ public sealed class MachineConfigurationDraft
     /// <summary>激光开关等待时间（毫秒），设备工程师维护的机器参数；非负整数，0 与现状一致。</summary>
     public int LaserOnDelayMs { get; set; }
     public int LaserOffDelayMs { get; set; }
+    /// <summary>打包位置（X mm / A ° / B °），设备工程师维护；任一分量缺失时操作员「到打包位置」被拒绝。</summary>
+    public double? PackingPositionX { get; set; }
+    public double? PackingPositionA { get; set; }
+    public double? PackingPositionB { get; set; }
     public int BufferCapacity { get; init; }
     public IReadOnlyList<MachineAxisSettingsDraft> Axes { get; init; } = [];
     public KinematicCalibrationDraft Kinematics { get; set; } = new();

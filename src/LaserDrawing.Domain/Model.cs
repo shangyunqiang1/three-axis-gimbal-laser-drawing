@@ -15,7 +15,8 @@ public sealed record PaperPoint(Millimeters U, Millimeters V);
 public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
 {
     /// <summary>
-    /// 零中心纸面的待机位。实际演示使用本次纸面的 Xc、A=0、B=0；
+    /// 零中心纸面（Xc=0、ΔZ=0）的待机位。实际演示的待机位由本次纸面参数逆解纸面中心得出
+    /// （X=Xc、A=0、B 按 ΔZ 对准纸面中心，见 <see cref="TrajectoryPlanner.ComputeStandbyPose"/>）；
     /// 空移腿随计划一起下发，预检按生效软限位一并校验。
     /// </summary>
     public static AxisPoint Standby { get; } = new(new(0), new(0), new(0));
@@ -62,15 +63,59 @@ public sealed record SoftLimits(Millimeters XMin, Millimeters XMax, Degrees AMin
 }
 
 /// <summary>
+/// 每张图往返次数的确定方式：手动由操作员输入；自动按基础有效绘图时长与目标周期初选，
+/// 再用完整往返规划器逐候选核验后确定（见 <see cref="XRoundTripAutoStrategy"/>）。
+/// </summary>
+public enum XRoundTripCountMode
+{
+    Manual,
+    Auto
+}
+
+/// <summary>
+/// 自动次数选择的策略参数（第一版基线，现场可在代码配置中调整；未作为操作员输入暴露）。
+/// 数值是策略选择而非已完成的实机调优：目标平均往返周期 15 秒、可接受的有效绘图增时 20%。
+/// </summary>
+public sealed record XRoundTripAutoStrategy(
+    double TargetPeriodSeconds = 15,
+    double AcceptableIncreaseRatio = 0.20,
+    int MinRoundTrips = 1,
+    int MaxRoundTrips = XReciprocationSettings.MaxRoundTrips)
+{
+    /// <summary>
+    /// 策略版本：作为实例属性进入计划快照与哈希（常量不会被序列化）；仅版本号不同也是不同的计划。
+    /// </summary>
+    public int Version { get; init; } = 1;
+
+    public static XRoundTripAutoStrategy Default { get; } = new();
+
+    public IReadOnlyList<string> Validate()
+    {
+        var errors = new List<string>();
+        if (!double.IsFinite(TargetPeriodSeconds) || TargetPeriodSeconds <= 0)
+            errors.Add("自动往返的目标周期必须为正的有限数值。");
+        if (!double.IsFinite(AcceptableIncreaseRatio) || AcceptableIncreaseRatio < 0)
+            errors.Add("自动往返的允许增时比例必须为不小于 0 的有限数值。");
+        if (MinRoundTrips < 1) errors.Add("自动往返的最小次数必须不小于 1。");
+        if (MaxRoundTrips < MinRoundTrips) errors.Add("自动往返的最大次数不能小于最小次数。");
+        if (MaxRoundTrips > XReciprocationSettings.MaxRoundTrips)
+            errors.Add($"自动往返的最大次数不能超过 {XReciprocationSettings.MaxRoundTrips}。");
+        return errors;
+    }
+}
+
+/// <summary>
 /// 绘图阶段 X 轴往返设置，作为任务规划输入（独立于纸面几何参数；不以修改 <see cref="PaperSetup.CenterX"/> 实现）。
-/// 范围使用 X 轴伺服绝对坐标（mm），只约束绘图及轮廓间保持的 X；待机位仍是 (Xc, 0, 0)。
+/// 范围使用 X 轴伺服绝对坐标（mm），只约束绘图及轮廓间保持的 X；待机位由纸面中心逆解得出（B 按 ΔZ 对准纸面中心）。
 /// </summary>
 public sealed record XReciprocationSettings(
     bool Enabled,
     Millimeters MinX,
     Millimeters MaxX,
     int RoundTrips,
-    double SamplingToleranceMm = 0.5)
+    double SamplingToleranceMm = 0.5,
+    XRoundTripCountMode CountMode = XRoundTripCountMode.Manual,
+    XRoundTripAutoStrategy? AutoStrategy = null)
 {
     /// <summary>每次开启往返时建议的上限：在给出实测依据前先限制换向频率。</summary>
     public const int MaxRoundTrips = 10;
@@ -89,7 +134,15 @@ public sealed record XReciprocationSettings(
         var errors = new List<string>();
         if (!double.IsFinite(MinX.Value) || !double.IsFinite(MaxX.Value)) errors.Add("X 往返范围必须为有限数值。");
         else if (MinX.Value >= MaxX.Value) errors.Add("X 最小位置必须小于最大位置。");
-        if (RoundTrips is < 1 or > MaxRoundTrips) errors.Add($"每张图往返次数必须为 1–{MaxRoundTrips} 的整数。");
+        // 手动次数始终参与校验（切回手动时必须立即可用）；自动模式下它只是休眠的手动数值，不校验，
+        // 也不参与规划——有效次数由自动选择器确定并写进最终计划。
+        if (CountMode is XRoundTripCountMode.Manual && RoundTrips is < 1 or > MaxRoundTrips)
+            errors.Add($"每张图往返次数必须为 1–{MaxRoundTrips} 的整数。");
+        if (CountMode is XRoundTripCountMode.Auto)
+        {
+            if (AutoStrategy is null) errors.Add("自动次数模式缺少自动策略配置。");
+            else errors.AddRange(AutoStrategy.Validate());
+        }
         if (!double.IsFinite(SamplingToleranceMm) || SamplingToleranceMm <= 0) errors.Add("X 采样容差必须为正的有限数值。");
         return errors;
     }
@@ -97,7 +150,7 @@ public sealed record XReciprocationSettings(
     /// <summary>
     /// 余弦往返曲线：X(p) = Xmin + (Xmax−Xmin)/2 × [1−cos(2πN·p)]，p 为整张图累计绘制长度的进度。
     /// 端点关于进度的一阶导数为零，所以换向处 X 时间速度自然过零；该曲线只是位置分配，
-    /// 时间域速度与加速度仍由规划器的三轴动态约束验证。
+    /// 时间域 X 速度与加速度由规划器核验，A/B 动态核验暂不参与规划降速。
     /// </summary>
     public double XAt(double progress) =>
         MinX.Value + (MaxX.Value - MinX.Value) / 2 * (1 - Math.Cos(2 * Math.PI * RoundTrips * progress));
@@ -118,6 +171,10 @@ public sealed record AxisDynamicLimits(
     double BSpeedDegreesPerSecond,
     double BAccelDegreesPerSecondSquared)
 {
+    /// <summary>当前往返规划只依赖 X 动态参数；A/B 参数不影响其可用性。</summary>
+    public bool IsXUsable => double.IsFinite(XSpeedMmPerSecond) && XSpeedMmPerSecond > 0 &&
+        double.IsFinite(XAccelMmPerSecondSquared) && XAccelMmPerSecondSquared > 0;
+
     public bool IsUsable => new[] { XSpeedMmPerSecond, XAccelMmPerSecondSquared, ASpeedDegreesPerSecond,
         AAccelDegreesPerSecondSquared, BSpeedDegreesPerSecond, BAccelDegreesPerSecondSquared }.All(value => double.IsFinite(value) && value > 0);
 }

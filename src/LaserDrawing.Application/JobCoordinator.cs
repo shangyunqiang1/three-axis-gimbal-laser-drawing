@@ -197,17 +197,17 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         controller.TryGetAxisMotionLimits(EngineeringAxis.B)?.SoftLimitsFromController == true;
 
     /// <summary>
-    /// 各轴当前生效的动态参数（速度/加速度，取自控制器报告的驱动参数），供规划核验各轴速度与加减速；
-    /// 任一轴无法报告或数值不可用时返回 null——规划跳过该核验，也不得声称已核验。
+    /// 当前往返规划只核验 X 动态参数；X 不可用时返回 null。
+    /// A/B 保留可取得的参数，但缺失时不阻断 X 核验，且不声称已经核验 A/B 动态能力。
     /// </summary>
     public AxisDynamicLimits? TryGetAxisDynamicLimits()
     {
         var x = controller.TryGetDynamicProfile(EngineeringAxis.X);
         var a = controller.TryGetDynamicProfile(EngineeringAxis.A);
         var b = controller.TryGetDynamicProfile(EngineeringAxis.B);
-        if (x is null || a is null || b is null) return null;
-        var limits = new AxisDynamicLimits(x.Speed, x.Accel, a.Speed, a.Accel, b.Speed, b.Accel);
-        return limits.IsUsable ? limits : null;
+        if (x is null) return null;
+        var limits = new AxisDynamicLimits(x.Speed, x.Accel, a?.Speed ?? 0, a?.Accel ?? 0, b?.Speed ?? 0, b?.Accel ?? 0);
+        return limits.IsXUsable ? limits : null;
     }
 
     private double ForwardLimitOf(EngineeringAxis axis, double fallback) =>
@@ -943,6 +943,51 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
             await controller.MoveAxisToAsync(axis, target, cancellationToken);
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
             SetHoldMotion(new HoldMotionState(HoldMotionKind.Positioning, axis, Math.Sign(distance), anchor, Math.Abs(distance), target, anchor, null));
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>
+    /// Moves all three axes to one absolute target pose in one action (e.g. the operator's 到待机位置 / 到打包位置).
+    /// Same safety premises as hold-to-run positioning — connected, homed, idle, no alarms or soft limits, targets
+    /// inside the margin-trimmed soft range — plus the engineering rejections (batch demo, running job, hold press,
+    /// manual laser output). The laser is forced off first so no manual motion can ever draw; arrival is proven by
+    /// the periodic readback, not by this call returning.
+    /// </summary>
+    public async Task MoveAxesToAsync(IReadOnlyDictionary<EngineeringAxis, double> targets, string actionName, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (targets.Count == 0) throw new ArgumentException("定位目标为空。", nameof(targets));
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            RejectEngineeringMotionDuringExecution();
+            RejectWhileHoldMotionActive(actionName);
+            await RefreshAxisLimitsBestEffortAsync(cancellationToken);
+            var snapshot = await controller.ReadSnapshotAsync(cancellationToken);
+            LatestSnapshot = snapshot;
+            if (snapshot.Connection != ConnectionState.Connected)
+                throw new InvalidOperationException("控制器未连接或状态未知，拒绝定位。");
+            if (snapshot.X.Moving || snapshot.A.Moving || snapshot.B.Moving)
+                throw new InvalidOperationException("三轴仍在运动，请等待静止后再执行定位。");
+            // 先强制关光再运动：手动定位绝不能拖着亮着的激光在纸面上划线。
+            await controller.RequestImmediateLaserOffAsync(cancellationToken);
+            foreach (var (axis, target) in targets)
+            {
+                if (!double.IsFinite(target))
+                    throw new InvalidOperationException($"{axis} 轴定位目标必须是有效的有限数值。");
+                if (!AxisHomed(snapshot, axis))
+                    throw new InvalidOperationException($"{axis} 轴未回零，拒绝定位。请先在“伺服回零”页执行 {axis} 轴回零。");
+                if (AxisSoftLimitActive(snapshot, axis))
+                    throw new InvalidOperationException($"{axis} 轴已触发软限位，请先排除限位状态。");
+                var (reverse, forward) = SafeAxisRange(axis);
+                if (target < reverse || target > forward)
+                    throw new InvalidOperationException(
+                        $"{axis} 轴定位目标 {target:F3} 超出预留 {SoftLimitSafetyMargin:F0} 裕量的软限位安全范围 {reverse:F3}~{forward:F3}，拒绝定位。");
+            }
+            foreach (var (axis, target) in targets)
+                await controller.MoveAxisToAsync(axis, target, cancellationToken);
+            LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
         finally { _gate.Release(); }
     }

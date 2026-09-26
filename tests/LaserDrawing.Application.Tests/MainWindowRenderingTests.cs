@@ -265,7 +265,8 @@ public sealed class MainWindowRenderingTests
                     ["PaperCenterXInput"] = ("Xc（中心 X）", "Operator.CenterX"),
                     ["XRecipMinInput"] = ("X 最小位置", "Operator.XMinPosition"),
                     ["XRecipMaxInput"] = ("X 最大位置", "Operator.XMaxPosition"),
-                    ["XRecipRoundTripsInput"] = ("每张图往返次数", "Operator.XRoundTrips"),
+                    ["XRecipRoundTripsInput"] = ("手动往返次数", "Operator.XRoundTrips"),
+                    ["XRecipTargetPeriodInput"] = ("自动往返目标周期", "Operator.XRoundTripTargetPeriod"),
                     ["PaperVerticalOffsetInput"] = ("ΔZ（上下偏移）", "Operator.VerticalOffset")
                 };
                 var paperInputs = Descendants(root).OfType<TextBox>()
@@ -287,8 +288,29 @@ public sealed class MainWindowRenderingTests
                 Assert.NotNull(toggleBinding);
                 Assert.Equal("Operator.XReciprocationEnabled", toggleBinding.ParentBinding.Path?.Path);
 
+                // 次数模式选择器：自动/手动两项，绑定模式索引；手动次数仅在手动模式可编辑。
+                var modeSelector = Descendants(root).OfType<ComboBox>().Single(box =>
+                    AutomationProperties.GetAutomationId(box) == "XRecipCountModeSelector");
+                Assert.Equal("往返次数", AutomationProperties.GetName(modeSelector));
+                Assert.Equal(["自动", "手动"], modeSelector.Items.OfType<ComboBoxItem>().Select(item => item.Content).ToArray());
+                var modeBinding = BindingOperations.GetBindingExpression(modeSelector, ComboBox.SelectedIndexProperty);
+                Assert.NotNull(modeBinding);
+                Assert.Equal("Operator.XRoundTripModeIndex", modeBinding.ParentBinding.Path?.Path);
+                var modeSelectorIsEnabled = BindingOperations.GetBinding(modeSelector, UIElement.IsEnabledProperty);
+                Assert.NotNull(modeSelectorIsEnabled);
+                Assert.Equal("Operator.IsXReciprocationInputEnabled", modeSelectorIsEnabled.Path?.Path);
+                var roundTripsInput = paperInputs.Single(input => input.Id == "XRecipRoundTripsInput");
+                var roundTripsIsEnabled = BindingOperations.GetBinding(roundTripsInput.Input, UIElement.IsEnabledProperty);
+                Assert.NotNull(roundTripsIsEnabled);
+                Assert.Equal("Operator.IsXRoundTripsInputEnabled", roundTripsIsEnabled.Path?.Path);
+                // 目标周期仅在自动模式下可编辑；数值随操作员设置持久化。
+                var periodInput = paperInputs.Single(input => input.Id == "XRecipTargetPeriodInput");
+                var periodIsEnabled = BindingOperations.GetBinding(periodInput.Input, UIElement.IsEnabledProperty);
+                Assert.NotNull(periodIsEnabled);
+                Assert.Equal("Operator.IsXRoundTripTargetPeriodInputEnabled", periodIsEnabled.Path?.Path);
 
-                // 界面顺序：Xc 之后是往返开关，随后才是 X 范围与次数输入。
+
+                // 界面顺序：Xc 之后是往返开关，随后是 X 范围、次数模式选择器与手动次数输入。
                 var tree = Descendants(root).ToArray();
                 var toggleTreeIndex = Array.IndexOf(tree, toggle);
                 var minXTreeIndex = Array.IndexOf(tree,
@@ -297,6 +319,12 @@ public sealed class MainWindowRenderingTests
                     tree.OfType<TextBox>().First(input => AutomationProperties.GetAutomationId(input) == "PaperCenterXInput"));
                 Assert.True(centerTreeIndex < toggleTreeIndex && toggleTreeIndex < minXTreeIndex,
                     "往返开关必须位于 Xc 与 X 范围输入之间");
+                var modeSelectorTreeIndex = Array.IndexOf(tree, modeSelector);
+                var roundTripsTreeIndex = Array.IndexOf(tree, roundTripsInput.Input);
+                var maxXTreeIndex = Array.IndexOf(tree,
+                    tree.OfType<TextBox>().First(input => AutomationProperties.GetAutomationId(input) == "XRecipMaxInput"));
+                Assert.True(maxXTreeIndex < modeSelectorTreeIndex && modeSelectorTreeIndex < roundTripsTreeIndex,
+                    "次数模式选择器必须位于 X 范围与手动次数输入之间");
                 Assert.Equal(paperInputs.Length, paperInputs.Select(input => input.Id).Distinct().Count());
                 foreach (var paperInput in paperInputs)
                 {
@@ -325,7 +353,7 @@ public sealed class MainWindowRenderingTests
     [InlineData("演示操作员", 1160, 720)]
     [InlineData("设备工程师", 1160, 720)]
     [InlineData("维护管理员", 1160, 720)]
-    public async Task Offline_roles_render_and_keep_software_stop_visible(string role, int width, int height)
+    public async Task Offline_roles_render_and_keep_the_footer_action_bar_usable(string role, int width, int height)
     {
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -343,14 +371,22 @@ public sealed class MainWindowRenderingTests
                 root.Arrange(new Rect(0, 0, width, height));
                 root.UpdateLayout();
                 Assert.Equal(width, root.ActualWidth);
-                var stop = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "软件停止（非急停）");
-                var bounds = stop.TransformToAncestor(root).TransformBounds(new Rect(stop.RenderSize));
-                Assert.True(bounds.Width > 0 && bounds.Height > 0);
-                Assert.True(bounds.Left >= 0 && bounds.Top >= 0 && bounds.Right <= width && bounds.Bottom <= height,
-                    $"Software stop is clipped: {bounds} in {width}x{height}");
+                // 页脚是批量运行与手动动作的操作区：批量开始/停止常驻，手动按钮未演示时可见；
+                // 软件停止按钮已从页脚移除（批量停止/暂停承担运行停止）。
+                var footerStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
+                var footerBounds = footerStart.TransformToAncestor(root).TransformBounds(new Rect(footerStart.RenderSize));
+                Assert.True(footerBounds.Width > 0 && footerBounds.Height > 0);
+                Assert.True(footerBounds.Left >= 0 && footerBounds.Top >= 0 && footerBounds.Right <= width && footerBounds.Bottom <= height,
+                    $"Footer batch start is clipped: {footerBounds} in {width}x{height}");
                 Assert.False(vm.Operator.CanStart);
                 Assert.Same(Brushes.SlateGray, vm.Operator.ConnectionBrush);
-                Assert.Same(vm.Operator.StopCommand, stop.Command);
+                Assert.Same(vm.Operator.StartBatchCommand, footerStart.Command);
+                Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "软件停止（非急停）");
+                foreach (var caption in new[] { "到待机位置", "到打包位置", "打开激光", "关闭激光" })
+                {
+                    var manual = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
+                    Assert.Equal(Visibility.Visible, manual.Visibility);
+                }
                 foreach (var element in Descendants(root).Prepend(root))
                 {
                     var values = element.GetLocalValueEnumerator();
@@ -365,11 +401,11 @@ public sealed class MainWindowRenderingTests
                 if (role == "演示操作员")
                 {
                     // The preview caption and the duration share one line since the single-job controls moved
-                    // under the preview; that line must still clear the fixed stop footer.
+                    // under the preview; that line must still clear the fixed footer action bar.
                     var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.Contains("理论绘制时长"));
                     var durationBounds = duration.TransformToAncestor(root).TransformBounds(new Rect(duration.RenderSize));
-                    Assert.True(durationBounds.Bottom < bounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
-                        "The duration must remain visible above the fixed stop footer.");
+                    Assert.True(durationBounds.Bottom < footerBounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
+                        "The duration must remain visible above the fixed footer action bar.");
                     Assert.All(Descendants(root).OfType<Button>().Where(button => button.Content?.ToString() == "刷新"),
                         button => Assert.Same(vm.Operator.RefreshCommand, button.Command));
 
@@ -584,20 +620,16 @@ public sealed class MainWindowRenderingTests
                         Assert.True(batch.ActualWidth >= width - 80, $"批量横幅应横跨整页，实际 {batch.ActualWidth:F0}（{width}x{height}）");
                         Assert.True(batch.ActualHeight <= 150, $"批量横幅应保持单行高度，实际 {batch.ActualHeight:F0}（{width}x{height}）");
 
-                        // The run actions left the banner for the paper column, enlarged: the batch
-                        // precheck runs inside 开始批量演示, so the standalone 批量预检 button is gone.
-                        foreach (var caption in new[] { "开始批量演示", "停止批量演示" })
+                        // The run actions moved to the fixed footer action bar (batch start/stop plus the four
+                        // manual buttons): the batch precheck runs inside 开始批量演示, so the standalone
+                        // 批量预检 button is gone. Manual buttons stay visible while no batch is running.
+                        foreach (var caption in new[] { "开始批量演示", "停止批量演示", "到待机位置", "到打包位置", "打开激光", "关闭激光" })
                         {
                             var action = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
                             var actionAt = action.TranslatePoint(new Point(0, 0), root);
                             Assert.True(actionAt.Y >= batchAt.Y + batch.ActualHeight - 1, $"{caption} 应在横幅之下（{width}x{height}）");
-                            Assert.True(actionAt.X > previewAt.X, $"{caption} 应在右栏（{width}x{height}）");
-                            Assert.True(action.ActualWidth >= 100, $"{caption} 应放大为整栏宽，实际 {action.ActualWidth:F0}（{width}x{height}）");
-                            Assert.True(action.ActualHeight >= 44, $"{caption} 应放大，实际 {action.ActualHeight:F0}（{width}x{height}）");
-                            // The 330px paper column scrolls at the minimum viewport; at the design viewport the
-                            // enlarged run actions must be on screen without scrolling the column.
-                            if (width >= 1440)
-                                Assert.True(actionAt.Y + action.ActualHeight <= height, $"{caption} 应在首屏内（{width}x{height}）");
+                            Assert.True(action.ActualHeight >= 36, $"{caption} 应保持可点高度，实际 {action.ActualHeight:F0}（{width}x{height}）");
+                            Assert.True(actionAt.Y + action.ActualHeight <= height, $"{caption} 应在页脚内（{width}x{height}）");
                         }
                         // 预检已并入演示按钮：清单非空即可点击（点击后先自动批量预检），独立预检按钮不复存在。
                         Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "批量预检");
@@ -768,13 +800,22 @@ public sealed class MainWindowRenderingTests
                     Assert.All(homeButtons, button => Assert.Equal(ClickMode.Press, button.ClickMode));
                 }
                 Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "受控调试");
+                // 页脚操作区在所有页面提供一对手动激光按钮（未演示时可见）；“激光控制”页自带另一对，
+                // 由工程师 VM 维护故障锁定状态。软件停止按钮已从页脚移除。
                 var manualLaserButtons = Descendants(root).OfType<Button>()
                     .Where(button => button.Content?.ToString() is "打开激光" or "关闭激光")
                     .ToArray();
-                Assert.Equal(tabName == "激光控制" ? 2 : 0, manualLaserButtons.Length);
-                var stop = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "软件停止（非急停）");
-                var stopBounds = stop.TransformToAncestor(root).TransformBounds(new Rect(stop.RenderSize));
-                Assert.True(stopBounds.Right <= width && stopBounds.Bottom <= height, $"Software stop is clipped: {stopBounds}");
+                Assert.Equal(tabName == "激光控制" ? 4 : 2, manualLaserButtons.Length);
+                Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "软件停止（非急停）");
+                var footerBatchStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
+                var footerBatchStop = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "停止批量演示");
+                Assert.Same(vm.Operator.StartBatchCommand, footerBatchStart.Command);
+                Assert.Same(vm.Operator.StopBatchCommand, footerBatchStop.Command);
+                foreach (var footerButton in new[] { footerBatchStart, footerBatchStop })
+                {
+                    var footerBounds = footerButton.TransformToAncestor(root).TransformBounds(new Rect(footerButton.RenderSize));
+                    Assert.True(footerBounds.Right <= width && footerBounds.Bottom <= height, $"Footer button is clipped: {footerBounds}");
+                }
 
                 var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
                 if (!string.IsNullOrWhiteSpace(directory))
@@ -839,8 +880,14 @@ public sealed class MainWindowRenderingTests
                 Assert.Equal(3, holdButtons.Count(button => button.Content?.ToString() == "按住定位"));
                 Assert.Equal(3, buttons.Count(button => button.Content?.ToString() == "停止"));
 
+                // 手动动作页另有“打包位置”区（同样的 UniformGrid 结构与输入框），轴控件以 AutomationId
+                // 圈定范围，预算/定位输入的断言都只覆盖三轴按住控件。
+                var axisControls = Named(workspace, "AxisHoldControls");
+                var axisControlsBottom = axisControls.TransformToAncestor(workspace)
+                    .TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
+
                 // Each axis carries its travel budget and its positioning target; both are two-decimal inputs.
-                var inputs = Descendants(workspace).OfType<TextBox>().ToArray();
+                var inputs = Descendants(axisControls).OfType<TextBox>().ToArray();
                 Assert.Equal(6, inputs.Length);
                 Assert.All(inputs, input => Assert.Equal(2, DecimalField.GetDecimals(input)));
 
@@ -875,9 +922,6 @@ public sealed class MainWindowRenderingTests
 
                 // The per-axis JOG direction mapping and its save live below the controls, so the state the operator
                 // must read before pressing never competes with the buttons for room.
-                var axisControls = Descendants(workspace).OfType<UniformGrid>().Single();
-                var axisControlsBottom = axisControls.TransformToAncestor(workspace)
-                    .TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
                 var directions = Descendants(workspace).OfType<CheckBox>().ToArray();
                 Assert.Equal(
                     ["X 轴 JOG+ 取反", "A 轴 JOG+ 取反", "B 轴 JOG+ 取反"],
@@ -991,7 +1035,8 @@ public sealed class MainWindowRenderingTests
                 Layout();
                 var workspace = Descendants(root).OfType<EngineerWorkspace>().Single();
                 var xJog = Descendants(workspace).OfType<Button>().Single(button => HoldAction.GetParameter(button) == "X+");
-                var axisControls = Descendants(workspace).OfType<UniformGrid>().Single();
+                // 手动动作页另有“打包位置”UniformGrid，轴控件以 AutomationId 圈定。
+                var axisControls = Named(workspace, "AxisHoldControls");
                 var beforeY = xJog.TransformToAncestor(workspace).Transform(new Point()).Y;
                 var axisControlsBottom = axisControls.TransformToAncestor(workspace).TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
 

@@ -7,8 +7,8 @@ namespace LaserDrawing.App;
 
 /// <summary>
 /// The operator's paper entry (纸面距离 / W / H / Xc / ΔZ) and X reciprocation settings (往返开关 / X 最小与最大
-/// 位置 / 每张图往返次数) as last used, kept as decimal text so the box shows back exactly what was typed.
-/// These are the next start's defaults: <see cref="Default"/> only seeds the first run.
+/// 位置 / 次数模式 / 手动每张图往返次数) as last used, kept as decimal text so the box shows back exactly what
+/// was typed. These are the next start's defaults: <see cref="Default"/> only seeds the first run.
 /// </summary>
 public sealed record PaperSetupConfiguration(
     int SchemaVersion,
@@ -20,40 +20,58 @@ public sealed record PaperSetupConfiguration(
     bool? XReciprocationEnabled = null,
     string? XMinPosition = null,
     string? XMaxPosition = null,
-    string? XRoundTrips = null)
+    string? XRoundTrips = null,
+    bool? XRoundTripCountAuto = null,
+    string? XRoundTripTargetPeriod = null)
 {
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
-    /// <summary>A4 portrait at the paper distance the machine draws at, with the shipped X reciprocation defaults.</summary>
+    /// <summary>自动往返目标周期的界面可设范围（秒）：下界避免无意义的高频换向，上界与图间间隔一致。</summary>
+    public const double MinTargetPeriodSeconds = 1;
+    public const double MaxTargetPeriodSeconds = 3600;
+
+    /// <summary>
+    /// A4 portrait at the paper distance the machine draws at, with the shipped X reciprocation defaults.
+    /// 新安装默认自动次数模式：操作员无需为每张图输入次数；手动次数框保留随包值作为休眠的手动默认，
+    /// 目标周期默认 15 秒（自动模式的节奏偏好，操作员页可改）。
+    /// </summary>
     public static PaperSetupConfiguration Default { get; } = new(
         CurrentSchemaVersion, "1000.00", "210.00", "297.00", "75.00", "0.00",
         XReciprocationEnabled: XReciprocationSettings.Default.Enabled,
         XMinPosition: XReciprocationSettings.Default.MinX.Value.ToString("0.00", CultureInfo.InvariantCulture),
         XMaxPosition: XReciprocationSettings.Default.MaxX.Value.ToString("0.00", CultureInfo.InvariantCulture),
-        XRoundTrips: XReciprocationSettings.Default.RoundTrips.ToString(CultureInfo.InvariantCulture));
+        XRoundTrips: XReciprocationSettings.Default.RoundTrips.ToString(CultureInfo.InvariantCulture),
+        XRoundTripCountAuto: true,
+        XRoundTripTargetPeriod: XRoundTripAutoStrategy.Default.TargetPeriodSeconds.ToString("0.#", CultureInfo.InvariantCulture));
 
     /// <summary>
-    /// Old files (schema 1) predate the reciprocation fields: they deserialize into nulls, which this method
-    /// fills with the shipped defaults while keeping every stored paper value — a missing field never wipes
-    /// what the operator saved. Hand-edited schema-2 files missing a field are normalized the same way.
+    /// Old files (schema 1/2) predate the count mode: they migrate into manual mode when they carry a
+    /// historical manual round-trip count (升级不悄悄改变既有演示), and into automatic mode when the count
+    /// field is absent altogether. Hand-edited current-schema files missing a field are normalized the same
+    /// way — a missing field never wipes what the operator saved, and the mode field is only trusted when
+    /// the file actually stores it.
     /// </summary>
     [System.Text.Json.Serialization.JsonIgnore]
     public PaperSetupConfiguration Normalized => SchemaVersion switch
     {
-        1 => this with
+        1 or 2 => this with
         {
             SchemaVersion = CurrentSchemaVersion,
             XReciprocationEnabled = XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled,
             XMinPosition = XMinPosition ?? Default.XMinPosition,
             XMaxPosition = XMaxPosition ?? Default.XMaxPosition,
-            XRoundTrips = XRoundTrips ?? Default.XRoundTrips
+            XRoundTrips = XRoundTrips ?? Default.XRoundTrips,
+            XRoundTripCountAuto = XRoundTripCountAuto ?? XRoundTrips is null,
+            XRoundTripTargetPeriod = XRoundTripTargetPeriod ?? Default.XRoundTripTargetPeriod
         },
         CurrentSchemaVersion => this with
         {
             XReciprocationEnabled = XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled,
             XMinPosition = XMinPosition ?? Default.XMinPosition,
             XMaxPosition = XMaxPosition ?? Default.XMaxPosition,
-            XRoundTrips = XRoundTrips ?? Default.XRoundTrips
+            XRoundTrips = XRoundTrips ?? Default.XRoundTrips,
+            XRoundTripCountAuto = XRoundTripCountAuto ?? XRoundTrips is null,
+            XRoundTripTargetPeriod = XRoundTripTargetPeriod ?? Default.XRoundTripTargetPeriod
         },
         _ => this
     };
@@ -64,28 +82,47 @@ public sealed record PaperSetupConfiguration(
     /// calibration version is a placeholder here: this value only ever initialises the input boxes, and
     /// planning rebuilds the setup with the loaded model version. Whether Xc and the reciprocation range fit
     /// the machine's actual travel is deliberately not checked here — that is the precheck's machine-validity
-    /// job against the controller's live limits.
+    /// job against the controller's live limits. When the reciprocation toggle is off, every reciprocation
+    /// field is dormant and is not parsed or validated (关闭往返后停用参数不阻止保存与加载)；in automatic
+    /// mode the target period is active and must be a usable number of seconds while the manual count stays
+    /// dormant, and the roles flip in manual mode.
     /// </summary>
     public static bool TryParse(PaperSetupConfiguration configuration, out PaperSetup setup, out XReciprocationSettings reciprocation)
     {
         setup = null!;
         reciprocation = XReciprocationSettings.Default;
         var enabled = configuration.XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled;
-        var minX = configuration.XMinPosition ?? "50.00";
-        var maxX = configuration.XMaxPosition ?? "100.00";
-        var roundTrips = configuration.XRoundTrips ?? "1";
+        var countAuto = configuration.XRoundTripCountAuto ?? configuration.XRoundTrips is null;
         if (!TryParseField(configuration.PaperDistance, out var paperDistance) ||
             !TryParseField(configuration.Width, out var width) ||
             !TryParseField(configuration.Height, out var height) ||
             !TryParseField(configuration.CenterX, out var centerX) ||
-            !TryParseField(configuration.VerticalOffset, out var verticalOffset) ||
-            !TryParseField(minX, out var minXValue) ||
-            !TryParseField(maxX, out var maxXValue))
+            !TryParseField(configuration.VerticalOffset, out var verticalOffset))
             return false;
         var candidate = new PaperSetup(new(paperDistance), new(0), new(width), new(height), new(centerX), new(verticalOffset), "paper-setup");
         if (candidate.Validate().Count > 0) return false;
-        if (!int.TryParse(roundTrips, NumberStyles.Integer, CultureInfo.InvariantCulture, out var trips)) return false;
-        var settings = new XReciprocationSettings(enabled, new(minXValue), new(maxXValue), trips);
+        if (!enabled)
+        {
+            setup = candidate;
+            reciprocation = new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1);
+            return true;
+        }
+        var minX = configuration.XMinPosition ?? "50.00";
+        var maxX = configuration.XMaxPosition ?? "100.00";
+        if (!TryParseField(minX, out var minXValue) || !TryParseField(maxX, out var maxXValue))
+            return false;
+        var roundTripsText = configuration.XRoundTrips ?? "1";
+        var targetPeriodText = configuration.XRoundTripTargetPeriod ?? Default.XRoundTripTargetPeriod!;
+        var roundTrips = 1;
+        if (!countAuto && !int.TryParse(roundTripsText, NumberStyles.Integer, CultureInfo.InvariantCulture, out roundTrips))
+            return false;
+        var targetPeriod = XRoundTripAutoStrategy.Default.TargetPeriodSeconds;
+        if (countAuto && (!double.TryParse(targetPeriodText, NumberStyles.Float, CultureInfo.InvariantCulture, out targetPeriod) ||
+                targetPeriod < MinTargetPeriodSeconds || targetPeriod > MaxTargetPeriodSeconds))
+            return false;
+        var settings = new XReciprocationSettings(enabled, new(minXValue), new(maxXValue), roundTrips,
+            CountMode: countAuto ? XRoundTripCountMode.Auto : XRoundTripCountMode.Manual,
+            AutoStrategy: countAuto ? new XRoundTripAutoStrategy(targetPeriod) : null);
         if (settings.Validate().Count > 0) return false;
         setup = candidate;
         reciprocation = settings;
@@ -125,7 +162,7 @@ public sealed class PaperSetupStore(string path, ITextFileStore textFileStore) :
         {
             var configuration = JsonSerializer.Deserialize<PaperSetupConfiguration>(textFileStore.ReadAllText(Path), JsonOptions)
                 ?? throw new InvalidOperationException("纸面参数文件为空或无效。");
-            // 旧版本文件在此迁移到当前结构：只补齐缺失的新字段，其余保存值原样保留。
+            // 旧版本文件在此迁移到当前结构：只补齐缺失的新字段（含次数模式），其余保存值原样保留。
             return new(Validate(configuration.Normalized), null);
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException)
@@ -143,7 +180,7 @@ public sealed class PaperSetupStore(string path, ITextFileStore textFileStore) :
             throw new InvalidOperationException("不支持的纸面参数文件版本。");
         if (!PaperSetupConfiguration.TryParse(configuration, out _, out _))
             throw new InvalidOperationException(
-                "纸面参数无效：纸面距离需为 500–2000 mm、W/H 需大于 0，X 往返范围与次数需为合法数值，且全部为有限数值。");
+                "纸面参数无效：纸面距离需为 500–2000 mm、W/H 需大于 0，X 往返范围、手动次数与自动目标周期需为合法数值，且全部为有限数值。");
         return configuration;
     }
 }

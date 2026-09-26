@@ -12,7 +12,11 @@ public sealed record BatchDemoItem(string Name, ArtworkDocument Artwork);
 public sealed record BatchDemoSettings(PaperSetup Setup, Recipe Recipe, bool Loop, TimeSpan DwellBetweenImages,
     XReciprocationSettings? XReciprocation = null);
 
-public sealed record BatchDemoProgress(int CompletedImages, int TotalImages, string CurrentName, string Status);
+/// <summary>
+/// Batch progress snapshot. <see cref="CurrentIndex"/> is the playing image's zero-based position in the
+/// playlist (−1 before the first image starts), so the shell can mark the playlist slot and swap the preview.
+/// </summary>
+public sealed record BatchDemoProgress(int CompletedImages, int TotalImages, string CurrentName, string Status, int CurrentIndex = -1);
 
 /// <summary><see cref="CompletedAll"/> is false when the batch stopped early, with the reason in <see cref="Status"/>.</summary>
 public sealed record BatchDemoResult(bool CompletedAll, string Status);
@@ -74,7 +78,7 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                 {
                     stopping.Token.ThrowIfCancellationRequested();
                     var item = items[index];
-                    Report(completed, items.Count, item.Name, $"正在准备：{item.Name}");
+                    Report(completed, items.Count, item.Name, $"正在准备：{item.Name}", index);
 
                     JobPreparationResult prepared;
                     try
@@ -85,31 +89,31 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                     }
                     catch (Exception error) when (error is not OperationCanceledException)
                     {
-                        return Failed(completed, items.Count, item.Name, $"“{item.Name}”规划失败：{error.Message}");
+                        return Failed(completed, items.Count, item.Name, $"“{item.Name}”规划失败：{error.Message}", index);
                     }
 
                     stopping.Token.ThrowIfCancellationRequested();
                     if (!prepared.Preflight.Passed)
                         return Failed(completed, items.Count, item.Name,
-                            $"“{item.Name}”预检未通过：{prepared.Preflight.Failures.FirstOrDefault() ?? "请检查参数"}");
+                            $"“{item.Name}”预检未通过：{prepared.Preflight.Failures.FirstOrDefault() ?? "请检查参数"}", index);
 
                     var started = await _coordinator.StartAsync(settings.Setup, settings.Recipe, prepared.Prepared.Plan, stopping.Token).ConfigureAwait(false);
                     if (!started.Passed)
                         return Failed(completed, items.Count, item.Name,
-                            $"“{item.Name}”无法启动：{started.Failures.FirstOrDefault() ?? "状态不满足"}");
+                            $"“{item.Name}”无法启动：{started.Failures.FirstOrDefault() ?? "状态不满足"}", index);
 
                     Report(completed, items.Count, item.Name,
-                        $"正在绘制：{item.Name} · {prepared.Prepared.Plan.ExecutionPointCount} 个实际轨迹点");
+                        $"正在绘制：{item.Name} · {prepared.Prepared.Plan.ExecutionPointCount} 个实际轨迹点", index);
                     var abnormal = await WaitForCompletionAsync(stopping.Token).ConfigureAwait(false);
-                    if (abnormal is not null) return Failed(completed, items.Count, item.Name, abnormal);
+                    if (abnormal is not null) return Failed(completed, items.Count, item.Name, abnormal, index);
 
                     completed++;
-                    Report(completed, items.Count, item.Name, $"已完成：{item.Name}");
+                    Report(completed, items.Count, item.Name, $"已完成：{item.Name}", index);
 
                     var isLastOfList = index == items.Count - 1;
                     if ((!isLastOfList || settings.Loop) && settings.DwellBetweenImages > TimeSpan.Zero)
                     {
-                        Report(completed, items.Count, item.Name, $"间隔 {settings.DwellBetweenImages.TotalSeconds:F0} 秒后继续");
+                        Report(completed, items.Count, item.Name, $"间隔 {settings.DwellBetweenImages.TotalSeconds:F0} 秒后继续", index);
                         await Task.Delay(settings.DwellBetweenImages, stopping.Token).ConfigureAwait(false);
                     }
                 }
@@ -158,14 +162,14 @@ public sealed class BatchDemoRunner : IAsyncDisposable
         return null;
     }
 
-    private BatchDemoResult Failed(int completed, int total, string name, string status)
+    private BatchDemoResult Failed(int completed, int total, string name, string status, int currentIndex = -1)
     {
-        OnProgress(new BatchDemoProgress(completed, total, name, status));
+        OnProgress(new BatchDemoProgress(completed, total, name, status, currentIndex));
         return new(false, status);
     }
 
-    private void Report(int completed, int total, string name, string status) =>
-        OnProgress(new BatchDemoProgress(completed, total, name, status));
+    private void Report(int completed, int total, string name, string status, int currentIndex = -1) =>
+        OnProgress(new BatchDemoProgress(completed, total, name, status, currentIndex));
 
     private void OnProgress(BatchDemoProgress progress) => Progress?.Invoke(this, progress);
 

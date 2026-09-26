@@ -42,6 +42,30 @@ public sealed class BatchDemoRunnerTests
     }
 
     [Fact]
+    public async Task Progress_carries_the_playing_items_playlist_index()
+    {
+        // 进度附带正在播放条目的清单下标：操作员页用它选中播放清单卡片并切换中部预览。
+        await using var controller = TestLimits.LegacySimulator();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
+        advances.Start();
+        await using var runner = new BatchDemoRunner(Preparation(coordinator), coordinator, TimeSpan.FromMilliseconds(5));
+        var indexes = new List<int>();
+        runner.Progress += (_, progress) =>
+        {
+            if (!progress.Status.StartsWith("正在绘制：")) return;
+            lock (indexes) indexes.Add(progress.CurrentIndex);
+            _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+        };
+
+        var result = await runner.RunAsync([Item("甲"), Item("乙")], Settings(loop: false, dwell: TimeSpan.Zero), CancellationToken.None);
+
+        Assert.True(result.CompletedAll, result.Status);
+        Assert.Equal([0, 1], indexes);
+    }
+
+    [Fact]
     public async Task Stops_the_whole_batch_when_an_image_fails_its_preflight()
     {
         await using var controller = TestLimits.LegacySimulator();

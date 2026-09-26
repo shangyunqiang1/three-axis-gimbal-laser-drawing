@@ -751,6 +751,25 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public void Configuration_draft_round_trips_the_packing_position()
+    {
+        var codec = new ZMotionConfigurationValidator();
+        var baseline = VerifiedOptions() with { PackingPositionX = 12.5, PackingPositionA = -3.25, PackingPositionB = 8 };
+        var draft = codec.ReadDraft(JsonSerializer.Serialize(baseline));
+        Assert.Equal(12.5, draft.PackingPositionX);
+        Assert.Equal(-3.25, draft.PackingPositionA);
+        Assert.Equal(8, draft.PackingPositionB);
+
+        // 清空一个分量后保存：未配置的分量原样保留为 null，操作员「到打包位置」会明确拒绝。
+        draft.PackingPositionB = null;
+        var json = codec.ApplyDraft(JsonSerializer.Serialize(baseline), draft);
+        var persisted = ZMotionOptions.Parse(json);
+        Assert.Equal(12.5, persisted.PackingPositionX);
+        Assert.Equal(-3.25, persisted.PackingPositionA);
+        Assert.Null(persisted.PackingPositionB);
+    }
+
+    [Fact]
     public void Configuration_draft_round_trips_editable_kinematics()
     {
         var codec = new ZMotionConfigurationValidator();

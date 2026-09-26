@@ -31,6 +31,9 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
             LaserActiveHigh = options.LaserActiveHigh,
             LaserOnDelayMs = options.LaserOnDelayMs,
             LaserOffDelayMs = options.LaserOffDelayMs,
+            PackingPositionX = options.PackingPositionX,
+            PackingPositionA = options.PackingPositionA,
+            PackingPositionB = options.PackingPositionB,
             BufferCapacity = options.BufferCapacity,
             Axes = [ToDraft("X", options.Engineering?.X), ToDraft("A", options.Engineering?.A), ToDraft("B", options.Engineering?.B)],
             Kinematics = ToKinematicsDraft(options.Kinematics)
@@ -56,6 +59,9 @@ public sealed class ZMotionConfigurationValidator : IMachineConfigurationCodec
             LaserActiveHigh = draft.LaserActiveHigh,
             LaserOnDelayMs = draft.LaserOnDelayMs,
             LaserOffDelayMs = draft.LaserOffDelayMs,
+            PackingPositionX = draft.PackingPositionX,
+            PackingPositionA = draft.PackingPositionA,
+            PackingPositionB = draft.PackingPositionB,
             Kinematics = draft.Kinematics.ToCalibration(),
             Engineering = engineering with
             {

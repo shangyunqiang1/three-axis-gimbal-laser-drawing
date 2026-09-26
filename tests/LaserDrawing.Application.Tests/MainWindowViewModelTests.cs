@@ -185,7 +185,7 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.Operator.CanStart);
         Assert.Contains("SP 前瞻", viewModel.Operator.MotionPlanText);
         Assert.Contains("MERGE 开启", viewModel.Operator.MotionPlanText);
-        Assert.Contains("拐角降速", viewModel.Operator.TheoreticalDrawingDuration);
+        Assert.Contains("转角", viewModel.Operator.TheoreticalDrawingDuration);
         // 预检已并入演示按钮：按钮常可用，点击后会自动重新预检，因此不再由预检结果决定可用性。
         Assert.True(viewModel.Operator.StartCommand.CanExecute(null));
         Assert.True(notifications > 0);
@@ -1470,7 +1470,8 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Precheck_summary_reports_the_planned_x_range_round_trips_and_duration()
     {
-        // 预检摘要给出实际计划 X 范围、往返次数与预计时长；关闭往返时明确说明 X 固定为 Xc。
+        // 新安装默认自动模式：预检摘要给出自动确定的次数、选择原因与时长区分；切换到手动后给出
+        // 设定次数；关闭往返时明确说明 X 固定为 Xc。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -1479,12 +1480,22 @@ public sealed class MainWindowViewModelTests
             TestLimits.Wide);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
 
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.True(viewModel.Operator.IsXRoundTripAuto, "新安装默认自动次数模式");
+        Assert.Contains("本图自动往返", viewModel.Operator.Message);
+        Assert.Contains("X 将在 50.00–100.00 mm 往返", viewModel.Operator.Message);
+        Assert.Contains("有效绘图预计", viewModel.Operator.Message);
+        Assert.Contains("绘图及开关光等待预计", viewModel.Operator.Message);
+
+        viewModel.Operator.XRoundTripModeIndex = 1;
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
         Assert.Contains("X 将在 50.00–100.00 mm 往返 1 次", viewModel.Operator.Message);
-        Assert.Contains("预计时长", viewModel.Operator.Message);
 
         viewModel.Operator.XReciprocationEnabled = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -1503,6 +1514,250 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         return viewModel.Operator;
+    }
+
+    [Fact]
+    public async Task Auto_count_mode_precheck_reports_the_selected_count_without_manual_input()
+    {
+        // 自动次数模式：预检确定整张图的往返次数并在摘要中给出，不要求操作员输入次数。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.Operator.XRoundTripModeIndex = 0; // 自动
+        viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
+
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.Contains("本图自动往返", viewModel.Operator.Message);
+        Assert.Contains("有效绘图预计", viewModel.Operator.Message);
+        Assert.InRange(viewModel.Operator.ActualTrajectoryPointCount ?? 0, 1, int.MaxValue);
+    }
+
+    [Fact]
+    public async Task Auto_mode_target_period_is_settable_and_drives_the_selected_count()
+    {
+        // 目标周期是可设置项：默认纸面下五角星基准约 6.5 秒，周期 3 秒时初选并选定 2 次；越界值阻断预检。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.Operator.XRoundTripModeIndex = 0;
+        viewModel.Operator.XRoundTripTargetPeriod = "3";
+        viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
+
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.Contains("本图自动往返 2 次", viewModel.Operator.Message);
+        Assert.Contains("目标周期 3 秒", viewModel.Operator.Message);
+
+        viewModel.Operator.XRoundTripTargetPeriod = "0";
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.False(viewModel.Operator.CanStart);
+        Assert.Contains("目标周期", viewModel.Operator.Message);
+    }
+
+    [Fact]
+    public async Task Switching_count_modes_keeps_the_manual_value_and_invalidates_the_precheck()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.Operator.XRoundTrips = "3";
+        viewModel.Operator.XRoundTripModeIndex = 0; // 切到自动
+
+        Assert.True(viewModel.Operator.IsXRoundTripAuto);
+        Assert.False(viewModel.Operator.IsXRoundTripsInputEnabled);
+        // 切换模式不覆盖手动次数。
+        Assert.Equal("3", viewModel.Operator.XRoundTrips);
+        Assert.False(viewModel.Operator.HasPrechecked);
+
+        viewModel.Operator.XRoundTripModeIndex = 1; // 切回手动：数值仍在
+        Assert.False(viewModel.Operator.IsXRoundTripAuto);
+        Assert.True(viewModel.Operator.IsXRoundTripsInputEnabled);
+        Assert.Equal("3", viewModel.Operator.XRoundTrips);
+    }
+
+    [Fact]
+    public async Task Reciprocation_input_availability_follows_the_toggle_in_both_modes()
+    {
+        // 输入可用性随往返开关（而不仅是模式切换）刷新：关闭后手动次数与目标周期都禁用，
+        // 重新开启后按当前模式恢复，通知不得遗漏。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator,
+                new CalibratedKinematicsModel(
+                    new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+                    TestLimits.Wide)));
+        var oper = viewModel.Operator;
+        oper.XRoundTripModeIndex = 1; // 手动
+        var raised = new List<string>();
+        oper.PropertyChanged += (_, changed) => raised.Add(changed.PropertyName ?? "");
+
+        oper.XReciprocationEnabled = false;
+
+        Assert.False(oper.IsXReciprocationInputEnabled);
+        Assert.False(oper.IsXRoundTripsInputEnabled);
+        Assert.False(oper.IsXRoundTripTargetPeriodInputEnabled);
+        Assert.Contains(nameof(OperatorViewModel.IsXRoundTripsInputEnabled), raised);
+        Assert.Contains(nameof(OperatorViewModel.IsXRoundTripTargetPeriodInputEnabled), raised);
+
+        raised.Clear();
+        oper.XReciprocationEnabled = true;
+
+        // 手动模式：手动次数恢复可编辑，目标周期保持休眠。
+        Assert.True(oper.IsXRoundTripsInputEnabled);
+        Assert.False(oper.IsXRoundTripTargetPeriodInputEnabled);
+        Assert.Contains(nameof(OperatorViewModel.IsXRoundTripsInputEnabled), raised);
+        Assert.Contains(nameof(OperatorViewModel.IsXRoundTripTargetPeriodInputEnabled), raised);
+    }
+
+    [Fact]
+    public async Task Batch_run_disables_and_reenables_the_reciprocation_inputs()
+    {
+        await using var controller = TestLimits.LegacySimulator();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.Operator.CenterX = "0"; // Match the simulator's centered X travel.
+        var oper = viewModel.Operator;
+        oper.XMinPosition = "40"; // 往返范围落在旧控制器的 ±75 行程内。
+        oper.XMaxPosition = "70";
+        oper.SelectPatternCommand.Execute(oper.Patterns[0]);
+        oper.AddCurrentArtworkToBatchCommand.Execute(null);
+
+        var drawing = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewModel.Operator.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName == nameof(OperatorViewModel.BatchProgressText) &&
+                oper.BatchProgressText.StartsWith("正在绘制")) drawing.TrySetResult();
+        };
+        var running = ((AsyncCommand)oper.StartBatchCommand).ExecuteAsync();
+        await drawing.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(oper.IsBatchRunning);
+        // 批量占用设备：往返范围、手动次数与目标周期一并禁用。
+        Assert.False(oper.IsXReciprocationInputEnabled);
+        Assert.False(oper.IsXRoundTripsInputEnabled);
+        Assert.False(oper.IsXRoundTripTargetPeriodInputEnabled);
+
+        await ((AsyncCommand)oper.StopBatchCommand).ExecuteAsync();
+        await running;
+
+        Assert.False(oper.IsBatchRunning);
+        // 新装默认自动模式：批量结束后目标周期恢复可编辑。
+        Assert.True(oper.IsXReciprocationInputEnabled);
+        Assert.True(oper.IsXRoundTripTargetPeriodInputEnabled);
+        Assert.False(oper.IsXRoundTripsInputEnabled);
+    }
+
+    [Fact]
+    public async Task Disabled_reciprocation_ignores_stale_inputs_until_reenabled()
+    {
+        // 关闭往返后执行既有固定 X 行为：停用的参数（含非法周期）不阻断预检；重新开启后按现值校验。
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var kinematics = new CalibratedKinematicsModel(
+            new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
+            TestLimits.Wide);
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        var oper = viewModel.Operator;
+        oper.XRoundTripModeIndex = 0; // 自动
+        oper.XRoundTripTargetPeriod = "0";
+        oper.SelectPatternCommand.Execute(oper.Patterns[0]);
+
+        oper.XReciprocationEnabled = false;
+        await ((AsyncCommand)oper.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(oper.CanStart, oper.Message);
+        Assert.Contains("X 固定为 Xc", oper.Message);
+
+        oper.XReciprocationEnabled = true;
+        await ((AsyncCommand)oper.PrecheckCommand).ExecuteAsync();
+
+        Assert.False(oper.CanStart);
+        Assert.Contains("目标周期", oper.Message);
+    }
+
+    [Fact]
+    public async Task Batch_progress_marks_the_playing_playlist_item_and_swaps_the_preview()
+    {
+        // 批量演示播到哪张，播放清单就选中哪张、中部图纸显示随之切换；批次结束后回到编辑状态。
+        await using var controller = TestLimits.LegacySimulator();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
+        viewModel.CenterX = "0"; // Match the simulator's centered X travel.
+        var star = viewModel.Patterns[0];
+        var spiral = viewModel.Patterns[2];
+        viewModel.SelectPatternCommand.Execute(star);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+        viewModel.SelectPatternCommand.Execute(spiral);
+        viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
+
+        await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
+        advances.Start();
+        var firstStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        viewModel.PropertyChanged += (_, changed) =>
+        {
+            if (changed.PropertyName != nameof(OperatorViewModel.BatchProgressText)) return;
+            if (viewModel.BatchProgressText.StartsWith($"正在绘制：{star.Name}")) firstStarted.TrySetResult();
+            if (viewModel.BatchProgressText.StartsWith($"正在绘制：{spiral.Name}")) secondStarted.TrySetResult();
+        };
+
+        var running = ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
+        await firstStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var deadline = DateTime.UtcNow.AddSeconds(10);
+        while (viewModel.SelectedBatchItem?.Position != 1 && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Equal(1, viewModel.SelectedBatchItem!.Position);
+        Assert.Equal(star.Name, viewModel.DrawingName);
+        Assert.Equal(star.Points.Count, viewModel.PreviewPoints.Count);
+
+        // 仿真器不会自己完成缓冲块：逐块放行，直到批次推进到第二张。
+        await Task.Run(async () =>
+        {
+            while (!secondStarted.Task.IsCompleted)
+            {
+                await controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+                await Task.Delay(10);
+            }
+        }).WaitAsync(TimeSpan.FromSeconds(10));
+        deadline = DateTime.UtcNow.AddSeconds(5);
+        while (viewModel.SelectedBatchItem?.Position != 2 && DateTime.UtcNow < deadline) await Task.Delay(10);
+        Assert.Equal(2, viewModel.SelectedBatchItem!.Position);
+        Assert.Equal(spiral.Name, viewModel.DrawingName);
+        Assert.Equal(spiral.Points.Count, viewModel.PreviewPoints.Count);
+
+        await ((AsyncCommand)viewModel.StopBatchCommand).ExecuteAsync();
+        await running;
+
+        // 批次结束后中部预览与名称恢复为操作员正在编辑的图案（最后一次选中是旋涡）。
+        Assert.False(viewModel.IsBatchRunning);
+        Assert.Equal(spiral.Name, viewModel.DrawingName);
+        Assert.Equal(spiral.Points.Count, viewModel.PreviewPoints.Count);
     }
 
     [Fact]

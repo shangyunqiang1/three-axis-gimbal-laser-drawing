@@ -209,9 +209,10 @@ public class XReciprocationPlanningTests
         // 加速度上限低到任何同步降速都无法满足换向曲率需求。
         var limits = new AxisDynamicLimits(575, 0.0001, 180, 360, 180, 360);
 
-        var error = Assert.Throws<InvalidOperationException>(() =>
+        var error = Assert.Throws<PlanningException>(() =>
             planner.Plan(points, Setup, Recipe, Settings(3), limits));
 
+        Assert.Equal(PlanningFailureCategory.DynamicInfeasible, error.Category);
         Assert.Contains("X 轴", error.Message);
         Assert.Contains("降速", error.Message);
     }
@@ -220,8 +221,9 @@ public class XReciprocationPlanningTests
     public void Reciprocation_requires_a_specified_x_kinematics_model()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(Travel));
-        var error = Assert.Throws<InvalidOperationException>(() =>
+        var error = Assert.Throws<PlanningException>(() =>
             planner.Plan([new(new(0), new(0)), new(new(100), new(0))], Setup, Recipe, Settings(1), null));
+        Assert.Equal(PlanningFailureCategory.InvalidInput, error.Category);
         Assert.Contains("指定 X", error.Message);
     }
 
@@ -254,8 +256,8 @@ public class XReciprocationPlanningTests
         Assert.NotEmpty(Settings(0).Validate());                                 // 次数下界
         Assert.NotEmpty(Settings(XReciprocationSettings.MaxRoundTrips + 1).Validate());  // 次数上界
         Assert.NotEmpty(new XReciprocationSettings(true, new(double.NaN), new(100), 1).Validate());
-        Assert.Throws<InvalidOperationException>(() => planner.Plan(points, Setup, Recipe, Settings(0), null));
-        Assert.Throws<InvalidOperationException>(() => planner.Plan(points, Setup, Recipe, Settings(1, double.PositiveInfinity, 100), null));
+        Assert.Throws<PlanningException>(() => planner.Plan(points, Setup, Recipe, Settings(0), null));
+        Assert.Throws<PlanningException>(() => planner.Plan(points, Setup, Recipe, Settings(1, double.PositiveInfinity, 100), null));
     }
 
     [Fact]

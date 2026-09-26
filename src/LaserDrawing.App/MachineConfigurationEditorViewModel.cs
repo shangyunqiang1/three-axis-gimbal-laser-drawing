@@ -43,6 +43,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
         SaveHomingOffsetsCommand = new AsyncCommand(_ => SaveHomingOffsetsAsync());
         SaveJogDirectionsCommand = new AsyncCommand(_ => SaveJogDirectionsAsync());
         SaveLaserConfigurationCommand = new AsyncCommand(_ => SaveLaserConfigurationAsync());
+        SavePackingPositionCommand = new AsyncCommand(_ => SavePackingPositionAsync());
         SaveKinematicsCommand = new AsyncCommand(_ => SaveKinematicsAsync());
         SaveRecipesCommand = new AsyncCommand(_ => SaveRecipesAsync());
         ReloadCommand = new RelayCommand(_ => Reload());
@@ -54,6 +55,7 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
     public ICommand SaveHomingOffsetsCommand { get; }
     public ICommand SaveJogDirectionsCommand { get; }
     public ICommand SaveLaserConfigurationCommand { get; }
+    public ICommand SavePackingPositionCommand { get; }
     public ICommand SaveKinematicsCommand { get; }
     public ICommand SaveRecipesCommand { get; }
     public ICommand ReloadCommand { get; }
@@ -218,6 +220,57 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
     {
         if (milliseconds is < 0 or > Recipe.MaxLaserDelayMs)
             throw new InvalidOperationException($"{name}必须为 0～{Recipe.MaxLaserDelayMs} 之间的整数毫秒。");
+    }
+
+    /// <summary>
+    /// Saves the packing position (X/A/B) to machine.json and refreshes the running summary, so the operator's
+    /// 「到打包位置」 action uses the new pose without a restart. The values are upper-computer targets only:
+    /// nothing is written to the controller, and the coordinator re-checks homing and soft limits at motion time.
+    /// </summary>
+    private async Task SavePackingPositionAsync()
+    {
+        try
+        {
+            _owner.RequireEngineerAccess();
+            if (!IsAvailable) throw new InvalidOperationException("未找到 machine.json。");
+            if (_textFileStore is null) throw new InvalidOperationException("当前运行未配置机器文件存储。");
+            if (_codec is null) throw new InvalidOperationException("当前运行未配置机器参数编解码器。");
+            var (x, a, b) = ValidatePackingPosition();
+
+            var sourceJson = _textFileStore.ReadAllText(_configurationPath!);
+            var sourceDraft = _codec.ReadDraft(sourceJson);
+            sourceDraft.PackingPositionX = x;
+            sourceDraft.PackingPositionA = a;
+            sourceDraft.PackingPositionB = b;
+            var updatedJson = _codec.ApplyDraft(sourceJson, sourceDraft);
+            _codec.Validate(updatedJson);
+            _textFileStore.WriteAllTextAtomically(_configurationPath!, updatedJson);
+            _sourceJson = updatedJson;
+            Draft = _codec.ReadDraft(updatedJson);
+
+            if (_owner.MachineConfiguration is { } current)
+                _owner.UpdateMachineConfiguration(current with
+                {
+                    PackingPositionX = x,
+                    PackingPositionA = a,
+                    PackingPositionB = b
+                });
+
+            Status = $"打包位置已保存：X {x:F2} mm · A {a:F2}° · B {b:F2}°；操作员页「到打包位置」按新位置执行。";
+            _owner.ReportMessage(Status);
+            await _owner.RecordAsync("PackingPositionSaved",
+                $"已保存打包位置：X={x:R} mm，A={a:R}°，B={b:R}°；未向控制器写入任何参数。");
+        }
+        catch (Exception error) { Status = $"打包位置未保存：{error.Message}"; }
+    }
+
+    private (double X, double A, double B) ValidatePackingPosition()
+    {
+        if (Draft.PackingPositionX is not { } x || Draft.PackingPositionA is not { } a || Draft.PackingPositionB is not { } b)
+            throw new InvalidOperationException("打包位置需要同时填写 X（mm）、A（°）、B（°）三个分量。");
+        if (!double.IsFinite(x) || !double.IsFinite(a) || !double.IsFinite(b))
+            throw new InvalidOperationException("打包位置的三个分量都必须是有效的有限数值。");
+        return (x, a, b);
     }
 
     private async Task SaveHomingOffsetsAsync()
