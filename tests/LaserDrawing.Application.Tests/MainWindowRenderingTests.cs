@@ -813,6 +813,14 @@ public sealed class MainWindowRenderingTests
                     Assert.True(vm.Operator.PrioritizeDrawingSpeed);
                     toggle.IsChecked = false;
                     Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    var corner = Descendants(root).OfType<CheckBox>().Single(box => AutomationProperties.GetAutomationId(box) == "CornerFidelityToggle");
+                    Assert.True(corner.IsEnabled);
+                    Assert.False(corner.IsChecked);
+                    corner.IsChecked = true;
+                    Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
+                    var curveAcceleration = Descendants(root).OfType<TextBox>().Single(box =>
+                        AutomationProperties.GetName(box) == "配方曲线向心加速度");
+                    Assert.Equal(vm.Operator.CurveCentripetalAcceleration, curveAcceleration.Text);
                 }
                 if (tabName == "伺服回零")
                 {

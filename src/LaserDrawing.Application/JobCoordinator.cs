@@ -116,6 +116,8 @@ public sealed class PreflightService
             failures.Add($"轨迹计划的激光等待参数与当前配方不一致" +
                 $"（计划：开光 {plan.LaserTiming.OnDelayMs} ms / 关光 {plan.LaserTiming.OffDelayMs} ms；" +
                 $"当前：开光 {recipe.LaserOnDelayMs} ms / 关光 {recipe.LaserOffDelayMs} ms）。请重新预检后启动。");
+        if (plan is not null && plan.PreserveCorners != recipe.PreserveCorners)
+            failures.Add("轨迹计划的尖角保真选项与当前配方不一致，请重新预检后启动。");
         // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
         if (plan is not null && enforcedLimits is { } limits)
         {
@@ -206,7 +208,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         var a = controller.TryGetDynamicProfile(EngineeringAxis.A);
         var b = controller.TryGetDynamicProfile(EngineeringAxis.B);
         if (x is null) return null;
-        var limits = new AxisDynamicLimits(x.Speed, x.Accel, a?.Speed ?? 0, a?.Accel ?? 0, b?.Speed ?? 0, b?.Accel ?? 0);
+        var limits = new AxisDynamicLimits(x.Speed, x.Accel, a?.Speed ?? 0, a?.Accel ?? 0, b?.Speed ?? 0, b?.Accel ?? 0,
+            x.SrampMilliseconds);
         return limits.IsXUsable ? limits : null;
     }
 

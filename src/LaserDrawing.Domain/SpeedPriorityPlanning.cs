@@ -22,7 +22,7 @@ public sealed partial class TrajectoryPlanner
         var initial = requested.Enabled ? requested.RoundTrips : 0;
         if (requested.Enabled && requested.CountMode == XRoundTripCountMode.Auto)
         {
-            var baseline = PlanFixedX(contours, setup, recipe, token);
+            var baseline = PlanFixedX(contours, setup, recipe, limits, token);
             var strategy = requested.AutoStrategy!;
             initial = (int)Math.Clamp(Math.Floor(baseline.EffectiveDrawingSeconds / strategy.TargetPeriodSeconds + .5),
                 strategy.MinRoundTrips, strategy.MaxRoundTrips);
@@ -41,11 +41,14 @@ public sealed partial class TrajectoryPlanner
             var adjusted = recipe with
             {
                 DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * scale,
-                CornerAccelerationMmPerSecondSquared = recipe.CornerAccelerationMmPerSecondSquared * scale * scale
+                CornerAccelerationMmPerSecondSquared = recipe.CornerAccelerationMmPerSecondSquared * scale * scale,
+                CurveCentripetalAccelerationMmPerSecondSquared =
+                    recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * scale * scale
             };
             ValidatePriorityDynamics(canonical, setup, adjusted, settings, specified, limits, token);
             // 完整几何、投影容差、软限位、缓冲编译仍用用户的精度参数；不启用旧 X 整图降速路径。
-            return PlanReciprocated(contours, setup, adjusted, settings, null, token);
+            // 动态核验已单独完成，这里不把 limits 当作同步降速输入，只作为估时基准传入。
+            return PlanReciprocated(contours, setup, adjusted, settings, null, token, estimationLimits: limits);
         }, token);
         // 身份只包含数值策略结果；中文提示的数字格式会随区域设置改变，不应改变计划身份。
         var material = JsonSerializer.Serialize(new
@@ -63,7 +66,7 @@ public sealed partial class TrajectoryPlanner
     }
 
     // 动态估算使用独立的纸面弧长网格；不使用用于控制器投影精度的细分点距。
-    // 统一按原纸面拐角模型计算，不新增尖角分类/停车，也不把渲染或投影细分密度当成曲率。
+    // 使用与执行相同的转角选项；尖角保真在转角零速衔接，其余位置计算连续曲率。
     private void ValidatePriorityDynamics(IReadOnlyList<IReadOnlyList<PaperPoint>> contours,
         PaperSetup setup, Recipe recipe, XReciprocationSettings settings, IXSpecifiedKinematicsModel model,
         AxisDynamicLimits limits, CancellationToken token)
@@ -109,7 +112,7 @@ public sealed partial class TrajectoryPlanner
                 }
                 offset += length;
             }
-            ApplySpeedProfiles(commands, segments, recipe);
+            ApplySpeedProfiles(commands, segments, recipe, limits);
         }
         var violations = FindDynamicViolations(commands, drawing, recipe, settings, total, limits);
         for (var i = 0; i < drawing.Count; i++)
@@ -118,7 +121,7 @@ public sealed partial class TrajectoryPlanner
             var s = drawing[i].Segment;
             var profile = commands[s.CommandIndex].SpeedProfile!;
             var mapping = s.AxisLength / s.PaperLength;
-            var peak = Math.Min(recipe.DrawingSpeedMmPerSecond, Math.Sqrt(Math.Max(0,
+            var peak = Math.Min(profile.CruiseSpeed / mapping, Math.Sqrt(Math.Max(0,
                 recipe.CornerAccelerationMmPerSecondSquared * s.PaperLength +
                 (Math.Pow(profile.StartSpeed / mapping, 2) + Math.Pow(profile.EndSpeed / mapping, 2)) / 2)));
             var aSlope = (s.EndAxes.A.Value - s.StartAxes.A.Value) / s.PaperLength;
@@ -127,11 +130,18 @@ public sealed partial class TrajectoryPlanner
             Check("B", peak * Math.Abs(bSlope), limits.BSpeedDegreesPerSecond);
             var aCurve = 0.0;
             var bCurve = 0.0;
-            if (i > 0 && drawing[i - 1].Segment.CommandIndex + 1 == s.CommandIndex)
+            // 零速转角两侧分别核验切向加速度，不把静止换向当作高速曲率。
+            if (i > 0 && drawing[i - 1].Segment.CommandIndex + 1 == s.CommandIndex &&
+                (!recipe.PreserveCorners || !MustStopAtCorner(drawing[i - 1].Segment, s)))
             {
                 var p = drawing[i - 1].Segment;
-                // 保守使用设定纸面速度，避免尖角邻域的加速峰值被低估。
-                var factor = recipe.DrawingSpeedMmPerSecond * recipe.DrawingSpeedMmPerSecond / ((s.PaperLength + p.PaperLength) / 2);
+                // 已知曲线使用局部巡航上限；否则仍保守按设定速度核验。
+                var curvatureSpeed = recipe.PreserveCorners && p.End.IncomingCurveRadiusMm is not null &&
+                    s.End.IncomingCurveRadiusMm is not null
+                    ? Math.Max(profile.CruiseSpeed / mapping,
+                        commands[p.CommandIndex].SpeedProfile!.CruiseSpeed / (p.AxisLength / p.PaperLength))
+                    : recipe.DrawingSpeedMmPerSecond;
+                var factor = curvatureSpeed * curvatureSpeed / ((s.PaperLength + p.PaperLength) / 2);
                 aCurve = factor * Math.Abs(aSlope - (p.EndAxes.A.Value - p.StartAxes.A.Value) / p.PaperLength);
                 bCurve = factor * Math.Abs(bSlope - (p.EndAxes.B.Value - p.StartAxes.B.Value) / p.PaperLength);
             }

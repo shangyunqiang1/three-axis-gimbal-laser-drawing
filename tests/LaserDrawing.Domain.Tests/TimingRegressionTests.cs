@@ -61,9 +61,18 @@ public class TimingRegressionTests
         Assert.Equal(161, manualCoarse.ExecutionPointCount);
         Assert.Equal(1281, manualFine.ExecutionPointCount);
 
-        AssertStableAndQuick(fixedCoarse, fixedFine);
-        AssertStableAndQuick(manualCoarse, manualFine);
-        AssertStableAndQuick(autoCoarse, autoFine);
+        // 固定 X（无动态参数）沿用配方包络估时：对细分密度不敏感。
+        Assert.InRange(fixedCoarse.EstimatedDuration.TotalSeconds, 4.5, 5.2);
+        Assert.InRange(fixedFine.EstimatedDuration.TotalSeconds, 4.5, 5.2);
+        Assert.InRange(fixedFine.EstimatedDuration.TotalSeconds / fixedCoarse.EstimatedDuration.TotalSeconds, .95, 1.05);
+        // 往返计划带控制器动态参数：估时按基准轴 X 的 ACCEL（1000，高于配方 700）成形，略快于固定 X
+        // 基准；细分密度经"命令阶梯"单向微增（细分的结点速度更贴近配方包络），不允许异常降速回归。
+        foreach (var (coarsePlan, finePlan) in new[] { (manualCoarse, manualFine), (autoCoarse, autoFine) })
+        {
+            Assert.InRange(coarsePlan.EstimatedDuration.TotalSeconds, 3.9, 4.7);
+            Assert.InRange(finePlan.EstimatedDuration.TotalSeconds, 3.9, 4.7);
+            Assert.InRange(finePlan.EstimatedDuration.TotalSeconds / coarsePlan.EstimatedDuration.TotalSeconds, 1, 1.12);
+        }
         Assert.Equal(1, autoCoarse.XReciprocation!.RoundTrips);
         Assert.Equal(1, autoFine.XReciprocation!.RoundTrips);
     }
@@ -145,10 +154,4 @@ public class TimingRegressionTests
         Assert.Equal(expected.Hash, withUnusableAb.Hash);
     }
 
-    private static void AssertStableAndQuick(PlanSnapshot coarse, PlanSnapshot fine)
-    {
-        Assert.InRange(coarse.EstimatedDuration.TotalSeconds, 4.5, 5.2);
-        Assert.InRange(fine.EstimatedDuration.TotalSeconds, 4.5, 5.2);
-        Assert.InRange(fine.EstimatedDuration.TotalSeconds / coarse.EstimatedDuration.TotalSeconds, .95, 1.05);
-    }
 }

@@ -30,7 +30,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private bool _streamingStarted;
     private int _lastSubmittedIndex = -1;
     private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
-    private readonly Dictionary<EngineeringAxis, (double Speed, double Accel)> _controllerDynamicProfiles = [];
+    private readonly Dictionary<EngineeringAxis, (double Speed, double Accel, double SrampMilliseconds)> _controllerDynamicProfiles = [];
     private DateTimeOffset? _lastSoftLimitReadAt;
     private DateTimeOffset? _lastSoftLimitReadAttemptedAt;
     private bool? _lastSoftLimitReadSucceeded;
@@ -746,21 +746,23 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     {
         var drive = _options.Engineering?.ForAxis(axis).Drive;
         if (_controllerDynamicProfiles.TryGetValue(axis, out var controller))
-            return new(controller.Speed, controller.Accel, FromController: true)
+            return new(controller.Speed, controller.Accel, FromController: true, controller.SrampMilliseconds)
             {
                 ControllerReadAt = _lastDynamicReadAt,
                 ControllerReadAttemptedAt = _lastDynamicReadAttemptedAt,
                 LastControllerReadSucceeded = _lastDynamicReadSucceeded,
                 ConfiguredSpeed = drive?.Speed,
-                ConfiguredAccel = drive?.Accel
+                ConfiguredAccel = drive?.Accel,
+                ConfiguredSrampMilliseconds = drive?.Sramp
             };
-        return drive is null ? null : new(drive.Speed, drive.Accel)
+        return drive is null ? null : new(drive.Speed, drive.Accel, SrampMilliseconds: drive.Sramp)
         {
             ControllerReadAt = _lastDynamicReadAt,
             ControllerReadAttemptedAt = _lastDynamicReadAttemptedAt,
             LastControllerReadSucceeded = _lastDynamicReadSucceeded,
             ConfiguredSpeed = drive.Speed,
-            ConfiguredAccel = drive.Accel
+            ConfiguredAccel = drive.Accel,
+            ConfiguredSrampMilliseconds = drive.Sramp
         };
     }
 
@@ -845,14 +847,16 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
 
     /// <summary>
     /// Reads the drive SPEED / ACCEL registers per axis — the values ApplyAxisProfile writes, in the axis's
-    /// engineering unit. Any unanswered query keeps the previous controller values — or, before the first
+    /// engineering unit — plus SRAMP best effort (the S-curve smoothing time in ms that the duration estimate
+    /// accounts for; an unanswered query keeps 0 instead of failing the whole profile read).
+    /// Any unanswered SPEED/ACCEL query keeps the previous controller values — or, before the first
     /// successful read, the configuration — in force instead of inventing a profile.
     /// </summary>
     private bool ReadDynamicProfilesCore()
     {
         var attemptedAt = DateTimeOffset.Now;
         _lastDynamicReadAttemptedAt = attemptedAt;
-        var read = new Dictionary<EngineeringAxis, (double Speed, double Accel)>();
+        var read = new Dictionary<EngineeringAxis, (double Speed, double Accel, double SrampMilliseconds)>();
         foreach (var axis in ConfiguredMotionAxes())
         {
             var number = AxisNumber(axis);
@@ -862,7 +866,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                 _lastDynamicReadSucceeded = false;
                 return false;
             }
-            read[axis] = (speed, accel);
+            // SRAMP 只服务估时，读不到（旧固件/临时失败）按 0 计，不让整组动态参数读回失败。
+            var sramp = TryQueryAxisValue($"?SRAMP({number})", out var value) && value >= 0 ? value : 0;
+            read[axis] = (speed, accel, sramp);
         }
         _controllerDynamicProfiles.Clear();
         foreach (var (axis, profile) in read) _controllerDynamicProfiles[axis] = profile;

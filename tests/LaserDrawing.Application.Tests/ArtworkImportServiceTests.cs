@@ -388,7 +388,10 @@ public sealed class ArtworkImportServiceTests
             Assert.True(result.IsUsable, string.Join(" | ", result.Issues.Select(issue => issue.Message)));
             var contour = Assert.Single(result.Contours);
             Assert.True(contour.Count > 3);
-            Assert.Equal(contour[0], contour[^1]);
+            // 闭合的是几何坐标；末点还携带最后一段弧的入段半径。
+            Assert.Equal(contour[0].U, contour[^1].U);
+            Assert.Equal(contour[0].V, contour[^1].V);
+            Assert.Equal(5, contour[^1].IncomingCurveRadiusMm);
             Assert.True(contour.Max(point => point.V.Value) > 4.9);
         }
         finally

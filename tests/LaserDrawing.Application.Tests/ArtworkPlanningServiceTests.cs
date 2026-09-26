@@ -10,6 +10,35 @@ public sealed class ArtworkPlanningServiceTests
     private static readonly IKinematicsModel Model = new DemoKinematicsModel(TestLimits.Wide);
     private const string Circle = "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n";
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Corner_fidelity_keeps_imported_circle_samples_continuous(bool reciprocate)
+    {
+        var artwork = await Import(Circle);
+        var setup = new PaperSetup(new(1000), new(0), new(210), new(297), new(75), new(0), "circle");
+        var model = new CalibratedKinematicsModel(new("circle", SchemaVersion: 2, LaserOffsetZ: 55), TestLimits.Wide);
+        var recipe = new Recipe("circle", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2);
+        var settings = new XReciprocationSettings(reciprocate, new(50), new(100), 1);
+        var limits = new AxisDynamicLimits(575, 1000, 180, 360, 180, 360);
+        var service = new ArtworkPlanningService();
+        var original = service.Prepare(artwork, setup, recipe, model, settings, limits);
+        var cached = new ArtworkDocument(artwork.SourceName,
+            artwork.Contours.Select(c => (IReadOnlyList<PaperPoint>)c.Select(p => p with { IsCurveSample = false }).ToArray()).ToArray(),
+            artwork.Issues) { Source = artwork.Source, TessellationOptions = artwork.TessellationOptions };
+        var preserved = service.Prepare(cached, setup, recipe with { PreserveCorners = true }, model, settings, limits);
+        Assert.Contains(preserved.Layout.Contours.SelectMany(c => c), p => p.IsCurveSample);
+        Assert.All(preserved.Layout.Contours.Single().Skip(1), p =>
+            Assert.Equal(.1 * preserved.Layout.Scale, p.IncomingCurveRadiusMm!.Value, 10));
+        var drawing = preserved.Plan.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On)
+            .Select(c => c.SpeedProfile!).ToArray();
+        Assert.All(drawing.SkipLast(1), p => Assert.True(p.EndSpeed > 0));
+        Assert.All(drawing.Skip(1), p => Assert.True(p.StartSpeed > 0));
+        Assert.Equal(0, drawing[0].StartSpeed);
+        Assert.Equal(0, drawing[^1].EndSpeed);
+        Assert.Equal(original.Plan.EffectiveDrawingSeconds, preserved.Plan.EffectiveDrawingSeconds, 7);
+    }
+
     [Fact]
     public async Task Enlarged_curve_and_axis_path_share_the_requested_paper_error_budget()
     {

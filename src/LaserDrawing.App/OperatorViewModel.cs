@@ -15,7 +15,8 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
 
     public override string ToString() => $"{Name}，{ContourVertexCount} 个轮廓顶点{(IsClosed ? "（闭合）" : "")}，推荐：{Recipe}";
 }
-public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration, string MaxSegmentLength = "5.00");
+public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration,
+    string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null);
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -84,8 +85,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     private bool _xRoundTripAuto;
     private string _xRoundTripTargetPeriod = "15";
     private double _paperDistanceCorrectionMm;
-    private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00";
+    private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00",
+        _curveCentripetalAcceleration = "700.00";
     private bool _prioritizeDrawingSpeed;
+    private bool _preserveCorners;
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
     private bool _canStart, _hasPrechecked;
@@ -204,6 +207,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         ];
         var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
         _prioritizeDrawingSpeed = loadedRecipes.PrioritizeDrawingSpeed;
+        _preserveCorners = loadedRecipes.PreserveCorners;
         Recipes = loadedRecipes.Recipes.ToArray();
         SelectedPattern = Patterns[0];
         var initialRecipe = Recipes.FirstOrDefault(recipe => recipe.Name == loadedRecipes.SelectedRecipeName) ?? Recipes[0];
@@ -212,6 +216,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _segmentTolerance = initialRecipe.SegmentTolerance;
         _maxSegmentLength = initialRecipe.MaxSegmentLength;
         _cornerAcceleration = initialRecipe.CornerAcceleration;
+        _curveCentripetalAcceleration = initialRecipe.CurveCentripetalAcceleration ?? initialRecipe.CornerAcceleration;
         UpdatePreview(SelectedPattern.Points);
         RefreshCustomPatterns();
         RefreshBatchPlaylist();
@@ -492,6 +497,16 @@ public sealed class OperatorViewModel : ObservableViewModel
     }
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
 
+    public bool PreserveCorners
+    {
+        get => _preserveCorners;
+        internal set
+        {
+            if (!Set(ref _preserveCorners, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
     public bool PrioritizeDrawingSpeed
     {
         get => _prioritizeDrawingSpeed;
@@ -541,6 +556,17 @@ public sealed class OperatorViewModel : ObservableViewModel
         set
         {
             if (!Set(ref _cornerAcceleration, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+            OnPropertyChanged(nameof(MotionPlanText));
+        }
+    }
+    public string CurveCentripetalAcceleration
+    {
+        get => _curveCentripetalAcceleration;
+        set
+        {
+            if (!Set(ref _curveCentripetalAcceleration, value)) return;
             InvalidatePrecheck();
             OnPropertyChanged(nameof(CurrentRecipe));
             OnPropertyChanged(nameof(MotionPlanText));
@@ -597,7 +623,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
     public int? ActualTrajectoryPointCount => _plan?.ExecutionPointCount;
     public string TheoreticalDrawingDuration => _plan is not null
-        ? $"有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（绘制段加减速与转角）· 绘图及开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
+        ? $"{(_plan.PreserveCorners ? "尖角保真 · " : "")}有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（{(_plan.EstimatedWithControllerDynamics ? "按控制器轴动态参数估计" : "按配方加速度估计")}）· 绘图及开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
         : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
@@ -702,14 +728,18 @@ public sealed class OperatorViewModel : ObservableViewModel
     public int EffectiveBufferCapacity => _coordinator.Identity?.BufferCapacity ?? _machineOptions?.BufferCapacity ?? 512;
     public Recipe CurrentRecipe => new(Recipes.First(recipe => recipe.Name == SelectedRecipeName).Version,
         ParseRecipeValue(DrawingSpeed), ParseRecipeValue(SegmentTolerance), EffectiveBufferCapacity, ParseRecipeValue(CornerAcceleration), ParseRecipeValue(MaxSegmentLength),
-        _machineOptions?.LaserOnDelayMs ?? 0, _machineOptions?.LaserOffDelayMs ?? 0);
+        _machineOptions?.LaserOnDelayMs ?? 0, _machineOptions?.LaserOffDelayMs ?? 0)
+        {
+            PreserveCorners = PreserveCorners,
+            CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(CurveCentripetalAcceleration)
+        };
     public string MotionPlanText
     {
         get
         {
             var profiles = _plan?.Blocks.SelectMany(block => block.Commands).Select(command => command.SpeedProfile).OfType<SegmentSpeedProfile>().ToArray() ?? [];
             return profiles.Length == 0
-                ? $"SP 前瞻待预检 · BASE 轴连续插补 · 拐角加速度 {CornerAcceleration} mm/s²"
+                ? $"SP 前瞻待预检 · BASE 轴连续插补 · 直线加减速度 {CornerAcceleration} mm/s² · 曲线向心上限 {CurveCentripetalAcceleration} mm/s²"
                 : $"SP 前瞻 {profiles.Length} 段 · 实际轨迹点 {_plan!.ExecutionPointCount} · 段速 {profiles.Min(profile => profile.CruiseSpeed):F2}–{profiles.Max(profile => profile.CruiseSpeed):F2} 控制器单位/s · MERGE 开启";
         }
     }
@@ -1287,8 +1317,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             CurrentStep = 3;
             // 预检摘要给出实际计划的 X 范围、最终次数（自动/手动）、有效绘图时长与绘图+开关光等待
             // 时长（不含准备/收尾空移，故不称"总耗时"）以及阻断原因。
-            Message = result.Passed ? $"预检通过：{DescribePlanX(plan)}有效绘图预计 {plan.EffectiveDrawingSeconds:F1} 秒，" +
-                $"绘图及开关光等待预计 {plan.EstimatedDuration.TotalSeconds:F1} 秒，自动开始演示"
+            Message = result.Passed ? $"预检通过：{DescribePlanX(plan)}有效绘图预计 {plan.EffectiveDrawingSeconds:F1} 秒（{(plan.EstimatedWithControllerDynamics ? "按控制器轴动态参数" : "按配方加速度")}估计），"
+                + $"绘图及开关光等待预计 {plan.EstimatedDuration.TotalSeconds:F1} 秒，自动开始演示"
                 : $"预检未通过：{result.Failures.FirstOrDefault() ?? "请检查参数"}";
         }
         catch (Exception ex)
@@ -1640,11 +1670,12 @@ public sealed class OperatorViewModel : ObservableViewModel
         foreach (var recipe in Recipes)
         {
             var validation = new Recipe(recipe.Version, ParseRecipeValue(recipe.DrawingSpeed), ParseRecipeValue(recipe.SegmentTolerance),
-                EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration), ParseRecipeValue(recipe.MaxSegmentLength)).Validate();
+                EffectiveBufferCapacity, ParseRecipeValue(recipe.CornerAcceleration), ParseRecipeValue(recipe.MaxSegmentLength))
+                { CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration) }.Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
-        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed);
+        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed, PreserveCorners);
     }
 
     private void ApplyRecipe(string name)
@@ -1656,6 +1687,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         SegmentTolerance = recipe.SegmentTolerance;
         MaxSegmentLength = recipe.MaxSegmentLength;
         CornerAcceleration = recipe.CornerAcceleration;
+        CurveCentripetalAcceleration = recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -1669,6 +1701,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             DrawingSpeed = DrawingSpeed,
             SegmentTolerance = SegmentTolerance,
             CornerAcceleration = CornerAcceleration,
+            CurveCentripetalAcceleration = CurveCentripetalAcceleration,
             MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;

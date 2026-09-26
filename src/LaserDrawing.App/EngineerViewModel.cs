@@ -62,6 +62,18 @@ public sealed class EngineerViewModel : ObservableViewModel
         _coordinator.LatestSnapshot is not { A.Moving: true } &&
         _coordinator.LatestSnapshot is not { B.Moving: true };
 
+    public bool PreserveCorners
+    {
+        get => _owner.Operator.PreserveCorners;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.PreserveCorners = value;
+            OnPropertyChanged();
+        }
+    }
+
     public bool PrioritizeDrawingSpeed
     {
         get => _owner.Operator.PrioritizeDrawingSpeed;
@@ -194,6 +206,8 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("当前配方", _owner.Operator.SelectedRecipeName, _owner.Operator.CurrentRecipe.Version),
             new("绘制速度", $"{_owner.Operator.DrawingSpeed} mm/s", "实际进入轨迹估时和预检"),
             new("线段容差", $"{_owner.Operator.SegmentTolerance} mm", "实际进入预检"),
+            new("直线加减速度", $"{_owner.Operator.CornerAcceleration} mm/s²", "路径切向加减速前瞻"),
+            new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²", "按半径限制已知曲线速度"),
             new("缓冲容量", $"{_owner.Operator.EffectiveBufferCapacity} 项", "来自已连接控制器或受控配置")
         ],
         "激光控制" =>
@@ -217,6 +231,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     {
         OnPropertyChanged(nameof(CanChangeDrawingSpeedPriority));
         OnPropertyChanged(nameof(PrioritizeDrawingSpeed));
+        OnPropertyChanged(nameof(PreserveCorners));
         if (_coordinator.State == JobState.FaultLocked &&
             _coordinator.LastManualLaserTestStopReason is not null &&
             _coordinator.LatestSnapshot?.Laser != OutputState.Off)

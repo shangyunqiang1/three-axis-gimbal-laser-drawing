@@ -36,7 +36,8 @@ public static class ArtworkLayout
         var centerV = minV + height / 2;
         var laidOut = contours.Select(contour => (IReadOnlyList<PaperPoint>)contour.Select(point => new PaperPoint(
             new((point.U.Value - centerU) * scale + setup.CenterX.Value),
-            new((point.V.Value - centerV) * scale + setup.VerticalOffsetZ.Value))).ToArray()).ToArray();
+            new((point.V.Value - centerV) * scale + setup.VerticalOffsetZ.Value))
+            { IsCurveSample = point.IsCurveSample, IncomingCurveRadiusMm = point.IncomingCurveRadiusMm * scale }).ToArray()).ToArray();
         return new(laidOut, scale);
     }
 }

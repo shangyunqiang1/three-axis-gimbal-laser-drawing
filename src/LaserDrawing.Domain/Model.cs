@@ -11,7 +11,13 @@ public readonly record struct Degrees(double Value)
     public override string ToString() => $"{Value:F2}°";
 }
 
-public sealed record PaperPoint(Millimeters U, Millimeters V);
+public sealed record PaperPoint(Millimeters U, Millimeters V)
+{
+    /// <summary>已知圆/圆弧/椭圆内部离散点，不是真实轮廓转角。实体端点不设置。</summary>
+    public bool IsCurveSample { get; init; }
+    /// <summary>到达该点的曲线段最小曲率半径（纸面 mm）；null 表示非已知圆弧。</summary>
+    public double? IncomingCurveRadiusMm { get; init; }
+}
 public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
 {
     /// <summary>
@@ -168,6 +174,8 @@ public sealed record XReciprocationSettings(
 /// <summary>
 /// 规划时使用的各轴动态参数上限（控制器 SPEED/ACCEL 读回优先，与软限位同一刷新节奏；
 /// machine.json 驱动参数为离线兜底）。X 以 mm/s、mm/s² 计，A/B 以 °/s、°/s² 计。
+/// XSrampMilliseconds 是基准轴（X）的 S 曲线平滑时间，只用于估时（SP 插补的速度/加速度都以
+/// BASE 首轴参数为准）；0 表示未知，估时不计平滑。
 /// </summary>
 public sealed record AxisDynamicLimits(
     double XSpeedMmPerSecond,
@@ -175,7 +183,8 @@ public sealed record AxisDynamicLimits(
     double ASpeedDegreesPerSecond,
     double AAccelDegreesPerSecondSquared,
     double BSpeedDegreesPerSecond,
-    double BAccelDegreesPerSecondSquared)
+    double BAccelDegreesPerSecondSquared,
+    double XSrampMilliseconds = 0)
 {
     /// <summary>当前往返规划只依赖 X 动态参数；A/B 参数不影响其可用性。</summary>
     public bool IsXUsable => double.IsFinite(XSpeedMmPerSecond) && XSpeedMmPerSecond > 0 &&
@@ -195,6 +204,12 @@ public sealed record Recipe(
     int LaserOnDelayMs = 0,
     int LaserOffDelayMs = 0)
 {
+    /// <summary>轮廓非共线转角零速衔接；共线细分点连续通过。</summary>
+    public bool PreserveCorners { get; init; }
+    /// <summary>已知曲线的纸面向心加速度限值。null 沿用原加减速度，兼容旧配方。</summary>
+    public double? CurveCentripetalAccelerationMmPerSecondSquared { get; init; }
+    public double EffectiveCurveCentripetalAccelerationMmPerSecondSquared =>
+        CurveCentripetalAccelerationMmPerSecondSquared ?? CornerAccelerationMmPerSecondSquared;
     /// <summary>
     /// 激光开关等待时间的产品上限（毫秒）。激光器响应补偿的典型值远小于该值；固件对 MOVE_DELAY 的
     /// 实际取值范围以实机核验为准，这里只拒绝明显无意义的输入，不做静默截断。
@@ -204,7 +219,10 @@ public sealed record Recipe(
     public IReadOnlyList<string> Validate() =>
         string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
         !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
-        CornerAccelerationMmPerSecondSquared <= 0 || !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
+        CornerAccelerationMmPerSecondSquared <= 0 ||
+        (CurveCentripetalAccelerationMmPerSecondSquared is double curveAcceleration &&
+            (!double.IsFinite(curveAcceleration) || curveAcceleration <= 0)) ||
+        !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
         LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs
             ? ["配方参数无效。"]
             : [];

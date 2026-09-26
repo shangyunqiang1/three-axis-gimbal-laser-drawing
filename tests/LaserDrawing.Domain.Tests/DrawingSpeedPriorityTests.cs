@@ -89,7 +89,8 @@ public class DrawingSpeedPriorityTests
         Assert.Equal(min, info.ActualMinX);
         Assert.Equal(max, info.ActualMaxX);
         Assert.Equal(1, info.SpeedScale);
-        Assert.Equal(original.EffectiveDrawingSeconds, selected.EffectiveDrawingSeconds, 7);
+        // X 收紧只减少次数/行程、不降速；控制器动力学下 A/B 斜率含量随 X 范围略有变化，允许 0.01 s 级微差。
+        Assert.Equal(original.EffectiveDrawingSeconds, selected.EffectiveDrawingSeconds, 2);
         Assert.Equal(3, Settings.RoundTrips);
         Assert.NotEqual(original.Hash, selected.Hash);
     }
@@ -157,7 +158,9 @@ public class DrawingSpeedPriorityTests
         Assert.Equal(161, coarse.ExecutionPointCount);
         Assert.Equal(1281, fine.ExecutionPointCount);
         Assert.Equal(coarse.DrawingSpeedPriority, fine.DrawingSpeedPriority);
-        Assert.Equal(coarse.EffectiveDrawingSeconds, fine.EffectiveDrawingSeconds, 6);
+        // 控制器动力学估时按命令阶梯执行：细分的结点速度阶梯更贴近配方包络、估时略增，
+        // 但只允许有界差异（同图 <10%），不允许密度改变选择结果或异常降速。
+        Assert.InRange(fine.EffectiveDrawingSeconds / coarse.EffectiveDrawingSeconds, 1, 1.1);
         Assert.InRange(fine.EffectiveDrawingSeconds, 4.8, 10);
         // 改变输入轮廓的共线采样也不应改变动态核验。
         var dense = new List<PaperPoint>();

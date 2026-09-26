@@ -110,6 +110,7 @@ public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBl
 
     /// <summary>规划本计划时使用的激光开关等待时间；预检用它拒绝与当前配方不一致的过期计划。</summary>
     public LaserGateTiming LaserTiming { get; init; } = LaserGateTiming.Zero;
+    public bool PreserveCorners { get; init; }
 
     /// <summary>X 往返摘要；null 表示本次计划未启用往返（X 固定为 Xc 的兼容路径）。</summary>
     public XReciprocationPlanInfo? XReciprocation { get; init; }
@@ -117,9 +118,16 @@ public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBl
     /// <summary>
     /// 有效绘图时长（秒）：只累计实际绘制段的加减速、转角影响与闭合边，不含准备/收尾空移、
     /// 轮廓间关光空移与开关光等待。自动次数选择用它作为 T0/TN；与 <see cref="EstimatedDuration"/>
-    /// （另含门控等待）明确区分。
+    /// （另含门控等待）明确区分。结点速度指令不变，只有梯形加减速的成形来源不同：
+    /// <see cref="EstimatedWithControllerDynamics"/> 为真时按控制器基准轴 ACCEL 估计，否则按配方加速度。
     /// </summary>
     public double EffectiveDrawingSeconds { get; init; }
+
+    /// <summary>
+    /// 有效绘图时长是否按控制器轴动态参数（插补基准轴 X 的 ACCEL 与 SRAMP）估计。为假表示当时没有
+    /// 可用的控制器动态参数，估时沿用了配方转角加速度的纯梯形模型（偏保守，SP 段内实际峰值速度会更高）。
+    /// </summary>
+    public bool EstimatedWithControllerDynamics { get; init; }
 
     /// <summary>自动次数选择结果；null 表示手动次数或往返关闭。</summary>
     public XRoundTripAutoSelection? AutoSelection { get; init; }
@@ -400,10 +408,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     {
         if (xReciprocation is { PrioritizeDrawingSpeed: true })
             return PlanSpeedPriority(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken);
-        if (xReciprocation is not { Enabled: true }) return PlanFixedX(contours, setup, recipe, cancellationToken);
+        if (xReciprocation is not { Enabled: true }) return PlanFixedX(contours, setup, recipe, dynamicLimits, cancellationToken);
         return xReciprocation.CountMode is XRoundTripCountMode.Auto
             ? PlanReciprocatedAuto(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken)
-            : PlanReciprocated(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken);
+            : PlanReciprocated(contours, setup, recipe, xReciprocation, dynamicLimits, cancellationToken,
+                estimationLimits: dynamicLimits);
     }
 
     /// <summary>
@@ -428,7 +437,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         PlanSnapshot baseline;
         try
         {
-            baseline = PlanFixedX(contours, setup, recipe, cancellationToken);
+            baseline = PlanFixedX(contours, setup, recipe, dynamicLimits, cancellationToken);
         }
         catch (PlanningException error)
         {
@@ -439,12 +448,17 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         cancellationToken.ThrowIfCancellationRequested();
         var (plan, _) = XRoundTripAutoSelector.Select(baseline, strategy,
             (roundTrips, token) => PlanReciprocated(contours, setup, recipe, settings with { RoundTrips = roundTrips },
-                dynamicLimits, token),
+                dynamicLimits, token, estimationLimits: dynamicLimits),
             cancellationToken);
         return plan;
     }
 
-    private PlanSnapshot PlanFixedX(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe, CancellationToken cancellationToken)
+    /// <summary>
+    /// 固定 X=Xc 的兼容路径。estimationLimits 只影响有效绘图时长的估计基准（有可用的控制器轴动态
+    /// 参数时按控制器 ACCEL 成形梯形，否则按配方加速度）；结点速度指令、几何、分块与哈希都不受影响。
+    /// </summary>
+    private PlanSnapshot PlanFixedX(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
+        AxisDynamicLimits? estimationLimits, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).ToArray();
@@ -496,7 +510,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             {
                 GateDelayMs = commands[^1].Laser == LaserGate.On ? laserTiming.OffDelayMs : 0
             });
-            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe);
+            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe, estimationLimits);
 
             void AppendSegment(PaperPoint start, PaperPoint end, AxisPoint startAxes, AxisPoint endAxes, int depth)
             {
@@ -534,7 +548,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                     return;
                 }
                 if (depth >= 16) throw new PlanningException("轨迹细分达到上限，仍无法满足纸面投影容差。", PlanningFailureCategory.TrajectoryInfeasible);
-                var middle = new PaperPoint(new(start.U.Value / 2 + end.U.Value / 2), new(start.V.Value / 2 + end.V.Value / 2));
+                var middle = new PaperPoint(new(start.U.Value / 2 + end.U.Value / 2), new(start.V.Value / 2 + end.V.Value / 2))
+                    { IncomingCurveRadiusMm = end.IncomingCurveRadiusMm };
                 var inverse = Inverse(middle, setup, startAxes);
                 if (!inverse.IsSuccess) throw new PlanningException(inverse.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 AppendSegment(start, middle, startAxes, inverse.Value!, depth + 1);
@@ -565,7 +580,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         {
             ExecutionContours = executionContours.ToArray(),
             EffectiveDrawingSeconds = drawingSeconds,
-            LaserTiming = laserTiming
+            EstimatedWithControllerDynamics = estimationLimits is { IsXUsable: true },
+            LaserTiming = laserTiming,
+            PreserveCorners = recipe.PreserveCorners
         };
     }
 
@@ -582,9 +599,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     /// X 往返规划：以整张图的累计有效绘制长度驱动余弦位置分配 X(p)，每个纸面采样点用其全局进度求 X，
     /// 再以指定 X 的结构逆解求 A、B（纸面中心始终用 Xc）。在所有 p=k/(2N) 换向进度处显式插入采样；
     /// 递归细分同时受纸面投影容差与 X 采样容差约束。X、A、B 进入同一份命令与缓冲序列。
+    /// estimationLimits 只影响估时基准（同 <see cref="PlanFixedX"/>）；dynamicLimits 仍驱动同步降速核验。
     /// </summary>
     private PlanSnapshot PlanReciprocated(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
-        XReciprocationSettings settings, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken)
+        XReciprocationSettings settings, AxisDynamicLimits? dynamicLimits, CancellationToken cancellationToken,
+        AxisDynamicLimits? estimationLimits = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
         var errors = setup.Validate().Concat(recipe.Validate()).Concat(settings.Validate()).ToArray();
@@ -668,7 +687,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         {
             cancellationToken.ThrowIfCancellationRequested();
             (commands, executionContours, drawingSegments, drawingSeconds) = BuildReciprocatedDrawing(
-                sampledContours, setup, ScaleRecipe(recipe, speedScale), settings, specified, standby, cancellationToken);
+                sampledContours, setup, ScaleRecipe(recipe, speedScale), settings, specified, standby, estimationLimits, cancellationToken);
             if (dynamicLimits is not { IsXUsable: true }) break;
             var violations = FindDynamicViolations(commands, drawingSegments, ScaleRecipe(recipe, speedScale), settings, totalDrawingLength, dynamicLimits);
             if (violations.Count == 0) break;
@@ -713,7 +732,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             ExecutionContours = executionContours.ToArray(),
             XReciprocation = XReciprocationPlanInfo.From(settings, totalDrawingLength, speedScale),
             EffectiveDrawingSeconds = drawingSeconds,
-            LaserTiming = laserTiming
+            EstimatedWithControllerDynamics = estimationLimits is { IsXUsable: true },
+            LaserTiming = laserTiming,
+            PreserveCorners = recipe.PreserveCorners
         };
     }
 
@@ -748,7 +769,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         BuildReciprocatedDrawing(
             IReadOnlyList<List<(PaperPoint Point, double Progress)>> sampledContours,
             PaperSetup setup, Recipe recipe, XReciprocationSettings settings,
-            IXSpecifiedKinematicsModel specified, AxisPoint standby, CancellationToken cancellationToken)
+            IXSpecifiedKinematicsModel specified, AxisPoint standby, AxisDynamicLimits? estimationLimits,
+            CancellationToken cancellationToken)
     {
         var commands = new List<MotionCommand>();
         var executionContours = new List<IReadOnlyList<PaperPoint>>(sampledContours.Count);
@@ -793,7 +815,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             {
                 GateDelayMs = commands[^1].Laser == LaserGate.On ? laserTiming.OffDelayMs : 0
             });
-            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe);
+            drawingSeconds += ApplySpeedProfiles(commands, contourSegments, recipe, estimationLimits);
             for (var index = 0; index < contourSegments.Count; index++)
                 drawingSegments.Add((contourSegments[index], segmentWindows[index].Start, segmentWindows[index].End));
             executionContours.Add(executionContour.ToArray());
@@ -876,11 +898,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             if (commands[segment.CommandIndex].SpeedProfile is not { } profile) continue;
             var paperLength = segment.PaperLength;
             if (!double.IsFinite(paperLength) || paperLength <= 1e-9) continue;
-            var scale = profile.CruiseSpeed / recipe.DrawingSpeedMmPerSecond;
+            var scale = segment.AxisLength / paperLength;
             if (!double.IsFinite(scale) || scale <= 0) continue;
             var startPaper = profile.StartSpeed / scale;
             var endPaper = profile.EndSpeed / scale;
-            var peakPaper = PeakPaper(paperLength, startPaper, endPaper, recipe);
+            var peakPaper = Math.Min(profile.CruiseSpeed / scale, PeakPaper(paperLength, startPaper, endPaper, recipe));
             var deltaX = Math.Abs(segment.EndAxes.X.Value - segment.StartAxes.X.Value);
             Consider("X", peakPaper * deltaX / paperLength, limits.XSpeedMmPerSecond);
             var xCurvature = curvatureBase * MaxCosineMagnitude(startProgress, endProgress, settings.RoundTrips);
@@ -912,9 +934,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         return Math.Ceiling(start / Math.PI) <= Math.Floor(end / Math.PI) ? 1 : maximum;
     }
 
-    private static PaperPoint LerpPoint(PaperPoint start, PaperPoint end, double t) => new(
+    private static PaperPoint LerpPoint(PaperPoint start, PaperPoint end, double t) => t == 0 ? start : t == 1 ? end : new(
         new(start.U.Value * (1 - t) + end.U.Value * t),
-        new(start.V.Value * (1 - t) + end.V.Value * t));
+        new(start.V.Value * (1 - t) + end.V.Value * t)) { IncomingCurveRadiusMm = end.IncomingCurveRadiusMm };
 
     private static AxisPoint LerpAxes(AxisPoint start, AxisPoint end, double t) => new(
         new(start.X.Value * (1 - t) + end.X.Value * t),
@@ -972,7 +994,14 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     }
 
 
-    private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe)
+    /// <summary>
+    /// 为绘制段指派结点速度并累计理论绘制时长。结点速度（上传给控制器的运动契约）始终按配方
+    /// 加速度前瞻；时长按 estimationLimits 提供的控制器轴动态参数成形梯形（SP 插补的速度/加速度
+    /// 都以 BASE 首轴即 X 轴的参数为准，与配方加速度无关），并对每条绘制段计入基准轴 SRAMP 平滑
+    /// 时间；参数不可用时整体回退配方加速度的纯梯形模型。
+    /// </summary>
+    private static double ApplySpeedProfiles(List<MotionCommand> commands, IReadOnlyList<PlannedSegment> segments, Recipe recipe,
+        AxisDynamicLimits? estimationLimits = null)
     {
         if (segments.Count == 0) throw new PlanningException("轮廓不包含有效绘制段。", PlanningFailureCategory.TrajectoryInfeasible);
 
@@ -983,14 +1012,24 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         // A straight junction retains the requested speed; sharp turns progressively reduce it,
         // and a reversal stops. Backward then forward passes enforce acceleration constraints.
         var junctionSpeeds = new double[segments.Count + 1];
+        // 已知曲线按 v²/r 限制局部巡航速度，不让短线段细分掩盖小圆的向心加速度。
+        var cruiseSpeeds = segments.Select(segment => recipe.PreserveCorners &&
+            segment.End.IncomingCurveRadiusMm is double radius && double.IsFinite(radius) && radius > 0
+                ? Math.Min(recipe.DrawingSpeedMmPerSecond, Math.Sqrt(recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * radius))
+                : recipe.DrawingSpeedMmPerSecond).ToArray();
         for (var index = 1; index < junctionSpeeds.Length - 1; index++)
-            junctionSpeeds[index] = recipe.DrawingSpeedMmPerSecond * CornerSpeedFactor(segments[index - 1], segments[index]);
+            junctionSpeeds[index] = recipe.PreserveCorners && MustStopAtCorner(segments[index - 1], segments[index])
+                ? 0 : Math.Min(Math.Min(cruiseSpeeds[index - 1], cruiseSpeeds[index]),
+                    recipe.DrawingSpeedMmPerSecond * CornerSpeedFactor(segments[index - 1], segments[index]));
 
         for (var index = segments.Count - 1; index >= 0; index--)
             junctionSpeeds[index] = Math.Min(junctionSpeeds[index], ReachableSpeed(junctionSpeeds[index + 1], lengths[index], recipe.CornerAccelerationMmPerSecondSquared));
         for (var index = 0; index < segments.Count; index++)
             junctionSpeeds[index + 1] = Math.Min(junctionSpeeds[index + 1], ReachableSpeed(junctionSpeeds[index], lengths[index], recipe.CornerAccelerationMmPerSecondSquared));
 
+        // S 曲线平滑按基准轴配置的 SRAMP 全长对每条绘制段计入一次（固件对短段的确切平滑成本未核验，
+        // 这是当前最有依据的近似：本机 SRAMP=20ms、约 1150 条短段的雪花图案，估计值与实测秒表差 <5%）。
+        var smoothingSeconds = estimationLimits is { IsXUsable: true } ? estimationLimits.XSrampMilliseconds / 1000.0 : 0;
         var seconds = 0.0;
         for (var index = 0; index < segments.Count; index++)
         {
@@ -1000,17 +1039,27 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 throw new PlanningException("纸面轨迹无法映射为有效的三轴插补向量。", PlanningFailureCategory.TrajectoryInfeasible);
 
             seconds += SegmentDuration(lengths[index], junctionSpeeds[index], junctionSpeeds[index + 1],
-                recipe.DrawingSpeedMmPerSecond, recipe.CornerAccelerationMmPerSecondSquared);
+                cruiseSpeeds[index], EstimateExecutionAccel(segment, estimationLimits) ?? recipe.CornerAccelerationMmPerSecondSquared) +
+                smoothingSeconds;
             commands[segment.CommandIndex] = commands[segment.CommandIndex] with
             {
                 SpeedProfile = new SegmentSpeedProfile(
-                    recipe.DrawingSpeedMmPerSecond * scale,
+                    cruiseSpeeds[index] * scale,
                     junctionSpeeds[index] * scale,
                     junctionSpeeds[index + 1] * scale)
             };
         }
         return seconds;
     }
+
+    private static bool MustStopAtCorner(PlannedSegment previous, PlannedSegment next) =>
+        !previous.End.IsCurveSample && !IsPaperDirectionContinuous(previous, next);
+
+    private static bool IsPaperDirectionContinuous(PlannedSegment previous, PlannedSegment next) =>
+        Math.Abs((previous.End.U.Value - previous.Start.U.Value) / previous.PaperLength -
+                 (next.End.U.Value - next.Start.U.Value) / next.PaperLength) <= 1e-8 &&
+        Math.Abs((previous.End.V.Value - previous.Start.V.Value) / previous.PaperLength -
+                 (next.End.V.Value - next.Start.V.Value) / next.PaperLength) <= 1e-8;
 
     private static double CornerSpeedFactor(PlannedSegment previous, PlannedSegment next)
     {
@@ -1024,6 +1073,24 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
 
     private static double ReachableSpeed(double terminalSpeed, double length, double acceleration) =>
         Math.Sqrt(Math.Max(0, terminalSpeed * terminalSpeed + 2 * acceleration * length));
+
+    /// <summary>
+    /// 控制器执行侧的等效纸面切向加速度（mm/s²）：SP 段内的梯形由插补基准轴（上传层的 BASE 首轴，
+    /// 即 X 轴——FORCE_SPEED/START/END 也都写在它上面）的 ACCEL 参数在向量单位上成形，与配方转角
+    /// 加速度无关，也不按各轴 ACCEL 自动取最紧（控制器不做插补逐轴限幅，A/B 需求由规划层自行核验，
+    /// 见速度优先的动态校验）。向量加速度按 scale = 轴向量长/纸面弧长 折算回纸面：a_paper = aX/scale。
+    /// X 轴参数缺失时返回 null，调用方回退配方加速度。SRAMP 平滑由调用方按段单独计入；合并前瞻与
+    /// 队列衔接等固件行为未建模。
+    /// </summary>
+    private static double? EstimateExecutionAccel(PlannedSegment segment, AxisDynamicLimits? limits)
+    {
+        if (limits is not { IsXUsable: true }) return null;
+        var paperLength = segment.PaperLength;
+        var axisLength = segment.AxisLength;
+        if (!double.IsFinite(paperLength) || paperLength <= 1e-9 ||
+            !double.IsFinite(axisLength) || axisLength <= 1e-9) return null;
+        return limits.XAccelMmPerSecondSquared * paperLength / axisLength;
+    }
 
     private static double SegmentDuration(double length, double startSpeed, double endSpeed, double cruiseSpeed, double acceleration)
     {

@@ -362,7 +362,7 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 issues.Add(new("ART-ELLIPSE", "ELLIPSE 离散点超出有限坐标范围。"));
                 return;
             }
-            sampled.Add(point);
+            sampled.Add(point with { IsCurveSample = index > 0 && index < count, IncomingCurveRadiusMm = index > 0 ? majorRadius * ratio * ratio : null });
         }
         foreach (var point in sampled)
         {
@@ -505,7 +505,7 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 error = new("ART-POLYLINE-BULGE", "bulge 弧段离散点超出有限坐标范围。");
                 return false;
             }
-            sampled.Add(index == count ? end.Point : point);
+            sampled.Add((index == count ? end.Point : point with { IsCurveSample = true }) with { IncomingCurveRadiusMm = radius });
         }
         foreach (var point in sampled)
         {
@@ -529,7 +529,7 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 error = new("ART-ARC", "圆弧离散点超出有限坐标范围。");
                 return false;
             }
-            sampled.Add(point);
+            sampled.Add(point with { IsCurveSample = index > 0 && index < count, IncomingCurveRadiusMm = index > 0 ? radius : null });
         }
         foreach (var point in sampled)
         {

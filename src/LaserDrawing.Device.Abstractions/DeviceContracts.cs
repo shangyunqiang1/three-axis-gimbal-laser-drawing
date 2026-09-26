@@ -46,9 +46,11 @@ public sealed record AcceptedBlock(int BlockIndex, int AcceptedItems);
 /// 一个轴在控制器上当前生效的驱动速度/加速度参数（用该轴自身的工程单位：X 为 mm，A/B 为 °）。
 /// 轨迹规划用它核验各轴速度与加减速需求；null 表示控制器无法报告该参数——此时不做该核验，也不假装已核验。
 /// FromController 区分控制器读回值与离线兜底的配置值；读回失败时保持上一次读回值（或配置）生效。
+/// SrampMilliseconds 是该轴的 S 曲线平滑时间（毫秒）；读不到时为 0（不参与估时），不阻塞速度/加速度读回。
 /// Configured* 与读取时间戳供界面展示值来源，与 AxisMotionLimits 的软限位元数据同构。
 /// </summary>
-public sealed record AxisDynamicProfile(double Speed, double Accel, bool FromController = false)
+public sealed record AxisDynamicProfile(double Speed, double Accel, bool FromController = false,
+    double SrampMilliseconds = 0)
 {
     public bool IsUsable => double.IsFinite(Speed) && Speed > 0 && double.IsFinite(Accel) && Accel > 0;
     public DateTimeOffset? ControllerReadAt { get; init; }
@@ -56,6 +58,7 @@ public sealed record AxisDynamicProfile(double Speed, double Accel, bool FromCon
     public bool? LastControllerReadSucceeded { get; init; }
     public double? ConfiguredSpeed { get; init; }
     public double? ConfiguredAccel { get; init; }
+    public double? ConfiguredSrampMilliseconds { get; init; }
 }
 
 /// <summary>Appends complete, laser-off-terminated blocks while motion consumes the queue.

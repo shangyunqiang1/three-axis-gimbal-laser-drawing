@@ -955,6 +955,27 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Corner_fidelity_zero_junction_speeds_are_uploaded_to_native_sp_moves()
+    {
+        var planner = new TrajectoryPlanner(new CalibratedKinematicsModel(
+            new("corner-upload", SchemaVersion: 2, LaserOffsetZ: 55),
+            new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40))));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(40), new(0)), new(new(40), new(40))],
+            new(new(1000), new(0), new(210), new(297), new(75), new(0), "corner-upload"),
+            new Recipe("corner-upload", 200, .2) { PreserveCorners = true });
+        var block = Assert.Single(plan.Blocks);
+        var expected = block.Commands.Where(c => c.SpeedProfile is not null).Select(c => c.SpeedProfile!).ToArray();
+        Assert.Contains(expected.SkipLast(1), p => p.EndSpeed == 0);
+        Assert.Contains(expected.Skip(1), p => p.StartSpeed == 0);
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(block, CancellationToken.None);
+        Assert.Equal(expected.Select(p => ((float)p.CruiseSpeed, (float)p.StartSpeed, (float)p.EndSpeed)), native.SpProfiles);
+        Assert.Equal([1], native.MergeWrites);
+    }
+
+    [Fact]
     public async Task Configured_engineering_profiles_issue_real_homing_jog_and_stop_commands()
     {
         var native = new FakeZMotionNative();

@@ -185,7 +185,8 @@ public sealed class MainWindowViewModelTests
         Assert.True(viewModel.Operator.CanStart);
         Assert.Contains("SP 前瞻", viewModel.Operator.MotionPlanText);
         Assert.Contains("MERGE 开启", viewModel.Operator.MotionPlanText);
-        Assert.Contains("转角", viewModel.Operator.TheoreticalDrawingDuration);
+        // 估时依据如实展示：模拟器提供可用动态参数时按控制器轴动态参数估计。
+        Assert.Contains("按控制器轴动态参数估计", viewModel.Operator.TheoreticalDrawingDuration);
         // 预检已并入演示按钮：按钮常可用，点击后会自动重新预检，因此不再由预检结果决定可用性。
         Assert.True(viewModel.Operator.StartCommand.CanExecute(null));
         Assert.True(notifications > 0);
@@ -270,7 +271,7 @@ public sealed class MainWindowViewModelTests
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
             // and 激光控制 lists TTL output, polarity, gate delays, readback and manual output.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, _ => 4 };
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 6, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 

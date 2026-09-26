@@ -171,6 +171,18 @@ public sealed class StreamingExecutionTests
     }
 
     [Fact]
+    public async Task Start_rejects_stale_corner_fidelity_configuration()
+    {
+        await using var controller = new StreamingController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var plan = Plan(2) with { PreserveCorners = true };
+        var result = await coordinator.StartAsync(Setup(), new Recipe("test", 120, .2), plan, CancellationToken.None);
+        Assert.False(result.Passed);
+        Assert.Contains("尖角保真选项与当前配方不一致", result.Failures.Single());
+    }
+
+    [Fact]
     public async Task Stop_confirms_when_only_the_controllers_held_slot_remains()
     {
         await using var controller = new StreamingController { AppendAllowed = false, HeldSlotsAfterDrain = 1 };

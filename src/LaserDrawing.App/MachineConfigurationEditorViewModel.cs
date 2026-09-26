@@ -116,9 +116,9 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             if (_recipeConfigurationStore is null) throw new InvalidOperationException("当前运行未配置配方文件存储。");
             var configuration = _owner.Operator.CreateRecipeConfiguration();
             _recipeConfigurationStore.Save(configuration);
-            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；绘图速度优先：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}。";
+            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；尖角保真：{(configuration.PreserveCorners ? "开启" : "关闭")}；绘图速度优先：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}。";
             _owner.ReportMessage(Status);
-            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；绘图速度优先 {configuration.PrioritizeDrawingSpeed}。");
+            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；绘图速度优先 {configuration.PrioritizeDrawingSpeed}；尖角保真 {configuration.PreserveCorners}。");
         }
         catch (Exception error) { Status = $"工艺配方未保存：{error.Message}"; }
     }
