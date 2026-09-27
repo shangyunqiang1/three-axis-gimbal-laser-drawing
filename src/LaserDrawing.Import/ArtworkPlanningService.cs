@@ -22,8 +22,9 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
             throw new InvalidOperationException("CAD 源缺少曲线离散参数。");
         var cadBudget = artwork.Source is null ? 0 : recipe.SegmentToleranceMm / 2;
         var current = artwork;
-        // 图案库的旧轮廓缓存只保存坐标。开启尖角保真时从权威源恢复曲线采样标记。
-        if (recipe.PreserveCorners && artwork.Source is not null)
+        // 图案库的旧轮廓缓存只保存坐标：开启尖角保真，或需要用源几何生成关光引入时，
+        // 都从权威源快照重新离散，恢复逐点曲线标记与圆心/半轴/样条定义。
+        if ((recipe.PreserveCorners || recipe.RapidApproachDistanceMm > 0) && artwork.Source is not null)
         {
             current = _retessellator.Retessellate(artwork, artwork.TessellationOptions!, cancellationToken);
             ValidateRetessellationResult(artwork, current);

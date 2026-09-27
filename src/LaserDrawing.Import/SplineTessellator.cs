@@ -4,12 +4,40 @@ namespace LaserDrawing.Import;
 
 public sealed class SplineTessellationLimitException(string message) : InvalidOperationException(message);
 
+/// <summary>样条离散点及其在样条参数域中的位置；参数用于反查几何来源与沿曲线反向延长。</summary>
+public sealed record SplineSample(PaperPoint Point, double Parameter);
+
+/// <summary>
+/// 样条离散结果：轮廓采样点，加上可在参数域外解析延续的齐次表示（每个非零节点区间都是独立 Bézier 段）。
+/// </summary>
+public sealed record SplineTessellation(
+    IReadOnlyList<IReadOnlyList<SplineSample>> Contours, SplineShape Shape, string Description)
+{
+    /// <summary>纯坐标视图，供只关心折线的调用方使用。</summary>
+    public IReadOnlyList<IReadOnlyList<PaperPoint>> Points =>
+        Contours.Select(contour => (IReadOnlyList<PaperPoint>)contour.Select(sample => sample.Point).ToArray()).ToArray();
+}
+
 /// <summary>Converts planar polynomial and rational B-splines into polylines with a geometric error bound.</summary>
 public static class SplineTessellator
 {
     private const int MaximumSubdivisionDepth = 64;
 
     public static IReadOnlyList<IReadOnlyList<PaperPoint>> Tessellate(
+        IReadOnlyList<PaperPoint> controlPoints,
+        IReadOnlyList<double> knots,
+        int degree,
+        IReadOnlyList<double>? weights,
+        double toleranceMm,
+        int maxPoints,
+        CancellationToken cancellationToken = default) =>
+        TessellateWithGeometry(controlPoints, knots, degree, weights, toleranceMm, maxPoints, cancellationToken).Points;
+
+    /// <summary>
+    /// 除折线外还返回可解析延续的几何描述：节点矢量已提升到每个区间都是独立 Bézier 段，
+    /// 控制点是齐次坐标（X = w·u、Y = w·v），因此反向延长可以在跨度外继续使用同一条多项式。
+    /// </summary>
+    public static SplineTessellation TessellateWithGeometry(
         IReadOnlyList<PaperPoint> controlPoints,
         IReadOnlyList<double> knots,
         int degree,
@@ -41,8 +69,8 @@ public static class SplineTessellator
             while (Multiplicity(refinedKnots, knot, cancellationToken) < degree + 1)
                 InsertKnot(points, refinedKnots, degree, knot, domainStart, domainEnd, cancellationToken);
 
-        var contours = new List<IReadOnlyList<PaperPoint>>();
-        List<PaperPoint>? contour = null;
+        var contours = new List<IReadOnlyList<SplineSample>>();
+        List<SplineSample>? contour = null;
         var emitted = 0;
 
         for (var span = degree; span < points.Count; span++)
@@ -60,12 +88,17 @@ public static class SplineTessellator
 
             var bezier = points.GetRange(span - degree, degree + 1);
             var currentContour = contour!;
-            AppendBezier(bezier, currentContour, toleranceMm, ref emitted, maxPoints, 0, appendStart: currentContour.Count == 0, cancellationToken);
+            AppendBezier(bezier, currentContour, refinedKnots[span], refinedKnots[span + 1], toleranceMm,
+                ref emitted, maxPoints, 0, appendStart: currentContour.Count == 0, cancellationToken);
         }
 
         if (contours.Count == 0)
             throw new InvalidOperationException("样条在有效参数域内没有非零节点区间。");
-        return contours;
+        var shape = new SplineShape(
+            points.Select(point => new HomogeneousControlPoint(point.X, point.Y, point.W)).ToArray(),
+            refinedKnots.ToArray(), degree);
+        return new(contours, shape,
+            $"次数 {degree}、控制点 {controlPoints.Count}、节点 {knots.Count}、参数域 [{domainStart:R}, {domainEnd:R}]");
     }
 
     private static void Validate(IReadOnlyList<PaperPoint>? controlPoints, IReadOnlyList<double>? knots, int degree, IReadOnlyList<double>? weights, double toleranceMm, int maxPoints, CancellationToken cancellationToken)
@@ -181,27 +214,31 @@ public static class SplineTessellator
         throw new InvalidOperationException("样条节点插入参数不在节点矢量中。");
     }
 
-    private static void AppendBezier(IReadOnlyList<HomogeneousPoint> controlPoints, List<PaperPoint> destination, double toleranceMm, ref int emitted, int maxPoints, int depth, bool appendStart, CancellationToken cancellationToken)
+    private static void AppendBezier(IReadOnlyList<HomogeneousPoint> controlPoints, List<SplineSample> destination,
+        double from, double to, double toleranceMm, ref int emitted, int maxPoints, int depth, bool appendStart,
+        CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (IsFlatEnough(controlPoints, toleranceMm, cancellationToken))
         {
-            if (appendStart) AppendPoint(controlPoints[0], destination, ref emitted, maxPoints);
-            AppendPoint(controlPoints[^1], destination, ref emitted, maxPoints);
+            if (appendStart) AppendPoint(controlPoints[0], from, destination, ref emitted, maxPoints);
+            AppendPoint(controlPoints[^1], to, destination, ref emitted, maxPoints);
             return;
         }
         if (depth >= MaximumSubdivisionDepth)
             throw new SplineTessellationLimitException($"样条在 {MaximumSubdivisionDepth} 层细分后仍不能满足 {toleranceMm} mm 误差界。");
 
         var (left, right) = Split(controlPoints, cancellationToken);
-        AppendBezier(left, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart, cancellationToken);
-        AppendBezier(right, destination, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart: false, cancellationToken);
+        var middle = (from + to) / 2;
+        AppendBezier(left, destination, from, middle, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart, cancellationToken);
+        AppendBezier(right, destination, middle, to, toleranceMm, ref emitted, maxPoints, depth + 1, appendStart: false, cancellationToken);
     }
 
-    private static void AppendPoint(HomogeneousPoint point, List<PaperPoint> destination, ref int emitted, int maxPoints)
+    private static void AppendPoint(HomogeneousPoint point, double parameter, List<SplineSample> destination,
+        ref int emitted, int maxPoints)
     {
         if (++emitted > maxPoints) throw new SplineTessellationLimitException($"样条在指定误差界下需要超过 {maxPoints} 个离散点。");
-        destination.Add(point.ToPaperPoint());
+        destination.Add(new(point.ToPaperPoint(), parameter));
     }
 
     private static bool IsFlatEnough(IReadOnlyList<HomogeneousPoint> controlPoints, double toleranceMm, CancellationToken cancellationToken)

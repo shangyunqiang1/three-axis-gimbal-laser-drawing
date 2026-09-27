@@ -14,7 +14,7 @@ public class PlanningTests
         var planner = new TrajectoryPlanner(model);
         Assert.Throws<OperationCanceledException>(() => planner.Plan(
             [new(new(0), new(0)), new(new(10), new(10)), new(new(20), new(20))],
-            Setup, new("test", 10, .2), cancellation.Token));
+            Setup, new("test", 10, .2) { RapidApproachDistanceMm = 0 }, cancellation.Token));
         // 第一次逆解是待机位求解（Xc=0、ΔZ=0 时即 (0,0,0)），其后是各轨迹点；取消应发生在绘制段的投影检查中。
         Assert.Equal(3, model.InverseCalls);
     }
@@ -68,8 +68,8 @@ public class PlanningTests
         Assert.NotEmpty((Setup with { Width = new(value) }).Validate());
         Assert.NotEmpty((Setup with { VerticalOffsetZ = new(value) }).Validate());
         Assert.NotEmpty((Setup with { ReferenceDistance = new(value) }).Validate());
-        Assert.NotEmpty(new Recipe("test", value, .2).Validate());
-        Assert.NotEmpty(new Recipe("test", 100, value).Validate());
+        Assert.NotEmpty(new Recipe("test", value, .2) { RapidApproachDistanceMm = 0 }.Validate());
+        Assert.NotEmpty(new Recipe("test", 100, value) { RapidApproachDistanceMm = 0 }.Validate());
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class PlanningTests
     public void Duration_uses_speed_profile_and_is_independent_of_straight_line_sampling_density()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        var recipe = new Recipe("test", 10, .2);
+        var recipe = new Recipe("test", 10, .2) { RapidApproachDistanceMm = 0 };
         var sparse = planner.Plan([new(new(0), new(0)), new(new(30), new(40))], Setup, recipe);
         var dense = planner.Plan([new(new(0), new(0)), new(new(15), new(20)), new(new(30), new(40))], Setup, recipe);
         Assert.True(sparse.EstimatedDuration > TimeSpan.FromSeconds(5));
@@ -110,7 +110,8 @@ public class PlanningTests
     public void Planner_emits_sp_profiles_with_zero_contour_boundary_speeds()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        var plan = planner.Plan([new(new(0), new(0)), new(new(10), new(0)), new(new(20), new(0))], Setup, new("test", 10, .2, MaxSegmentLengthMm: 100));
+        var plan = planner.Plan([new(new(0), new(0)), new(new(10), new(0)), new(new(20), new(0))], Setup,
+            new("test", 10, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
 
         Assert.Equal(2, drawing.Length);
@@ -133,7 +134,7 @@ public class PlanningTests
         const double drawingSpeed = 10.0;
         var plan = planner.PlanContours(
             [[new(new(100), new(0)), new(new(100), new(50))], [new(new(200), new(0)), new(new(200), new(50))]],
-            setup, new Recipe("test", drawingSpeed, .2, MaxSegmentLengthMm: 100));
+            setup, new Recipe("test", drawingSpeed, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
         // 开场直达首点：起始位姿未知，按 X 平移与纸面 1:1 取待机动作速度，段首段尾零速。
@@ -161,7 +162,7 @@ public class PlanningTests
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(0), "demo");
         // 轮廓终点正好落在待机位的纸面投影 (0,0)：回待机腿零行程，保持无速度指令。
         var plan = planner.Plan([new(new(100), new(0)), new(new(0), new(0))], setup,
-            new Recipe("test", 10, .2, MaxSegmentLengthMm: 100));
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
         Assert.Equal(new AxisPoint(new(0), new(0), new(0)), commands[^1].Target);
@@ -187,7 +188,7 @@ public class PlanningTests
         var acceleration = 100d;
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var plan = planner.Plan([new(new(0), new(0)), new(new(.01), new(0)), new(new(.02), new(0))], Setup,
-            new Recipe("test", 10, .2, CornerAccelerationMmPerSecondSquared: acceleration));
+            new Recipe("test", 10, .2, CornerAccelerationMmPerSecondSquared: acceleration) { RapidApproachDistanceMm = 0 });
         var drawing = plan.Blocks.Single().Commands.Where(command => command.Laser == LaserGate.On).ToArray();
         var first = Assert.IsType<SegmentSpeedProfile>(drawing[0].SpeedProfile);
         var second = Assert.IsType<SegmentSpeedProfile>(drawing[1].SpeedProfile);
@@ -204,14 +205,14 @@ public class PlanningTests
     [InlineData(double.PositiveInfinity)]
     [InlineData(double.NegativeInfinity)]
     public void Recipe_rejects_invalid_corner_acceleration(double acceleration) =>
-        Assert.NotEmpty(new Recipe("test", 100, .2, CornerAccelerationMmPerSecondSquared: acceleration).Validate());
+        Assert.NotEmpty(new Recipe("test", 100, .2, CornerAccelerationMmPerSecondSquared: acceleration) { RapidApproachDistanceMm = 0 }.Validate());
 
     [Fact]
     public void Plan_hash_is_culture_independent_and_includes_recipe()
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(SoftLimits.Default));
         PaperPoint[] points = [new(new(.5), new(.25)), new(new(10.5), new(1.25))];
-        var recipe = new Recipe("test", 10, .2);
+        var recipe = new Recipe("test", 10, .2) { RapidApproachDistanceMm = 0 };
         var original = System.Globalization.CultureInfo.CurrentCulture;
         try
         {
@@ -229,8 +230,8 @@ public class PlanningTests
     {
         var planner = new TrajectoryPlanner(new CurvedModel());
         PaperPoint[] points = [new(new(0), new(0)), new(new(10), new(0))];
-        var coarse = planner.Plan(points, Setup, new("test", 10, 30));
-        var fine = planner.Plan(points, Setup, new("test", 10, .1));
+        var coarse = planner.Plan(points, Setup, new("test", 10, 30) { RapidApproachDistanceMm = 0 });
+        var fine = planner.Plan(points, Setup, new("test", 10, .1) { RapidApproachDistanceMm = 0 });
         Assert.True(fine.Blocks[0].Commands.Count > coarse.Blocks[0].Commands.Count);
         var execution = Assert.Single(fine.ExecutionContours);
         Assert.Equal(points[0], execution[0]);
@@ -394,7 +395,7 @@ public class PlanningTests
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var plan = planner.Plan([new(new(0), new(0)), new(new(60), new(0))], Setup,
-            new Recipe("test", 10, .2, MaxSegmentLengthMm: .1));
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: .1) { RapidApproachDistanceMm = 0 });
 
         Assert.True(plan.ExecutionPointCount > 512);
         Assert.True(plan.Blocks.Count > 1);
@@ -409,7 +410,7 @@ public class PlanningTests
 
         var error = Assert.Throws<PlanningException>(() => planner.Plan(
             [new(new(0), new(0)), new(new(100), new(0)), new(new(200), new(0))], Setup,
-            new Recipe("test", 10, .2, MaxSegmentLengthMm: .0016)));
+            new Recipe("test", 10, .2, MaxSegmentLengthMm: .0016) { RapidApproachDistanceMm = 0 }));
 
         Assert.Contains("100,000", error.Message);
     }
@@ -425,7 +426,7 @@ public class PlanningTests
             [new(new(10), new(0)), new(new(20), new(0))]
         ];
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
+        var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var commands = Assert.Single(plan.Blocks).Commands;
 
         // 开场关光直达首点，只有收尾回待机。
@@ -510,7 +511,7 @@ public class PlanningTests
         // ΔZ=50：打印区域中心比零位光斑落点高 50 mm，待机腿的 B 必须抬向纸面中心。
         var setup = new PaperSetup(new(1000), new(0), new(800), new(600), new(0), new(50), "structure-v1");
         var plan = planner.Plan([new(new(-200), new(50)), new(new(200), new(50))], setup,
-            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
+            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
         // 开场关光直达首点，收尾指向逆解出的待机位。
@@ -526,7 +527,7 @@ public class PlanningTests
 
         // 待机位随 ΔZ 回零：ΔZ=0 时待机腿仍是 (Xc, 0, 0)。
         var levelPlan = planner.Plan([new(new(-200), new(0)), new(new(200), new(0))], setup with { VerticalOffsetZ = new(0) },
-            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
+            new Recipe("test", 100, .2, MaxSegmentLengthMm: 100) { RapidApproachDistanceMm = 0 });
         var levelCommands = levelPlan.Blocks.SelectMany(block => block.Commands).ToArray();
         Assert.Equal(-200, model.Forward(levelCommands[0].Target, setup with { VerticalOffsetZ = new(0) }).Value!.U.Value, 4);
         Assert.Equal(new AxisPoint(new(0), new(0), new(0)), levelCommands[^1].Target);
@@ -587,7 +588,7 @@ public class PlanningTests
             [new(new(0), new(0)), new(new(60), new(0))],
             [new(new(0), new(10)), new(new(60), new(10))]
         };
-        var plan = planner.PlanContours(contours, Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20));
+        var plan = planner.PlanContours(contours, Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20) { RapidApproachDistanceMm = 0 });
 
         Assert.Equal(new LaserGateTiming(10, 20), plan.LaserTiming);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
@@ -615,8 +616,8 @@ public class PlanningTests
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var contour = new[] { new PaperPoint(new(0), new(0)), new PaperPoint(new(60), new(0)) };
-        var implicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2));
-        var explicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 0, LaserOffDelayMs: 0));
+        var implicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2) { RapidApproachDistanceMm = 0 });
+        var explicitZero = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 0, LaserOffDelayMs: 0) { RapidApproachDistanceMm = 0 });
 
         Assert.Equal(LaserGateTiming.Zero, implicitZero.LaserTiming);
         // 缓冲块是独立实例，按块哈希与结构逐项比较。
@@ -632,8 +633,8 @@ public class PlanningTests
     {
         var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
         var contour = new[] { new PaperPoint(new(0), new(0)), new PaperPoint(new(60), new(0)) };
-        var plain = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2));
-        var delayed = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20));
+        var plain = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2) { RapidApproachDistanceMm = 0 });
+        var delayed = planner.PlanContours([contour], Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20) { RapidApproachDistanceMm = 0 });
 
         Assert.NotEqual(plain.Hash, delayed.Hash);
         // 单轮廓：一次开光等待 + 一次关光等待 = 30 ms。

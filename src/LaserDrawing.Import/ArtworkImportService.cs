@@ -351,6 +351,9 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         }
 
         var sampled = new List<PaperPoint>(count + 1);
+        // 半轴向量按 DXF 的椭圆参数方程给出：p(t) = 圆心 + 长轴向量·cos t + 长轴垂直向量·短长轴比·sin t。
+        var curve = new EllipseCurve(new(centerX, centerY), new(majorX, majorY),
+            new(-majorY * ratio, majorX * ratio));
         for (var index = 0; index <= count; index++)
         {
             if ((index & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -362,7 +365,13 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 issues.Add(new("ART-ELLIPSE", "ELLIPSE 离散点超出有限坐标范围。"));
                 return;
             }
-            sampled.Add(point with { IsCurveSample = index > 0 && index < count, IncomingCurveRadiusMm = index > 0 ? majorRadius * ratio * ratio : null });
+            sampled.Add(point with
+            {
+                IsCurveSample = index > 0 && index < count,
+                IncomingCurveRadiusMm = index > 0 ? majorRadius * ratio * ratio : null,
+                OutgoingSourceCurve = index < count ? curve : null,
+                IncomingSourceCurve = index > 0 ? curve : null
+            });
         }
         foreach (var point in sampled)
         {
@@ -395,11 +404,24 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         var controls = xs.Zip(ys, (x, y) => Point(x, y)).ToArray();
         try
         {
-            var splineContours = SplineTessellator.Tessellate(controls, knots, degree, weights.Length == 0 ? null : weights, options.CurveChordToleranceMm, options.MaxPointsPerCurve, cancellationToken);
-            foreach (var contour in splineContours)
+            var tessellation = SplineTessellator.TessellateWithGeometry(controls, knots, degree,
+                weights.Length == 0 ? null : weights, options.CurveChordToleranceMm, options.MaxPointsPerCurve,
+                cancellationToken);
+            // 采样点携带可在跨度外解析延续的样条几何：关光引入沿首端跨度的多项式反向延长，
+            // 不是沿切线或弦线，也不把曲线缓存当成折线。
+            var curve = new SplineCurve(tessellation.Shape, tessellation.Description);
+            foreach (var contour in tessellation.Contours)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                if (contour.Count >= 2) contours.Add(contour);
+                if (contour.Count < 2) continue;
+                var points = new List<PaperPoint>(contour.Count);
+                for (var index = 0; index < contour.Count; index++)
+                    points.Add(contour[index].Point with
+                    {
+                        OutgoingSourceCurve = index < contour.Count - 1 ? curve : null,
+                        IncomingSourceCurve = index > 0 ? curve : null
+                    });
+                contours.Add(points);
             }
         }
         catch (InvalidOperationException ex)
@@ -471,7 +493,7 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         return true;
     }
 
-    private static bool AppendBulgeSegment(ICollection<PaperPoint> points, PolylineVertex start, PolylineVertex end, ImportOptions options, out ImportIssue? error, CancellationToken cancellationToken)
+    private static bool AppendBulgeSegment(List<PaperPoint> points, PolylineVertex start, PolylineVertex end, ImportOptions options, out ImportIssue? error, CancellationToken cancellationToken)
     {
         error = null;
         if (start.Bulge == 0)
@@ -494,6 +516,12 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         var centerY = (startY + endY) / 2 + dx * offset / chord;
         var initialAngle = Math.Atan2(startY - centerY, startX - centerX);
         var sweep = 4 * Math.Atan(start.Bulge);
+        var curve = new ArcCurve(new(centerX, centerY), radius);
+
+        // 弧段起点由上一段加入，这里补上「离开该点的线段属于这条圆弧」，使从该点起笔的笔划
+        // 也能沿圆弧反向延长（点对象不可变，替换为带描述的新实例）。
+        if (points.Count > 0)
+            points[^1] = points[^1] with { OutgoingSourceCurve = curve };
 
         var sampled = new List<PaperPoint>(count);
         for (var index = 1; index <= count; index++)
@@ -505,7 +533,12 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 error = new("ART-POLYLINE-BULGE", "bulge 弧段离散点超出有限坐标范围。");
                 return false;
             }
-            sampled.Add((index == count ? end.Point : point with { IsCurveSample = true }) with { IncomingCurveRadiusMm = radius });
+            sampled.Add((index == count ? end.Point : point with { IsCurveSample = true }) with
+            {
+                IncomingCurveRadiusMm = radius,
+                OutgoingSourceCurve = index < count ? curve : null,
+                IncomingSourceCurve = curve
+            });
         }
         foreach (var point in sampled)
         {
@@ -519,6 +552,9 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
     {
         error = null;
         if (!TryGetCurveSegmentCount(radius, sweep, options, out var count, out error)) return false;
+        // 每个采样点携带它所属的圆：离开该点的线段与到达该点的线段都在这个圆上，
+        // 关光引入据此沿同一条圆反向延长，而不是沿弦线或切线。
+        var curve = new ArcCurve(new(centerX, centerY), radius);
         var sampled = new List<PaperPoint>(count + 1);
         for (var index = 0; index <= count; index++)
         {
@@ -529,7 +565,13 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 error = new("ART-ARC", "圆弧离散点超出有限坐标范围。");
                 return false;
             }
-            sampled.Add(point with { IsCurveSample = index > 0 && index < count, IncomingCurveRadiusMm = index > 0 ? radius : null });
+            sampled.Add(point with
+            {
+                IsCurveSample = index > 0 && index < count,
+                IncomingCurveRadiusMm = index > 0 ? radius : null,
+                OutgoingSourceCurve = index < count ? curve : null,
+                IncomingSourceCurve = index > 0 ? curve : null
+            });
         }
         foreach (var point in sampled)
         {

@@ -47,7 +47,7 @@ public class JobCoordinatorTests
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.SoftLimits[EngineeringAxis.X] = (150, 0);
         var setup = new PaperSetup(new(1000), new(0), new(210), new(297), new(75), new(0), "test");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var model = new CalibratedKinematicsModel(new("test", SchemaVersion: 2, LaserOffsetZ: 55),
             () => coordinator.AxisSoftLimits);
         var plan = new TrajectoryPlanner(model).Plan(
@@ -82,7 +82,7 @@ public class JobCoordinatorTests
         var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
         var limited = snapshot with { X = snapshot.X with { SoftLimitActive = true } };
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         var result = new PreflightService().Validate(limited, setup, recipe, plan);
@@ -99,7 +99,7 @@ public class JobCoordinatorTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         var offline = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
         Assert.False(offline.Passed);
@@ -116,7 +116,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         var started = await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
@@ -137,7 +137,7 @@ public class JobCoordinatorTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
 
         // 控制器把 X 限位收紧到 ±1 mm：计划是按更宽的限位算出来的，启动前必须按控制器现值拒绝。
@@ -552,7 +552,7 @@ public class JobCoordinatorTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
         await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);
@@ -574,7 +574,7 @@ public class JobCoordinatorTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
-        var recipe = new Recipe("test", 120, .2);
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
         var plan = new TrajectoryPlanner(new DemoKinematicsModel(TestLimits.Wide)).Plan([new(new(-10), new(0)), new(new(10), new(0))], setup, recipe);
         await coordinator.ConnectAsync(CancellationToken.None);
         await coordinator.StartAsync(setup, recipe, plan, CancellationToken.None);

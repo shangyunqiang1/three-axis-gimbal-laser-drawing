@@ -11,7 +11,9 @@ public class XReciprocationPlanningTests
     private static readonly PaperSetup Setup = new(new(1000), new(0), new(800), new(600), new(75), new(0), "structure-v1");
     private static readonly KinematicCalibration Calibration = new("recip-test-v1", SchemaVersion: 2, LaserOffsetZ: 55);
     private static readonly SoftLimits Travel = new(new(-100), new(200), new(-60), new(60), new(-40), new(40));
-    private static readonly Recipe Recipe = new("test", 100, .2, EffectiveBufferCapacity: 512, MaxSegmentLengthMm: 50);
+    // 本文件覆盖 X 往返的位置分配与空移速度，统一关闭关光引入（过渡距离 0）保持比对基准不变。
+    private static readonly Recipe Recipe = new("test", 100, .2, EffectiveBufferCapacity: 512, MaxSegmentLengthMm: 50)
+    { RapidApproachDistanceMm = 0 };
 
     private static XReciprocationSettings Settings(int roundTrips = 1, double minX = 50, double maxX = 100) =>
         new(true, new(minX), new(maxX), roundTrips);

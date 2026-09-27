@@ -707,7 +707,9 @@ public sealed class OperatorViewModel : ObservableViewModel
         : PatternSource == "自定义图案" ? "等待有效 DXF 与纸面参数" : "纸面参数无效";
     public int? ActualTrajectoryPointCount => _plan?.ExecutionPointCount;
     public string TheoreticalDrawingDuration => _plan is not null
-        ? $"{(_plan.PreserveCorners ? "尖角保真 · " : "")}有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（{(_plan.EstimatedWithControllerDynamics ? "按控制器轴动态参数估计" : "按配方加速度估计")}）· 绘图及开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
+        ? $"{(_plan.PreserveCorners ? "尖角保真 · " : "")}有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（{(_plan.EstimatedWithControllerDynamics ? "按控制器轴动态参数估计" : "按配方加速度估计")}）"
+            + LeadInText(_plan)
+            + $" · 绘图、关光引入与开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
         : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
         ? $"理论绘制时长 {FormatDuration(DeduplicatedDrawingLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
@@ -1990,6 +1992,14 @@ public sealed class OperatorViewModel : ObservableViewModel
             return PathLength(contours);
         }
     }
+
+    /// <summary>
+    /// 关光引入的耗时文案：引入时间不计入有效绘图时长，但必须让操作员在本次预计耗时里看得见。
+    /// 只说本计划实际包含的动作，不声称已覆盖开场位姿未知的定位耗时。
+    /// </summary>
+    private static string LeadInText(PlanSnapshot plan) => plan.LeadIn is { StrokeCount: > 0 } leadIn
+        ? $" · 关光引入 {FormatDuration(leadIn.Seconds)}（{leadIn.DistanceMm:F2} mm × {leadIn.StrokeCount} 笔 / {leadIn.SegmentCount} 段，不计入有效绘图）"
+        : "";
 
     private static string FormatDuration(double seconds) => !double.IsFinite(seconds) || seconds < 0 || seconds >= TimeSpan.MaxValue.TotalSeconds
         ? "不可用"

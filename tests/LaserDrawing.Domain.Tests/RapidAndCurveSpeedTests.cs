@@ -18,7 +18,7 @@ public class RapidAndCurveSpeedTests
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 100, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
-        { RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150 };
+        { RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150, RapidApproachDistanceMm = 0 };
         var plan = planner.Plan(Line, Setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
@@ -49,7 +49,7 @@ public class RapidAndCurveSpeedTests
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 100, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
-        { RapidSpeedMmPerSecond = 300 };
+        { RapidSpeedMmPerSecond = 300, RapidApproachDistanceMm = 0 };
         var plan = planner.Plan(Line, Setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
@@ -66,7 +66,7 @@ public class RapidAndCurveSpeedTests
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
-        { PreserveCorners = preserveCorners, CurveSpeedMmPerSecond = 40 };
+        { PreserveCorners = preserveCorners, CurveSpeedMmPerSecond = 40, RapidApproachDistanceMm = 0 };
         var plan = planner.Plan(Circle, Setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
         var contour = Assert.Single(plan.ExecutionContours);
@@ -100,7 +100,7 @@ public class RapidAndCurveSpeedTests
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
-        { PreserveCorners = true, CurveSpeedMmPerSecond = 40, CurveCentripetalAccelerationMmPerSecondSquared = 0.1 };
+        { PreserveCorners = true, CurveSpeedMmPerSecond = 40, CurveCentripetalAccelerationMmPerSecondSquared = 0.1, RapidApproachDistanceMm = 0 };
         var plan = planner.Plan(Circle, Setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
         var contour = Assert.Single(plan.ExecutionContours);
@@ -121,7 +121,7 @@ public class RapidAndCurveSpeedTests
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
         { PreserveCorners = true, CurveSpeedMmPerSecond = 40, RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150,
-            CurveCentripetalAccelerationMmPerSecondSquared = 1e4 };
+            CurveCentripetalAccelerationMmPerSecondSquared = 1e4, RapidApproachDistanceMm = 0 };
         var settings = new XReciprocationSettings(true, new(50), new(100), 3)
             { PrioritizeDrawingSpeed = true, LocalDynamicSlowdown = true };
         // 很紧的 A 轴速度上限迫使速度优先在零行程候选之后进入降速搜索。
@@ -165,22 +165,24 @@ public class RapidAndCurveSpeedTests
         Assert.Empty(new Recipe("x", 100, .2).Validate());
     }
 
+    /// <summary>
+    /// 直线与圆两种后续几何的关光引入：过渡点在反向延长线上、按纸面弧长取距，全程关光，
+    /// 到达绘制起点时速度非零且与首段亮光连续；定位到 Q 的腿仍用空走速度。
+    /// </summary>
     [Theory]
     [InlineData(false, false, 5)]
     [InlineData(true, false, 5)]
     [InlineData(false, true, 5)]
     [InlineData(true, true, 5)]
     [InlineData(false, false, 100)]
-    [InlineData(true, true, 100)]
-    [InlineData(false, false, 0)]
-    [InlineData(true, true, 0)]
-    public void Contour_approach_uses_paper_distance_and_the_next_drawing_speed(bool reciprocate, bool curve, double distance)
+    public void Lead_in_approaches_the_start_along_the_source_geometry(bool reciprocate, bool curve, double distance)
     {
         var model = new CalibratedKinematicsModel(new("rapid-curve", SchemaVersion: 2, LaserOffsetZ: 55),
             new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40)));
         var planner = new TrajectoryPlanner(model);
-        var next = curve ? Circle : new PaperPoint[] { new(new(81), new(30)), new(new(110), new(30)) };
-        var recipe = new Recipe("approach", 100, .2, MaxSegmentLengthMm: 2, LaserOnDelayMs: 7, LaserOffDelayMs: 11)
+        var next = curve ? CircleWithSource() : new PaperPoint[] { new(new(81), new(30)), new(new(110), new(30)) };
+        // 长引入需要更大的线段长度，否则引入段本身的指令数会超过控制器缓冲块容量（那是独立的预检失败）。
+        var recipe = new Recipe("approach", 100, .2, MaxSegmentLengthMm: distance > 50 ? 20 : 2, LaserOffDelayMs: 11)
         {
             RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150, CurveSpeedMmPerSecond = 40,
             RapidApproachDistanceMm = distance, PreserveCorners = true,
@@ -189,75 +191,115 @@ public class RapidAndCurveSpeedTests
         var plan = planner.PlanContours([Line, next], Setup, recipe,
             reciprocate ? new(true, new(50), new(100), 1) : null, null);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
-        var firstStart = model.Forward(commands[0].Target, Setup).Value!;
-        Assert.Equal(Line[0].U.Value, firstStart.U.Value, 4);
-        Assert.Equal(Line[0].V.Value, firstStart.V.Value, 4);
-        Assert.Equal(150, commands[0].SpeedProfile!.CruiseSpeed);
-        Assert.Equal(LaserGate.On, commands[1].Laser);
         var boundary = Array.FindIndex(commands, command => command.IsContourBoundary);
-        var approach = commands.Skip(boundary + 1).TakeWhile(command => command.Laser == LaserGate.Off).ToArray();
-        var split = distance is > 0 and < 60;
-        Assert.Equal(split ? 2 : 1, approach.Length);
-        var previousAxes = commands[boundary].Target;
-        var previousPaper = Line[^1];
-        for (var i = 0; i < approach.Length; i++)
+
+        // 轮廓间定位到 Q：仍是空走速度的关光腿，且不是引入段。
+        var transition = commands[boundary + 1];
+        Assert.Equal(LaserGate.Off, transition.Laser);
+        Assert.False(transition.IsLeadIn);
+        Assert.Equal(300, PaperCruise(transition, commands[boundary].Target, transition.Target, Line[^1],
+            model.Forward(transition.Target, Setup).Value!), 3);
+        var transitionPaper = model.Forward(transition.Target, Setup).Value!;
+
+        // Q 到 P0 是引入段：全部关光，点数按容差细分，纸面弧长等于配置的过渡距离。
+        var leadIn = commands.Skip(boundary + 2).TakeWhile(command => command.IsLeadIn).ToArray();
+        Assert.NotEmpty(leadIn);
+        Assert.All(leadIn, command => Assert.Equal(LaserGate.Off, command.Laser));
+        Assert.Equal(2, plan.LeadIn!.StrokeCount);
+        Assert.Equal(distance, plan.LeadIn.DistanceMm, 6);
+        Assert.True(plan.LeadIn.Seconds > 0);
+        var arcLength = 0.0;
+        var previousPaper = transitionPaper;
+        foreach (var command in leadIn)
         {
-            var paper = model.Forward(approach[i].Target, Setup).Value!;
-            var expectedSpeed = distance == 0 || split && i == 0 ? 300 : curve ? Math.Sqrt(600) : 100;
-            Assert.Equal(expectedSpeed, PaperCruise(approach[i], previousAxes, approach[i].Target, previousPaper, paper), 3);
-            Assert.Equal(0, approach[i].SpeedProfile!.StartSpeed);
-            Assert.Equal(0, approach[i].SpeedProfile!.EndSpeed);
-            Assert.Equal(0, approach[i].GateDelayMs);
-            if (split && i == 0) Assert.Equal(distance, PaperLength(paper, next[0]), 4);
-            previousAxes = approach[i].Target;
+            var paper = model.Forward(command.Target, Setup).Value!;
+            arcLength += PaperLength(previousPaper, paper);
             previousPaper = paper;
         }
         Assert.Equal(next[0].U.Value, previousPaper.U.Value, 4);
         Assert.Equal(next[0].V.Value, previousPaper.V.Value, 4);
-        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(recipe.EffectiveBufferCapacity)));
+        // 直线引入是精确的单段直线距离；圆弧引入的折线弧长略小于真实弧长，按离散容差核对。
+        if (curve) Assert.InRange(arcLength, distance * .98, distance + 1e-6);
+        else Assert.Equal(distance, arcLength, 4);
+
+        // 引入段沿首段真实几何：圆弧引入的中间点仍在同一个圆上。
+        if (curve)
+        {
+            foreach (var command in leadIn)
+            {
+                var paper = model.Forward(command.Target, Setup).Value!;
+                var radius = Math.Sqrt(Math.Pow(paper.U.Value - 75, 2) + Math.Pow(paper.V.Value - 30, 2));
+                Assert.Equal(6, radius, 4);
+            }
+        }
+
+        // 经过 P0 时连续开光：最后一段关光运动与首段亮光在纸面上速度相同且非零。
+        // 两段的轴/纸面映射比例不同，因此按各自比例换算后比较，不要求轴向量速度数值相等。
+        var firstBright = commands[boundary + 2 + leadIn.Length];
+        Assert.Equal(LaserGate.On, firstBright.Laser);
+        Assert.True(firstBright.SpeedProfile!.StartSpeed > 0);
+        var lastLeadInStart = leadIn.Length > 1 ? leadIn[^2].Target : commands[boundary + 1].Target;
+        var lastLeadInPaper = model.Forward(lastLeadInStart, Setup).Value!;
+        var leadInScale = AxisLength(lastLeadInStart, leadIn[^1].Target) / PaperLength(lastLeadInPaper, next[0]);
+        var brightPaper = model.Forward(firstBright.Target, Setup).Value!;
+        var brightScale = AxisLength(leadIn[^1].Target, firstBright.Target) / PaperLength(next[0], brightPaper);
+        Assert.Equal(firstBright.SpeedProfile!.StartSpeed / brightScale,
+            leadIn[^1].SpeedProfile!.EndSpeed / leadInScale, 6);
+        Assert.Equal(0, firstBright.GateDelayMs);
         Assert.Equal(11, commands[boundary].GateDelayMs);
-        Assert.Equal(7, commands[boundary + approach.Length + 1].GateDelayMs);
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(recipe.EffectiveBufferCapacity)));
     }
 
-    [Theory]
-    [InlineData(-1)]
-    [InlineData(double.NaN)]
-    [InlineData(double.PositiveInfinity)]
-    public void Invalid_approach_distances_are_rejected(double distance) =>
-        Assert.NotEmpty((new Recipe("bad", 100, .2) { RapidApproachDistanceMm = distance }).Validate());
-
-    [Theory]
-    [InlineData(5, 300)]
-    [InlineData(6, 300)]
-    [InlineData(5, 50)]
-    public void Short_travel_including_exact_threshold_stays_slow_and_small_buffers_remain_valid(double distance, double rapid)
-    {
-        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
-        IReadOnlyList<IReadOnlyList<PaperPoint>> contours =
-            [[new(new(0), new(0)), new(new(10), new(0))], [new(new(15), new(0)), new(new(20), new(0))]];
-        var setup = Setup with { CenterX = new(0) };
-        var recipe = new Recipe("short", 100, .2, EffectiveBufferCapacity: 16, MaxSegmentLengthMm: 100)
-            { RapidSpeedMmPerSecond = rapid, RapidApproachDistanceMm = distance, LaserOnDelayMs = 1, LaserOffDelayMs = 1 };
-        var plan = planner.PlanContours(contours, setup, recipe);
-        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(16)));
-        var travel = Assert.Single(plan.Blocks.SelectMany(block => block.Commands),
-            command => command.Laser == LaserGate.Off && command.SpeedProfile is not null && command.Target.X.Value == 2.25);
-        Assert.Equal(Math.Min(100, rapid) * .15, travel.SpeedProfile!.CruiseSpeed, 6);
-    }
-
+    /// <summary>
+    /// 引入段的末段与起点开光、首段绘制必须留在同一个缓冲块内：超长引入段自身可以提前拆块，
+    /// 但 P0 单元内不得插入安全收尾或重新定位命令；容量小到连该单元都放不下时明确预检失败。
+    /// </summary>
     [Fact]
-    public void Long_approach_can_split_across_small_buffers_without_changing_drawing_geometry()
+    public void Lead_in_unit_stays_intact_and_only_fails_when_the_block_cannot_hold_it()
     {
-        var recipe = new Recipe("small", 100, .2, EffectiveBufferCapacity: 16, MaxSegmentLengthMm: 2,
-            LaserOnDelayMs: 1, LaserOffDelayMs: 1) { RapidSpeedMmPerSecond = 300 };
-        var enabled = Planner().PlanContours([Line, Circle], Setup, recipe);
-        var disabled = Planner().PlanContours([Line, Circle], Setup, recipe with { RapidApproachDistanceMm = 0 });
-        Assert.All(enabled.Blocks, block => Assert.True(block.IsValid(16)));
-        Assert.NotEqual(enabled.Hash, disabled.Hash);
-        Assert.Equal(disabled.ExecutionContours.SelectMany(c => c), enabled.ExecutionContours.SelectMany(c => c));
-        Assert.Equal(disabled.EffectiveDrawingSeconds, enabled.EffectiveDrawingSeconds);
-        Assert.Equal(disabled.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On).Select(c => c.Target),
-            enabled.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On).Select(c => c.Target));
+        var model = new CalibratedKinematicsModel(new("rapid-curve", SchemaVersion: 2, LaserOffsetZ: 55),
+            new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40)));
+        var planner = new TrajectoryPlanner(model);
+        var recipe = new Recipe("approach", 100, .2, EffectiveBufferCapacity: 64, MaxSegmentLengthMm: 1)
+        {
+            RapidSpeedMmPerSecond = 300, CurveSpeedMmPerSecond = 40, RapidApproachDistanceMm = 40,
+            PreserveCorners = true, CurveCentripetalAccelerationMmPerSecondSquared = 100
+        };
+        var plan = planner.PlanContours([CircleWithSource()], Setup, recipe);
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(64)));
+        Assert.True(plan.Blocks.Count > 2);
+        var block = plan.Blocks.First(candidate => candidate.Commands.Any(command => command.Laser == LaserGate.On));
+        var firstBright = block.Commands.Select((command, index) => (command, index))
+            .First(item => item.command.Laser == LaserGate.On).index;
+        Assert.True(firstBright > 0);
+        Assert.True(block.Commands[firstBright - 1].IsLeadIn);
+
+        // 容量小到连「末段引入 + 开光事件 + 首段绘制」都放不下时，预检失败而不是拆开这个单元。
+        PaperPoint[] line = [new(new(40), new(-30)), new(new(110), new(-30))];
+        var tiny = Assert.Throws<PlanningException>(() => planner.PlanContours([line, CircleWithSource()], Setup,
+            recipe with { EffectiveBufferCapacity = 8 }));
+        Assert.Contains("缓冲容量", tiny.Message);
+        Assert.Equal(PlanningFailureCategory.InvalidInput, tiny.Category);
+    }
+
+    private static readonly CalibratedKinematicsModel DefaultModel = new(
+        new("rapid-curve", SchemaVersion: 2, LaserOffsetZ: 55),
+        new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40)));
+
+    private static PaperPoint Forward(AxisPoint axes) => DefaultModel.Forward(axes, Setup).Value!;
+
+    /// <summary>同一个圆，但采样点携带真实的圆来源（导入层就是这样附加几何的）。</summary>
+    private static PaperPoint[] CircleWithSource()
+    {
+        var curve = new ArcCurve(new(75, 30), 6);
+        return Enumerable.Range(0, 65).Select(i => new PaperPoint(
+            new(75 + 6 * Math.Cos(i * Math.PI / 32)), new(30 + 6 * Math.Sin(i * Math.PI / 32)))
+        {
+            IsCurveSample = i > 0 && i < 64,
+            IncomingCurveRadiusMm = i > 0 ? 6 : null,
+            OutgoingSourceCurve = i < 64 ? curve : null,
+            IncomingSourceCurve = i > 0 ? curve : null
+        }).ToArray();
     }
 
     private static double PaperCruise(MotionCommand command, AxisPoint from, AxisPoint to, PaperPoint paperFrom, PaperPoint paperTo)

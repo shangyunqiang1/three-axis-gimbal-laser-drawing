@@ -550,6 +550,42 @@ public sealed class ZMotionControllerTests
         Assert.Equal([(0, 10), (0, 20)], native.MoveDelayWrites);
     }
 
+    /// <summary>
+    /// 关光引入的终点就是绘制起点：队列里必须是「引入段末段运动 → 位置同步开光(MOVE_OP) → 首段亮光运动」，
+    /// 中间不插入零长度停车运动，也不提前开光；开光等待为 0 时不下发 MOVE_DELAY。
+    /// </summary>
+    [Fact]
+    public async Task Lead_in_block_opens_the_laser_at_the_drawing_start_without_a_stop()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var origin = new AxisPoint(new(0), new(0), new(0));
+        var transition = new AxisPoint(new(5), new(0), new(0));
+        var start = new AxisPoint(new(6), new(0), new(0));
+        var end = new AxisPoint(new(8), new(0), new(0));
+        var block = new BufferBlock(0,
+        [
+            new MotionCommand(transition, LaserGate.Off) { SpeedProfile = new(300, 0, 0) },
+            new MotionCommand(start, LaserGate.Off)
+            {
+                IsLeadIn = true,
+                SpeedProfile = new(20, 0, 12)
+            },
+            new MotionCommand(end, LaserGate.On) { SpeedProfile = new(20, 12, 0) },
+            new MotionCommand(end, LaserGate.Off, true) { GateDelayMs = 20 }
+        ], "lead-in-block");
+
+        Assert.True(block.IsValid(512));
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        Assert.Equal(["move", "move", "op:1", "move", "op:0", "delay:20", "move"], native.StreamingCallOrder);
+        Assert.Equal([(0, 20)], native.MoveDelayWrites);
+        // 引入段末段与首段亮光的结点速度一致：纸面连续、无零长度停车指令。
+        Assert.Equal(12, native.SpProfiles[1].End, 6);
+        Assert.Equal(12, native.SpProfiles[2].Start, 6);
+    }
+
     [Fact]
     public async Task Move_delay_failure_aborts_the_streaming_session_and_forces_the_laser_off()
     {
@@ -1216,6 +1252,12 @@ public sealed class ZMotionControllerTests
         await controller.ConnectAsync(CancellationToken.None);
         await controller.PreloadAsync(block, CancellationToken.None);
         Assert.Equal(expected.Select(p => ((float)p.CruiseSpeed, (float)p.StartSpeed, (float)p.EndSpeed)), native.SpProfiles);
+        var cornerAcceleration = block.Commands.First(c => c.Laser == LaserGate.On).SpeedProfile!.Acceleration;
+        Assert.NotNull(cornerAcceleration);
+        Assert.Contains(native.MoveParaWrites, write =>
+            write.Parameter == "ACCEL" && write.Value == (float)cornerAcceleration.Value);
+        Assert.Contains(native.MoveParaWrites, write =>
+            write.Parameter == "DECEL" && write.Value == (float)cornerAcceleration.Value);
         Assert.Equal([1], native.MergeWrites);
     }
 

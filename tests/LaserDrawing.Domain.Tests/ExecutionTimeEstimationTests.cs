@@ -11,9 +11,10 @@ public class ExecutionTimeEstimationTests
 {
     private static readonly PaperSetup Setup = new(new(1000), new(0), new(200), new(200), new(50), new(0), "estimation");
     private static readonly SoftLimits Travel = new(new(-20), new(40), new(-10), new(10), new(-10), new(10));
+    // 本文件覆盖估时模型本身，统一关闭关光引入（过渡距离 0）保持比对基准不变。
     private static readonly Recipe Recipe = new("estimation", 100, .2, CornerAccelerationMmPerSecondSquared: 1, MaxSegmentLengthMm: 5)
     {
-        PreserveCorners = true
+        PreserveCorners = true, RapidApproachDistanceMm = 0
     };
 
     /// <summary>5 条 2 mm 直角折线段：无需细分，尖角保真使全部结点零速，估时差异只来自加减速成形。</summary>
@@ -32,27 +33,28 @@ public class ExecutionTimeEstimationTests
             .ToArray();
 
     [Fact]
-    public void Controller_dynamics_change_only_the_estimate_not_the_motion_contract()
+    public void Corner_fidelity_applies_recipe_acceleration_to_controller_motion()
     {
         var planner = CreatePlanner();
         var contour = Staircase();
         var byRecipe = planner.PlanContours([contour], Setup, Recipe);
         var byController = planner.PlanContours([contour], Setup, Recipe, null, new AxisDynamicLimits(575, 1000, 180, 360, 180, 360));
 
-        // 运动契约逐位一致：分块哈希与每条 SP 结点/巡航速度都不因估时基准改变。
+        // 配方加速度低于控制器基准时，尖角保真必须将它映射到轴空间并实际下发。
         Assert.Equal(byRecipe.Hash, byController.Hash);
         Assert.Equal(BrightProfiles(byRecipe), BrightProfiles(byController));
         Assert.All(BrightProfiles(byController), profile =>
         {
             Assert.Equal(0, profile.StartSpeed, 8);
             Assert.Equal(0, profile.EndSpeed, 8);
+            Assert.NotNull(profile.Acceleration);
         });
+        Assert.Equal(new[] { .15, .1, .15, .1, .15 },
+            BrightProfiles(byController).Select(profile => Math.Round(profile.Acceleration!.Value, 8)));
 
-        // 配方加速度 1 mm/s² 的纯梯形：每段 2·√(aL)/a = 2.8284 s。控制器 X 加速度 1000 经各段
-        // scale 折算：水平段 scale=0.15（ΔX=0.3）→ 0.015+0.015+0.005 = 0.035 s，竖直段 scale=0.1
-        // （ΔA=0.2）→ 0.01+0.01+0.01 = 0.03 s；3 水平 + 2 竖直 = 0.165 s。
+        // 配方加速度 1 mm/s² 的纯梯形：每段 2·√(aL)/a = 2.8284 s。
         Assert.Equal(14.142, byRecipe.EffectiveDrawingSeconds, 1);
-        Assert.Equal(0.165, byController.EffectiveDrawingSeconds, 3);
+        Assert.Equal(14.142, byController.EffectiveDrawingSeconds, 3);
         Assert.False(byRecipe.EstimatedWithControllerDynamics);
         Assert.True(byController.EstimatedWithControllerDynamics);
     }

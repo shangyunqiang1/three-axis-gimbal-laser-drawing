@@ -228,8 +228,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(161, viewModel.Operator.ActualTrajectoryPointCount);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
         Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
-        // 160 个绘制段加上开场直达首点、收尾回待机两条带速度规划的空移腿。
-        Assert.Contains("SP 前瞻 162 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
+        // 160 个绘制段加上开场定位到过渡点、收尾回待机两条空移腿，再加上五角星首段的关光引入段；
+        // 关光引入不计入亮光点数，实际轨迹点仍是 161。
+        Assert.Contains("SP 前瞻 163 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 
@@ -1565,7 +1566,7 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Auto_mode_target_period_is_settable_and_drives_the_selected_count()
     {
-        // 目标周期是可设置项：默认纸面下五角星基准约 6.5 秒，周期 3 秒时初选并选定 2 次；越界值阻断预检。
+        // 目标周期是可设置项：尖角保真按实际下发的配方加速度估时，周期 3 秒时选定 3 次；越界值阻断预检。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -1584,7 +1585,7 @@ public sealed class MainWindowViewModelTests
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
-        Assert.Contains("本图自动往返 2 次", viewModel.Operator.Message);
+        Assert.Contains("本图自动往返 3 次", viewModel.Operator.Message);
         Assert.Contains("目标周期 3 秒", viewModel.Operator.Message);
 
         viewModel.Operator.XRoundTripTargetPeriod = "0";

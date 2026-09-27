@@ -17,6 +17,13 @@ public sealed record PaperPoint(Millimeters U, Millimeters V)
     public bool IsCurveSample { get; init; }
     /// <summary>到达该点的曲线段最小曲率半径（纸面 mm）；null 表示非已知圆弧。</summary>
     public double? IncomingCurveRadiusMm { get; init; }
+    /// <summary>
+    /// 离开该点的线段所属的源曲线几何（圆/椭圆/样条）。null 表示该线段在源定义中就是直线。
+    /// 关光引入据此求反向延长线；只有采样点而没有来源时不允许把曲线当成折线。
+    /// </summary>
+    public SourceCurve? OutgoingSourceCurve { get; init; }
+    /// <summary>到达该点的线段所属的源曲线几何；去重反向后的笔划首段可能由该描述定义。null 同上。</summary>
+    public SourceCurve? IncomingSourceCurve { get; init; }
 }
 public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
 {

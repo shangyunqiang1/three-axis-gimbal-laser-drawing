@@ -18,7 +18,8 @@ public sealed class ArtworkPlanningServiceTests
         var artwork = await Import(Circle);
         var setup = new PaperSetup(new(1000), new(0), new(210), new(297), new(75), new(0), "circle");
         var model = new CalibratedKinematicsModel(new("circle", SchemaVersion: 2, LaserOffsetZ: 55), TestLimits.Wide);
-        var recipe = new Recipe("circle", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2);
+        var recipe = new Recipe("circle", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
+            { RapidApproachDistanceMm = 0 };
         var settings = new XReciprocationSettings(reciprocate, new(50), new(100), 1);
         var limits = new AxisDynamicLimits(575, 1000, 180, 360, 180, 360);
         var service = new ArtworkPlanningService();
@@ -72,7 +73,7 @@ public sealed class ArtworkPlanningServiceTests
         // 导入图形与内置图形共用同一规划输入：等待参数随配方进入计划，不允许遗漏的规划分支。
         var artwork = await Import(Circle);
         var prepared = new ArtworkPlanningService().Prepare(artwork, Setup,
-            new("test", 20, .2, LaserOnDelayMs: 5, LaserOffDelayMs: 8), Model);
+            new("test", 20, .2, LaserOnDelayMs: 5, LaserOffDelayMs: 8) { RapidApproachDistanceMm = 0 }, Model);
 
         Assert.Equal(new LaserGateTiming(5, 8), prepared.Plan.LaserTiming);
         var blocks = prepared.Plan.Blocks;

@@ -11,7 +11,9 @@ public sealed class BatchDemoRunnerTests
         new Millimeters(600), new Millimeters(0), new Millimeters(0), "demo-dh-v1");
 
     // These tests isolate batch sequencing; dense subdivision has separate planner coverage.
-    private static readonly Recipe Recipe = new("demo-v1", 120, 0.2, MaxSegmentLengthMm: 2000);
+    // 本文件覆盖批量演示的排队与冻结参数语义，统一关闭关光引入（过渡距离 0）保持比对基准不变。
+    private static readonly Recipe Recipe = new("demo-v1", 120, 0.2, MaxSegmentLengthMm: 2000)
+    { RapidApproachDistanceMm = 0 };
 
     [Fact]
     public async Task Plays_every_image_in_order_and_stops_after_the_last_one()

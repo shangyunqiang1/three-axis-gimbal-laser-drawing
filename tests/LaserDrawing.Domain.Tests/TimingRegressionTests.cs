@@ -13,8 +13,10 @@ public class TimingRegressionTests
     private static readonly PaperSetup LongSetup = new(new(1000), new(0), new(800), new(600), new(75), new(0), "timing-regression-long");
     private static readonly SoftLimits LongTravel = new(new(-100), new(200), new(-60), new(60), new(-40), new(40));
     private static readonly AxisDynamicLimits DynamicLimits = new(575, 1000, 180, 360, 180, 360);
+    // 本文件的断言针对尖角零速衔接与估时模型本身，统一关闭关光引入（过渡距离 0）保持比对基准不变。
     private static readonly Recipe BaseRecipe = new("timing-regression", 200, .2,
-        CornerAccelerationMmPerSecondSquared: 700, MaxSegmentLengthMm: 5);
+        CornerAccelerationMmPerSecondSquared: 700, MaxSegmentLengthMm: 5)
+    { RapidApproachDistanceMm = 0 };
 
     private static TrajectoryPlanner CreatePlanner() =>
         new(new CalibratedKinematicsModel(Calibration, Travel));

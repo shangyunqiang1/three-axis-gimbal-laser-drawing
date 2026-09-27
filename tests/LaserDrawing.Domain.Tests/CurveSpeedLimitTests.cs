@@ -16,7 +16,8 @@ public class CurveSpeedLimitTests
             new(75 + 6 * Math.Cos(i * Math.PI / 32)), new(30 + 6 * Math.Sin(i * Math.PI / 32)))
             { IsCurveSample = i > 0 && i < 64, IncomingCurveRadiusMm = i > 0 ? 6 : null }).ToArray();
         var fast = new Recipe("independent-accel", 200, .2, CornerAccelerationMmPerSecondSquared: 3000,
-            MaxSegmentLengthMm: 2) { PreserveCorners = true, CurveCentripetalAccelerationMmPerSecondSquared = 10 };
+            MaxSegmentLengthMm: 2)
+        { PreserveCorners = true, CurveCentripetalAccelerationMmPerSecondSquared = 10, RapidApproachDistanceMm = 0 };
         var allSlow = fast with { CornerAccelerationMmPerSecondSquared = 10 };
         var allFast = fast with { CurveCentripetalAccelerationMmPerSecondSquared = 3000 };
         var straightFast = planner.Plan(line, setup, fast);
@@ -48,7 +49,8 @@ public class CurveSpeedLimitTests
             new(75 + 6 * Math.Cos(i * Math.PI / 32)), new(6 * Math.Sin(i * Math.PI / 32)))
             { IsCurveSample = i > 0 && i < 64, IncomingCurveRadiusMm = i > 0 ? 6 : null }).ToArray();
         var recipe = new Recipe("priority-curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000,
-            MaxSegmentLengthMm: 2) { PreserveCorners = true, CurveCentripetalAccelerationMmPerSecondSquared = 10 };
+            MaxSegmentLengthMm: 2)
+        { PreserveCorners = true, CurveCentripetalAccelerationMmPerSecondSquared = 10, RapidApproachDistanceMm = 0 };
         var settings = new XReciprocationSettings(false, new(50), new(100), 1) { PrioritizeDrawingSpeed = true };
         var limits = new AxisDynamicLimits(1e6, 1e8, 1e6, 1e8, 1e6, 1e8);
         var plan = planner.Plan(circle, setup, recipe, settings, limits);
@@ -70,7 +72,7 @@ public class CurveSpeedLimitTests
             { IsCurveSample = i > 0 && i < 64, IncomingCurveRadiusMm = i > 0 ? 6 : null }).ToArray();
         var settings = new XReciprocationSettings(reciprocate, new(50), new(100), 1);
         var recipe = new Recipe("curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
-            { PreserveCorners = true };
+            { PreserveCorners = true, RapidApproachDistanceMm = 0 };
         var plan = planner.Plan(points, setup, recipe, settings, new(1e6, 1e8, 1e6, 1e8, 1e6, 1e8));
         var fine = planner.Plan(points, setup, recipe with { MaxSegmentLengthMm = .1 }, settings, new(1e6, 1e8, 1e6, 1e8, 1e6, 1e8));
         // 巡航受限的小圆上估时对细分密度不敏感；控制器动力学下逐段求和只剩浮点级微差（<1e-5 s）。

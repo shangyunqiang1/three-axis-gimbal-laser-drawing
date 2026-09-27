@@ -13,8 +13,10 @@ public class CornerFidelityTests
     private static readonly PaperSetup LongSetup = new(new(1000), new(0), new(800), new(600), new(75), new(0), "timing-regression-long");
     private static readonly SoftLimits LongTravel = new(new(-100), new(200), new(-60), new(60), new(-40), new(40));
     private static readonly AxisDynamicLimits DynamicLimits = new(575, 1000, 180, 360, 180, 360);
+    // 本文件的断言针对尖角零速衔接与估时模型本身，统一关闭关光引入（过渡距离 0）保持比对基准不变。
     private static readonly Recipe BaseRecipe = new("timing-regression", 200, .2,
-        CornerAccelerationMmPerSecondSquared: 700, MaxSegmentLengthMm: 5);
+        CornerAccelerationMmPerSecondSquared: 700, MaxSegmentLengthMm: 5)
+    { RapidApproachDistanceMm = 0 };
 
     private static TrajectoryPlanner CreatePlanner() =>
         new(new CalibratedKinematicsModel(Calibration, Travel));
@@ -60,11 +62,10 @@ public class CornerFidelityTests
         var fine = CreatePlanner().Plan(Star(), Setup, recipe with { MaxSegmentLengthMm = 1 }, settings, DynamicLimits);
         Assert.True(plan.PreserveCorners);
         Assert.NotEqual(original.Hash, plan.Hash);
-        // 控制器动力学估时按"命令阶梯"执行：粗分段的转角结点速度跳变更高、执行更快；细分更贴近
-        // 配方包络，估时略增。密度只允许在这个方向上造成有界差异，不允许异常降速回归。
-        Assert.InRange(plan.EffectiveDrawingSeconds, 4, 5);
-        Assert.InRange(fine.EffectiveDrawingSeconds, 5, 6);
-        Assert.True(fine.EffectiveDrawingSeconds > plan.EffectiveDrawingSeconds);
+        // 尖角保真把配方纸面加速度真正映射到控制器，细分密度不应显著改变成图时长。
+        Assert.InRange(plan.EffectiveDrawingSeconds, 6, 8);
+        Assert.InRange(fine.EffectiveDrawingSeconds, 6, 8);
+        Assert.InRange(Math.Abs(fine.EffectiveDrawingSeconds - plan.EffectiveDrawingSeconds), 0, 0.2);
         var contour = Assert.Single(plan.ExecutionContours);
         var drawing = plan.Blocks.SelectMany(block => block.Commands)
             .Where(command => command.Laser == LaserGate.On)

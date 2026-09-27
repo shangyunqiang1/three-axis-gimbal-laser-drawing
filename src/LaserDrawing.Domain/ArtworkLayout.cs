@@ -34,10 +34,18 @@ public static class ArtworkLayout
         if (!double.IsFinite(scale) || scale <= 0) throw new InvalidOperationException("图案缩放比例无效。");
         var centerU = minU + width / 2;
         var centerV = minV + height / 2;
+        var offsetU = setup.CenterX.Value - centerU * scale;
+        var offsetV = setup.VerticalOffsetZ.Value - centerV * scale;
         var laidOut = contours.Select(contour => (IReadOnlyList<PaperPoint>)contour.Select(point => new PaperPoint(
-            new((point.U.Value - centerU) * scale + setup.CenterX.Value),
-            new((point.V.Value - centerV) * scale + setup.VerticalOffsetZ.Value))
-            { IsCurveSample = point.IsCurveSample, IncomingCurveRadiusMm = point.IncomingCurveRadiusMm * scale }).ToArray()).ToArray();
+            new(point.U.Value * scale + offsetU),
+            new(point.V.Value * scale + offsetV))
+        {
+            IsCurveSample = point.IsCurveSample,
+            IncomingCurveRadiusMm = point.IncomingCurveRadiusMm * scale,
+            // 源曲线几何随布局一起做等比缩放与平移，否则关光引入会沿错误的圆心/半轴/控制点延长。
+            OutgoingSourceCurve = point.OutgoingSourceCurve?.Scale(scale, offsetU, offsetV),
+            IncomingSourceCurve = point.IncomingSourceCurve?.Scale(scale, offsetU, offsetV)
+        }).ToArray()).ToArray();
         return new(laidOut, scale);
     }
 }
