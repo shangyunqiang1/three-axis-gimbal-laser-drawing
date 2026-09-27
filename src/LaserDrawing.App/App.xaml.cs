@@ -64,7 +64,9 @@ public partial class App : System.Windows.Application
         if (machineConfiguration.CreatedTemplate)
         {
             MessageBox.Show(mainWindow,
-                $"已创建机器配置模板：\n{machineConfiguration.Path}\n\n请根据实机探测结果填写控制器 IP、轴/I/O 映射和标定参数。应用随发布包提供所需的 x64 控制器 DLL。配置通过验证前，真实连接和运动将保持锁定。",
+                $"已创建 machine.json（复制自随包模板 machine.sample.json）：\n{machineConfiguration.Path}\n\n" +
+                "随包模板已经带着现场调好的整机参数：控制器 IP、机器型号、轴映射与软限位、机构标定（激光安装位姿、轴系偏置、纸面距离修正）、打包位置、TTL 与缓冲语义核验标记，纸面设置与配方也有随包默认值，装好后不需要再逐项设置。\n" +
+                "换机器、动过机械或动过控制器时，仍需重新测量机构标定与软限位（由 RTSys 写入 machine.json）。配置校验不通过时，真实连接与运动保持锁定。",
                 "已创建 machine.json",
                 MessageBoxButton.OK,
                 MessageBoxImage.Information);

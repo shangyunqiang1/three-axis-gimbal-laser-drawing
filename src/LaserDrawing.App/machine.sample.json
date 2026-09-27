@@ -1,5 +1,5 @@
 {
-  "controllerIp": "127.0.0.1",
+  "controllerIp": "192.168.0.11",
   "controllerModel": "ECI3428",
   "firmware": "SET_AFTER_P0_PROBE",
   "xAxis": 0,
@@ -10,28 +10,46 @@
   "laserActiveHigh": true,
   "laserOnDelayMs": 0,
   "laserOffDelayMs": 0,
-  "packingPositionX": null,
-  "packingPositionA": null,
-  "packingPositionB": null,
+  "packingPositionX": 75,
+  "packingPositionA": 0,
+  "packingPositionB": 25,
   "bufferCapacity": 512,
   "alarmStatusMask": 4194304,
   "homedStatusMask": 0,
-  "bufferStateVerified": false,
+  "bufferStateVerified": true,
   "reportedLineBufferIsFreeSlots": true,
-  "bufferedMoveAbsRequiresResume": false,
+  "bufferedMoveAbsRequiresResume": true,
   "drainedLineSlotHold": 1,
   "cancelMode": 2,
+  "kinematics": {
+    "version": "SHANG",
+    "schemaVersion": 2,
+    "laserOffsetX": 0,
+    "laserOffsetY": 0,
+    "laserOffsetZ": 55,
+    "laserYawDegrees": 0,
+    "laserPitchDegrees": 0,
+    "laserRollDegrees": 0,
+    "axisOffsetX": 0,
+    "axisOffsetY": 0,
+    "axisOffsetZ": 0,
+    "axisOrthogonalityErrorDegrees": 0,
+    "laserBaselineOffsetMm": 0,
+    "aZeroDegrees": 0,
+    "bZeroDegrees": 0,
+    "paperDistanceCorrectionMm": 65
+  },
   "engineering": {
     "x": {
       "drive": {
-        "units": 729444,
+        "units": 1000,
         "speed": 575,
         "accel": 1000,
         "decel": 1000,
         "sramp": 20,
         "fastDecel": 1500,
         "forwardSoftLimit": 150,
-        "reverseSoftLimit": 0,
+        "reverseSoftLimit": -2,
         "datumInput": -1,
         "forwardLimitInput": -1,
         "reverseLimitInput": -1,
@@ -47,13 +65,13 @@
       "jog": {
         "speed": 100,
         "stopMode": 2,
-        "maxDistance": 1.0,
+        "maxDistance": 1,
         "invertDirection": false
       }
     },
     "a": {
       "drive": {
-        "units": 2300169,
+        "units": 1000,
         "speed": 180,
         "accel": 360,
         "decel": 360,
@@ -76,13 +94,13 @@
       "jog": {
         "speed": 20,
         "stopMode": 2,
-        "maxDistance": 1.0,
+        "maxDistance": 1,
         "invertDirection": false
       }
     },
     "b": {
       "drive": {
-        "units": 2300169,
+        "units": 1000,
         "speed": 180,
         "accel": 360,
         "decel": 360,
@@ -105,27 +123,9 @@
       "jog": {
         "speed": 20,
         "stopMode": 2,
-        "maxDistance": 1.0,
+        "maxDistance": 1,
         "invertDirection": false
       }
     }
-  },
-  "kinematics": {
-    "version": "SET_AFTER_P0_CALIBRATION",
-    "schemaVersion": 2,
-    "laserOffsetX": 0,
-    "laserOffsetY": 0,
-    "laserOffsetZ": 55,
-    "laserYawDegrees": 0,
-    "laserPitchDegrees": 0,
-    "laserRollDegrees": 0,
-    "axisOffsetX": 0,
-    "axisOffsetY": 0,
-    "axisOffsetZ": 0,
-    "axisOrthogonalityErrorDegrees": 0,
-    "laserBaselineOffsetMm": 0,
-    "aZeroDegrees": 0,
-    "bZeroDegrees": 0,
-    "paperDistanceCorrectionMm": 0
   }
 }
