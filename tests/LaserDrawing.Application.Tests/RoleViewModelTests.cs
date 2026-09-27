@@ -15,7 +15,8 @@ public sealed class RoleViewModelTests
         await using var controller = new SimulatedMotionController();
         var owner = Create(new JobCoordinator(controller, new PreflightService()), new DemoKinematicsModel(TestLimits.Wide));
 
-        Assert.Equal(7, owner.Engineer.EngineerTabs.Count);
+        Assert.Equal(8, owner.Engineer.EngineerTabs.Count);
+        Assert.Equal("控制器连接", owner.Engineer.EngineerTabs[0]);
         Assert.Contains("轴参数", owner.Engineer.EngineerTabs);
         Assert.DoesNotContain("轴设置", owner.Engineer.EngineerTabs);
         Assert.Equal(4, owner.Maintenance.AdministratorTabs.Count);

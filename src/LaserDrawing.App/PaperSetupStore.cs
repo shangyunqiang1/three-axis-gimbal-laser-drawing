@@ -31,18 +31,26 @@ public sealed record PaperSetupConfiguration(
     public const double MaxTargetPeriodSeconds = 3600;
 
     /// <summary>
-    /// A4 portrait at the paper distance the machine draws at, with the shipped X reciprocation defaults.
-    /// 新安装默认自动次数模式：操作员无需为每张图输入次数；手动次数框保留随包值作为休眠的手动默认，
-    /// 目标周期默认 15 秒（自动模式的节奏偏好，操作员页可改）。
+    /// 随包默认目标周期（秒）：现场当前节奏偏好（2026-09-27 调试设定），只用于首次运行。
+    /// 领域侧 <see cref="XRoundTripAutoStrategy.Default"/>（15 秒）是自动次数选择的策略基线，也是旧文件缺少
+    /// 该字段时的回落值；两者用途不同，这里跟现场设定走。
+    /// </summary>
+    public const double ShippedTargetPeriodSeconds = 10;
+
+    /// <summary>
+    /// 随包默认值 = 现场当前设定（2026-09-27 复核）：Dp 1000.00 mm、W 180.00 × H 230.00 mm、
+    /// Xc 75.00 mm、ΔZ −100.00 mm，X 往返开启（50～100 mm、自动次数、目标周期 10 秒）。这些值只用于首次运行
+    /// （文件不存在或损坏）；操作员每次有效改动都会覆盖该文件，此后开机取的都是文件里的值。
+    /// 新安装默认自动次数模式：操作员无需为每张图输入次数；手动次数框保留随包值作为休眠的手动默认。
     /// </summary>
     public static PaperSetupConfiguration Default { get; } = new(
-        CurrentSchemaVersion, "1000.00", "210.00", "297.00", "75.00", "0.00",
+        CurrentSchemaVersion, "1000.00", "180.00", "230.00", "75.00", "-100.00",
         XReciprocationEnabled: XReciprocationSettings.Default.Enabled,
         XMinPosition: XReciprocationSettings.Default.MinX.Value.ToString("0.00", CultureInfo.InvariantCulture),
         XMaxPosition: XReciprocationSettings.Default.MaxX.Value.ToString("0.00", CultureInfo.InvariantCulture),
         XRoundTrips: XReciprocationSettings.Default.RoundTrips.ToString(CultureInfo.InvariantCulture),
         XRoundTripCountAuto: true,
-        XRoundTripTargetPeriod: XRoundTripAutoStrategy.Default.TargetPeriodSeconds.ToString("0.#", CultureInfo.InvariantCulture));
+        XRoundTripTargetPeriod: ShippedTargetPeriodSeconds.ToString("0.#", CultureInfo.InvariantCulture));
 
     /// <summary>
     /// Old files (schema 1/2) predate the count mode: they migrate into manual mode when they carry a

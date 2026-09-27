@@ -84,7 +84,9 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="64"/>
             <RowDefinition Height="*"/>
-            <RowDefinition Height="68"/>
+            <!-- 页脚行按内容测量：它只在演示操作员页可见，工程与维护页上整行高度为 0，
+                 页高全部还给各自的工作区，不会留下一条空条。 -->
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
         <Border Grid.Row="0" Background="White" BorderBrush="#DCE4EE" BorderThickness="0,0,0,1" Padding="28,0">
@@ -302,7 +304,7 @@
                                     <TextBlock Text="批量演示" Style="{StaticResource CardTitle}"/>
                                     <TextBlock Text="{Binding Operator.BatchPrecheckMessage}" TextWrapping="Wrap" Foreground="#718197" FontSize="11" Margin="0,6,0,0"><TextBlock.Style><Style TargetType="TextBlock"><Style.Triggers><Trigger Property="Text" Value=""><Setter Property="Visibility" Value="Collapsed"/></Trigger></Style.Triggers></Style></TextBlock.Style></TextBlock>
                                     <TextBlock Text="开始/停止批量演示在页面底部操作区。" TextWrapping="Wrap" Foreground="#718197" FontSize="11" Margin="0,8,0,0"/>
-                                    <Button Content="工程设置" Command="{Binding EngineerCommand}" Foreground="#0B63D9" BorderThickness="0" Background="Transparent" Margin="0,12,0,0"/>
+                                    <!-- 「工程设置」入口已按现场要求撤下：角色栏的「设备工程师」是进入工程页的唯一入口。 -->
                                 </StackPanel>
                             </ScrollViewer>
                         </Border>
@@ -359,9 +361,10 @@
             </ScrollViewer>
         </Grid>
 
-        <Border Grid.Row="2" Background="#FFFDF8" BorderBrush="#E7C66C" BorderThickness="0,1,0,0" Padding="28,10">
-            <!-- 批量运行与手动动作集中在页脚：批量进行中手动按钮整体隐藏，只留开始/停止批量演示。
-                 运行反馈由各页面的预检结果与状态区承载，页脚只保留按钮并靠左排列。 -->
+        <Border Grid.Row="2" Background="#FFFDF8" BorderBrush="#E7C66C" BorderThickness="0,1,0,0" Padding="28,10" AutomationProperties.AutomationId="FooterActionBar" Visibility="{Binding IsOperator, Converter={StaticResource BoolToVisibility}}">
+            <!-- 批量运行与手动动作集中在页脚，且只在演示操作员页出现：工程/维护页自带各自的动作区，
+                 页脚放在那里既与页面无关，也会误导成“这些动作在任何身份下都可用”。
+                 批量进行中手动按钮整体隐藏，只留开始/停止批量演示。 -->
             <StackPanel Orientation="Horizontal" VerticalAlignment="Center" HorizontalAlignment="Left">
                 <Button Content="开始批量演示" Command="{Binding Operator.StartBatchCommand}" Style="{StaticResource PrimaryButton}" MinHeight="40" Padding="16,6" Margin="0,0,8,0" ToolTip="{Binding Operator.StartBatchBlocker}" ToolTipService.ShowOnDisabled="True"/>
                 <Button Content="停止批量演示" Command="{Binding Operator.StopBatchCommand}" MinHeight="40" Padding="16,6" Margin="0,0,14,0"/>

@@ -135,14 +135,14 @@ public sealed class LeadInPlanningTests
     }
 
     /// <summary>
-    /// A12：往返开启时引入段反向延续 X 相位，但跨度受限——不跨越换向点、引入段内 X 位移不超过引入段
-    /// 纸面弧长，避免在几毫米过渡段里出现大幅来回；P0 的 X 仍与正式绘制严格一致，且引入不计入亮光进度。
+    /// A12：往返开启时的引入段。X 的余弦分配只在亮光段按进度取值，关光引入段保持绘制起点的 X——
+    /// 过渡点定位时 X 已经在快速空走腿上到位，引入段内不再有任何 X 动作（现场反馈的突然来回即由此消除）。
+    /// P0 的 X 与亮光段严格一致，引入段也不计入亮光进度。
     /// </summary>
     [Fact]
-    public void Reciprocated_lead_in_continues_the_x_phase_within_a_bounded_window()
+    public void Reciprocated_lead_in_holds_the_drawing_start_x()
     {
-        // 三条互不重叠的直线笔划（30 / 50 / 70 mm）：第二、三条的起点落在相位中途，
-        // 必须按相位延续但受跨度限制。
+        // 三条互不重叠的直线笔划（30 / 50 / 70 mm）：起点落在相位不同位置，都必须保持不动。
         IReadOnlyList<IReadOnlyList<PaperPoint>> strokes =
         [
             [new(new(40), new(-30)), new(new(70), new(-30))],
@@ -159,49 +159,21 @@ public sealed class LeadInPlanningTests
             var firstLeadIn = Array.FindIndex(commands, boundary + 1, command => command.IsLeadIn);
             Assert.True(firstLeadIn > boundary + 1);
             var leadIn = commands.Skip(firstLeadIn).TakeWhile(command => command.IsLeadIn).ToArray();
+            Assert.NotEmpty(leadIn);
             var startProgress = StrokeStartProgress(plan, stroke);
-            var totalLength = plan.XReciprocation!.TotalDrawingLengthMm;
-            var full = plan.LeadIn.DistanceMm / totalLength;
-            // P0 的 X 与正式绘制严格一致；Q 的 X 位于完整相位窗口之内（允许收紧，不允许越界）。
-            Assert.Equal(settings.XAt(startProgress), commands[firstLeadIn + leadIn.Length - 1].Target.X.Value, 6);
+            // 引入段（含过渡点与绘制起点）的 X 全部等于绘制起点的分配值，段内没有任何 X 动作。
             var transitionX = commands[firstLeadIn - 1].Target.X.Value;
-            var lower = Math.Min(settings.XAt(startProgress - full), settings.XAt(startProgress));
-            var upper = Math.Max(settings.XAt(startProgress - full), settings.XAt(startProgress));
-            Assert.InRange(transitionX, lower - 1e-6, upper + 1e-6);
-            // 引入段内的 X 位移不超过引入段纸面弧长，且不跨越换向点（窗口内单调）。
-            var x = commands[firstLeadIn - 1].Target.X.Value;
-            var monotone = true;
-            var previousDelta = 0;
-            foreach (var command in leadIn)
-            {
-                var delta = Math.Sign(command.Target.X.Value - x);
-                if (previousDelta != 0 && delta != 0 && delta != previousDelta) monotone = false;
-                if (delta != 0) previousDelta = delta;
-                x = command.Target.X.Value;
-            }
-            Assert.True(monotone, $"第 {stroke + 1} 个笔划的引入段内 X 出现换向（跨越换向点）。");
-            Assert.True(Math.Abs(x - transitionX) <= plan.LeadIn.DistanceMm + 1e-6, "引入段内 X 位移超过引入段长度。");
+            Assert.Equal(settings.XAt(startProgress, Setup.CenterX.Value), transitionX, 6);
+            Assert.All(leadIn, command => Assert.Equal(transitionX, command.Target.X.Value, 6));
+            // 首段亮光结束处的 X 仍按它自己的进度取值：余弦分配未被引入影响。
+            var first = commands[firstLeadIn + leadIn.Length];
+            Assert.Equal(LaserGate.On, first.Laser);
+            Assert.NotEqual(transitionX, first.Target.X.Value);
             boundary = Array.FindIndex(commands, firstLeadIn, command => command.IsContourBoundary);
         }
         // 引入不计入亮光进度：往返摘要仍按整图亮光长度与次数给出。
-        Assert.Equal(1, plan.XReciprocation!.RoundTrips);
+        Assert.Equal(1, plan.XReciprocation.RoundTrips);
         Assert.Equal(30 + 50 + 70, plan.XReciprocation.TotalDrawingLengthMm, 6);
-    }
-
-    /// <summary>第 index 个笔划起点在整图亮光弧长中的进度。</summary>
-    private static double StrokeStartProgress(PlanSnapshot plan, int index)
-    {
-        var offset = 0.0;
-        for (var stroke = 0; stroke < index; stroke++)
-            offset += PolylineLength(plan.ExecutionContours[stroke]);
-        return offset / plan.XReciprocation!.TotalDrawingLengthMm;
-    }
-
-    private static double PolylineLength(IReadOnlyList<PaperPoint> contour)
-    {
-        var length = 0.0;
-        for (var index = 1; index < contour.Count; index++) length += Distance(contour[index - 1], contour[index]);
-        return length;
     }
 
     /// <summary>A13：过渡点可以越出图案包围盒；越出机器可运动范围时明确失败并指出笔划。</summary>
@@ -333,6 +305,22 @@ public sealed class LeadInPlanningTests
         }
         if (current.Count > 0) strokes.Add(current.ToArray());
         return strokes;
+    }
+
+    /// <summary>第 index 个笔划起点在整图亮光弧长中的进度。</summary>
+    private static double StrokeStartProgress(PlanSnapshot plan, int index)
+    {
+        var offset = 0.0;
+        for (var stroke = 0; stroke < index; stroke++)
+            offset += PolylineLength(plan.ExecutionContours[stroke]);
+        return offset / plan.XReciprocation!.TotalDrawingLengthMm;
+    }
+
+    private static double PolylineLength(IReadOnlyList<PaperPoint> contour)
+    {
+        var length = 0.0;
+        for (var index = 1; index < contour.Count; index++) length += Distance(contour[index - 1], contour[index]);
+        return length;
     }
 
     private static double Distance(PaperPoint point, double u, double v) =>

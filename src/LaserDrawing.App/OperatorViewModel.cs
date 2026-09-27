@@ -18,7 +18,7 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration,
     string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null,
     string? CurveSpeed = null, string? RapidSpeed = null, string? StandbySpeed = null,
-    string? RapidApproachDistance = null);
+    string? RapidApproachDistance = null, string? CornerFidelityMinLineLength = null);
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -75,6 +75,12 @@ internal static class ArtworkPreview
 
 public sealed class OperatorViewModel : ObservableViewModel
 {
+    /// <summary>
+    /// 旧 recipes.json 没有尖角保真最小直线长度字段时的回退值（mm）：比导入折线与离散样条弦的微段
+    /// 略长、又明显短于图案真实直边，让细碎直线不再逐点停车，同时保留长直线转角的零速保真。
+    /// </summary>
+    public const string DefaultCornerFidelityMinLineLength = "5.00";
+
     private readonly JobCoordinator _coordinator;
     private readonly IArtworkImporter _artworkImporter;
     private readonly JobPreparationService _preparation;
@@ -89,7 +95,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00",
         _curveCentripetalAcceleration = "700.00", _curveSpeed = "120.00", _rapidSpeed = "300.00", _standbySpeed = "300.00",
-        _rapidApproachDistance = "5.00";
+        _rapidApproachDistance = "5.00", _cornerFidelityMinLineLength = DefaultCornerFidelityMinLineLength;
     private bool _prioritizeDrawingSpeed;
     private bool _localDynamicSlowdown;
     private bool _preserveCorners;
@@ -226,6 +232,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _rapidSpeed = initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
         _standbySpeed = initialRecipe.StandbySpeed ?? initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
         _rapidApproachDistance = initialRecipe.RapidApproachDistance ?? "5.00";
+        _cornerFidelityMinLineLength = initialRecipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength;
         UpdatePreview(SelectedPattern.Points);
         RefreshCustomPatterns();
         RefreshBatchPlaylist();
@@ -656,6 +663,20 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(CurrentRecipe));
         }
     }
+    /// <summary>
+    /// 尖角保真最小直线长度（mm）：只有转角两侧的直线都长于该值才在转角零速衔接。0 表示不设下限
+    /// （所有真实转角零速，等同旧行为）；其余值必须为非负有限数。
+    /// </summary>
+    public string CornerFidelityMinLineLength
+    {
+        get => _cornerFidelityMinLineLength;
+        set
+        {
+            if (!Set(ref _cornerFidelityMinLineLength, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+        }
+    }
     public bool CanStart
     {
         get => _canStart;
@@ -823,7 +844,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             CurveSpeedMmPerSecond = ParseRecipeValue(CurveSpeed),
             RapidSpeedMmPerSecond = ParseRecipeValue(RapidSpeed),
             StandbySpeedMmPerSecond = ParseRecipeValue(StandbySpeed),
-            RapidApproachDistanceMm = ParseRecipeValue(RapidApproachDistance)
+            RapidApproachDistanceMm = ParseRecipeValue(RapidApproachDistance),
+            CornerFidelityMinLineLengthMm = ParseRecipeValue(CornerFidelityMinLineLength)
         };
     public string MotionPlanText
     {
@@ -1733,16 +1755,18 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     /// <summary>
     /// 预检摘要中的 X 描述：自动模式给出最终次数与选择原因；手动模式给出设定次数；都附带局部动态降速
-    /// 提示；关闭往返时说明 X 固定。时长在预检消息中与有效绘图/绘图及开关光等待一并给出。
+    /// 提示；关闭往返时说明 X 固定。绘图自纸面中心 Xc 起止，极值是往返范围，两者都在摘要里说明，
+    /// 便于操作员在预检阶段核对本次实际往返形态。时长在预检消息中与有效绘图/绘图及开关光等待一并给出。
     /// </summary>
     private static string DescribePlanX(PlanSnapshot plan)
     {
         if (plan.DrawingSpeedPriority is { } priority) return priority.Reason;
         var slowdown = plan.LocalDynamicSlowdown is { } local ? $"；局部降速：{local.Reason}" : "";
         if (plan.XReciprocation is not { } reciprocation) return $"X 固定为 Xc{slowdown}，";
+        var ends = $"（自纸面中心 Xc={reciprocation.CenterX:F2} mm 起止）";
         if (plan.AutoSelection is { } selection)
-            return $"本图自动往返 {reciprocation.RoundTrips} 次，X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返{slowdown}；{selection.Reason}";
-        return $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次{slowdown}，";
+            return $"本图自动往返 {reciprocation.RoundTrips} 次，X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返{ends}{slowdown}；{selection.Reason}";
+        return $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次{ends}{slowdown}，";
     }
 
     /// <summary>批量预检中单张图的次数描述：列表与摘要按图对应，不互相代表。</summary>
@@ -1816,7 +1840,8 @@ public sealed class OperatorViewModel : ObservableViewModel
                 CurveSpeedMmPerSecond = ParseRecipeValue(recipe.CurveSpeed ?? recipe.DrawingSpeed),
                 RapidSpeedMmPerSecond = ParseRecipeValue(recipe.RapidSpeed ?? recipe.DrawingSpeed),
                 StandbySpeedMmPerSecond = ParseRecipeValue(recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed),
-                RapidApproachDistanceMm = ParseRecipeValue(recipe.RapidApproachDistance ?? "5.00")
+                RapidApproachDistanceMm = ParseRecipeValue(recipe.RapidApproachDistance ?? "5.00"),
+                CornerFidelityMinLineLengthMm = ParseRecipeValue(recipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength)
             }.Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
@@ -1838,6 +1863,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         RapidSpeed = recipe.RapidSpeed ?? recipe.DrawingSpeed;
         StandbySpeed = recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed;
         RapidApproachDistance = recipe.RapidApproachDistance ?? "5.00";
+        CornerFidelityMinLineLength = recipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -1856,6 +1882,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             RapidSpeed = RapidSpeed,
             StandbySpeed = StandbySpeed,
             RapidApproachDistance = RapidApproachDistance,
+            CornerFidelityMinLineLength = CornerFidelityMinLineLength,
             MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;

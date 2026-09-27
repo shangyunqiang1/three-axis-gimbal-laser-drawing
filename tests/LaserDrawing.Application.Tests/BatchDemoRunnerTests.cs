@@ -215,7 +215,7 @@ public sealed class BatchDemoRunnerTests
     [Fact]
     public async Task Batch_plays_each_image_with_the_frozen_reciprocation_settings()
     {
-        // 批量与单图使用同一规则：设置随任务冻结，每张图执行完整的 N 次往返（50→100→50）。
+        // 批量与单图使用同一规则：设置随任务冻结，每张图执行完整的 N 次往返（自纸面中心 75 起止的 75→100→50→75）。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -251,7 +251,8 @@ public sealed class BatchDemoRunnerTests
         Assert.NotEmpty(xs);
         Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
         Assert.Equal(100, xs.Max(), 3);
-        Assert.Equal(50, xs.Last(), 6);
+        Assert.Equal(50, xs.Min(), 3);
+        Assert.Equal(setup.CenterX.Value, xs.Last(), 6);
     }
 
     [Fact]

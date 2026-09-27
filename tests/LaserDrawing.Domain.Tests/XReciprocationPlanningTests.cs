@@ -34,23 +34,28 @@ public class XReciprocationPlanningTests
         .ToArray();
 
     [Fact]
-    public void Enabled_plan_draws_x_from_min_to_max_and_back_to_min()
+    public void Enabled_plan_starts_and_ends_at_the_paper_center_and_sweeps_the_configured_range()
     {
         var (planner, _) = CreatePlanner();
-        // 长横线：绘制长度 600 mm，X 的余弦分配在单张图内完成 50→100→50。
+        // 长横线：绘制长度 600 mm，X 的余弦分配自纸面中心 Xc=75 起止，单张图内完成 75→100→50→75。
         var plan = planner.Plan([new(new(-200), new(0)), new(new(400), new(0))], Setup, Recipe, Settings(1), null);
 
-        // 绘制首点的上一条命令是关光的轮廓起点：它在进度 p=0，X 恰为最小位置。
+        // 绘制首点的上一条命令是关光的轮廓起点：它在进度 p=0，X 恰为纸面中心，准备腿因此没有 X 位移。
         var commands = AllCommands(plan);
-        Assert.Equal(50, commands[0].Target.X.Value, 6);
+        Assert.Equal(Setup.CenterX.Value, commands[0].Target.X.Value, 6);
         var xs = DrawingTargets(plan).Select(target => target.X.Value).ToArray();
-        Assert.Equal(50, xs.Last(), 6);                  // 绘制终点回到最小位置（p=1）
-        Assert.Equal(100, xs.Max(), 3);                  // 换向端点到达最大位置（p=0.5）
+        Assert.Equal(Setup.CenterX.Value, xs.Last(), 6);   // 绘制终点回到纸面中心（p=1）
+        Assert.Equal(commands[^1].Target.X.Value, xs.Last(), 6);   // 收尾回待机腿同样不再需要 X 位移
+        Assert.Equal(100, xs.Max(), 3);                   // 第一个换向端点到达最大位置（p=0.25）
+        Assert.Equal(50, xs.Min(), 3);                    // 第二个换向端点到达最小位置（p=0.75）
         Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
-        // 前半段单调上升到最大，后半段单调下降回最小。
+        // 自纸面中心先上升到最大、再下降到最小、最后回纸面中心。
         var peak = Array.IndexOf(xs, xs.Max());
-        for (var index = 1; index < peak; index++) Assert.True(xs[index] >= xs[index - 1] - 1e-9);
-        for (var index = peak + 1; index < xs.Length; index++) Assert.True(xs[index] <= xs[index - 1] + 1e-9);
+        var trough = Array.IndexOf(xs, xs.Min());
+        Assert.True(peak < trough);
+        for (var index = 1; index <= peak; index++) Assert.True(xs[index] >= xs[index - 1] - 1e-9);
+        for (var index = peak + 1; index <= trough; index++) Assert.True(xs[index] <= xs[index - 1] + 1e-9);
+        for (var index = trough + 1; index < xs.Length; index++) Assert.True(xs[index] >= xs[index - 1] - 1e-9);
     }
 
     [Fact]
@@ -60,11 +65,74 @@ public class XReciprocationPlanningTests
         var plan = planner.Plan([new(new(-200), new(0)), new(new(400), new(0))], Setup, Recipe, Settings(2), null);
 
         var xs = DrawingTargets(plan).Select(target => target.X.Value).ToArray();
-        // N=2：换向端点 p=k/4 全部显式存在：X=100 两次、绘制段内 X=50 两次（p=0 起点为关光命令）。
-        Assert.Equal(50, xs.Last(), 6);
+        // N=2：4 个换向端点全部显式存在（X=100 与 X=50 各两次），起点与终点都是纸面中心。
+        Assert.Equal(Setup.CenterX.Value, xs.Last(), 6);
         Assert.InRange(xs.Count(x => Math.Abs(x - 100) <= 0.05), 2, 3);
         Assert.InRange(xs.Count(x => Math.Abs(x - 50) <= 0.05), 2, 3);
         Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
+    }
+
+    [Fact]
+    public void Cosine_allocation_starts_at_the_paper_center_and_reverses_at_the_range_extremes()
+    {
+        // 纸面中心严格落在范围内（默认 50–100 与 Xc=75，以及偏离中点的 Xc=70）：起点与终点都是 Xc，
+        // 2N 个换向点全部落在绘制段内部，偶数到最大位置、奇数到最小位置。
+        foreach (var (centerX, roundTrips) in new[] { (75.0, 1), (75.0, 3), (70.0, 2) })
+        {
+            var settings = Settings(roundTrips);
+            Assert.Equal(centerX, settings.XAt(0, centerX), 6);
+            Assert.Equal(centerX, settings.XAt(1, centerX), 6);
+            for (var k = 0; k < 2 * roundTrips; k++)
+            {
+                var progress = settings.ReversalProgress(k, centerX);
+                Assert.InRange(progress, 1e-9, 1 - 1e-9);
+                Assert.Equal(k % 2 == 0 ? 100 : 50, settings.XAt(progress, centerX), 6);
+            }
+        }
+        // Xc 恰为极值时：曲线自该极值出发（起点本身是换向点），终点仍在同一极值，半个相位后到另一端。
+        var atMaximum = Settings(1);
+        Assert.Equal(100, atMaximum.XAt(0, 100), 6);
+        Assert.Equal(100, atMaximum.XAt(1, 100), 6);
+        Assert.Equal(0, atMaximum.ReversalProgress(0, 100), 6);
+        Assert.Equal(50, atMaximum.XAt(0.5, 100), 6);
+        var atMinimum = Settings(1);
+        Assert.Equal(50, atMinimum.XAt(0, 50), 6);
+        Assert.Equal(50, atMinimum.XAt(1, 50), 6);
+        Assert.Equal(100, atMinimum.XAt(0.5, 50), 6);
+    }
+
+    [Fact]
+    public void Reciprocation_requires_the_paper_center_inside_the_range()
+    {
+        var (planner, _) = CreatePlanner();
+        var points = new PaperPoint[] { new(new(-200), new(0)), new(new(400), new(0)) };
+        // Xc=75 落在范围 100–150 之外：无法既自 Xc 出发又覆盖设定极值，规划前明确拒绝并给出改法。
+        var error = Assert.Throws<PlanningException>(() => planner.Plan(points, Setup, Recipe, Settings(1, 100, 150), null));
+        Assert.Equal(PlanningFailureCategory.InvalidInput, error.Category);
+        Assert.Contains("纸面中心", error.Message);
+        Assert.Contains("关闭 X 往返", error.Message);
+        // 关闭往返（X 固定为 Xc）不受该约束：待机位与绘图 X 都是 Xc。
+        var disabled = planner.Plan(points, Setup, Recipe, Settings(1, 100, 150) with { Enabled = false }, null);
+        Assert.All(DrawingTargets(disabled), target => Assert.Equal(Setup.CenterX.Value, target.X.Value, 6));
+    }
+
+    [Fact]
+    public void Center_off_the_range_midpoint_still_hits_both_extremes_and_returns_to_xc()
+    {
+        var (planner, _) = CreatePlanner();
+        // 纸面中心 Xc=70 不在 50–100 的中点：曲线仍严格覆盖 50 与 100（极值由设定给定），并自 70 起止。
+        var setup = Setup with { CenterX = new(70) };
+        var plan = planner.Plan([new(new(-200), new(0)), new(new(400), new(0))], setup, Recipe, Settings(1), null);
+
+        var xs = DrawingTargets(plan).Select(target => target.X.Value).ToArray();
+        Assert.Equal(70, xs.Last(), 6);
+        Assert.Equal(100, xs.Max(), 3);
+        Assert.Equal(50, xs.Min(), 3);
+        Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
+        Assert.Equal(70, AllCommands(plan)[0].Target.X.Value, 6);
+        // 采样点仍全部落在同一相位曲线上（X = XAt(arc/L)，相位基准为 Xc=70）。
+        foreach (var (arc, x) in SampledAllocation(plan))
+            Assert.InRange(x, Settings(1).XAt(arc / 600, 70) - 1e-3, Settings(1).XAt(arc / 600, 70) + 1e-3);
     }
 
     [Fact]
@@ -93,10 +161,10 @@ public class XReciprocationPlanningTests
         var plan = planner.PlanContours(contours, Setup, Recipe, settings, null);
         var commands = AllCommands(plan);
 
-        // 绘制命令的 X 分配：第一条轮廓从最小位置（p=0 的关光起点）开始，进度跨轮廓累计。
+        // 绘制命令的 X 分配：第一条轮廓的起点（p=0 的关光起点）即纸面中心，进度跨轮廓累计。
         var drawing = commands.Where(command => command.Laser == LaserGate.On).ToArray();
-        Assert.Equal(50, commands[0].Target.X.Value, 6);
-        Assert.Equal(50, drawing[^1].Target.X.Value, 6);
+        Assert.Equal(Setup.CenterX.Value, commands[0].Target.X.Value, 6);
+        Assert.Equal(Setup.CenterX.Value, drawing[^1].Target.X.Value, 6);
 
         // 轮廓间的关光空移保持当时 X：关光腿起点与终点的 X 相同。
         for (var index = 1; index < commands.Count; index++)
@@ -105,8 +173,8 @@ public class XReciprocationPlanningTests
             Assert.Equal(commands[index - 1].Target.X.Value, commands[index].Target.X.Value, 6);
         }
 
-        // 开场直接到 X 往返首点，结束回待机。
-        Assert.Equal(50, commands[0].Target.X.Value, 6);
+        // 开场直接到 X 往返首点（纸面中心），收尾回待机。
+        Assert.Equal(Setup.CenterX.Value, commands[0].Target.X.Value, 6);
         Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[^1].Target);
         Assert.True(commands[0].Laser == LaserGate.Off && commands[^1].Laser == LaserGate.Off);
     }
@@ -192,7 +260,8 @@ public class XReciprocationPlanningTests
         Assert.Equal(1, unchanged.XReciprocation!.SpeedScale);
         var xs = DrawingTargets(unchanged).Select(target => target.X.Value).ToArray();
         Assert.Equal(100, xs.Max(), 3);
-        Assert.Equal(50, xs.Last(), 6);
+        Assert.Equal(50, xs.Min(), 3);
+        Assert.Equal(Setup.CenterX.Value, xs.Last(), 6);
         Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
         Assert.Equal(DrawingTargets(unrestricted), DrawingTargets(unchanged));
     }
@@ -267,15 +336,15 @@ public class XReciprocationPlanningTests
         var sparse = SampledAllocation(sparsePlan);
         var dense = SampledAllocation(densePlan);
 
-        // 疏采样也必须完成完整往返（采样点覆盖整个 X 区间，终点回最小位置）。
-        Assert.Equal(50, sparse.Last().X, 6);
+        // 疏采样也必须完成完整往返（采样点覆盖整个 X 区间，终点回纸面中心）。
+        Assert.Equal(Setup.CenterX.Value, sparse.Last().X, 6);
         Assert.Equal(100, sparse.Max(sample => sample.X), 3);
         Assert.Equal(100, dense.Max(sample => sample.X), 3);
         Assert.All(dense, sample => Assert.InRange(sample.X, 50 - 1e-6, 100 + 1e-6));
 
         // 采样点的 X 由其全局进度（累计弧长）唯一决定，与顶点数量无关：两种密度的每个采样点
         // 都必须落在同一条余弦分配曲线上（X = XAt(arc/L)，允许数值计算公差）。
-        double XAt(double arc) => Settings(1).XAt(arc / 600);
+        double XAt(double arc) => Settings(1).XAt(arc / 600, Setup.CenterX.Value);
         foreach (var (arc, x) in sparse.Concat(dense))
             Assert.InRange(x, XAt(arc) - 1e-3, XAt(arc) + 1e-3);
     }

@@ -49,7 +49,6 @@ public sealed class MainWindowViewModel : ObservableViewModel
             Maintenance.Refresh();
         };
         SelectRoleCommand = new RelayCommand(value => RequestRole(value as string ?? UserRoles.Operator));
-        EngineerCommand = new RelayCommand(_ => RequestRole(UserRoles.Engineer));
         ChangePasswordCommand = new RelayCommand(value => RequestPasswordChange(value as string ?? ""));
     }
 
@@ -69,7 +68,6 @@ public sealed class MainWindowViewModel : ObservableViewModel
     }
 
     public ICommand SelectRoleCommand { get; }
-    public ICommand EngineerCommand { get; }
     public ICommand ChangePasswordCommand { get; }
 
     public event Action<string>? PasswordRequired;

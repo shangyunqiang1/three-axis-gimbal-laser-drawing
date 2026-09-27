@@ -118,6 +118,10 @@ public sealed class PreflightService
                 $"当前：开光 {recipe.LaserOnDelayMs} ms / 关光 {recipe.LaserOffDelayMs} ms）。请重新预检后启动。");
         if (plan is not null && plan.PreserveCorners != recipe.PreserveCorners)
             failures.Add("轨迹计划的尖角保真选项与当前配方不一致，请重新预检后启动。");
+        // 尖角保真的最小直线长度同样进入计划快照：改大或改小都会改变哪些转角零速，旧计划不能继续用。
+        if (plan is not null && Math.Abs(plan.CornerFidelityMinLineLengthMm - recipe.CornerFidelityMinLineLengthMm) > 1e-9)
+            failures.Add($"轨迹计划的尖角保真最小直线长度与当前配方不一致" +
+                $"（计划：{plan.CornerFidelityMinLineLengthMm:F2} mm；当前：{recipe.CornerFidelityMinLineLengthMm:F2} mm）。请重新预检后启动。");
         // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
         if (plan is not null && enforcedLimits is { } limits)
         {

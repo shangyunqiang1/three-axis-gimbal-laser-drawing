@@ -4,17 +4,21 @@ public sealed record DrawingSpeedPriorityInfo(
     double RequestedMinX, double RequestedMaxX, int RequestedRoundTrips,
     double ActualMinX, double ActualMaxX, int ActualRoundTrips, double SpeedScale, string Reason);
 
-/// <summary>只选已完整核验的候选：先次数、再对称缩程、最后固定 X。不修改用户设定或配方速度。</summary>
+/// <summary>只选已完整核验的候选：先次数、再按纸面中心对称缩程、最后固定 X=Xc。不修改用户设定或配方速度。</summary>
 public static class DrawingSpeedPrioritySelector
 {
     public static (PlanSnapshot Plan, DrawingSpeedPriorityInfo Info) Select(
-        double minX, double maxX, int initialRoundTrips,
+        double minX, double maxX, double centerX, int initialRoundTrips,
         Func<double, double, int, double, PlanSnapshot> planCandidate, CancellationToken cancellationToken)
     {
         if (!double.IsFinite(minX) || !double.IsFinite(maxX) || minX > maxX ||
+            !double.IsFinite(centerX) ||
             initialRoundTrips < 0 || initialRoundTrips > XReciprocationSettings.MaxRoundTrips)
             throw new PlanningException("绘图速度优先的范围或次数无效。", PlanningFailureCategory.InvalidInput);
-        var center = minX / 2 + maxX / 2;
+        // 缩程以纸面中心 Xc 为对称中心：余弦分配自 Xc 起止，任何候选范围都必须包含 Xc，
+        // 缩到零即退化为固定 X=Xc（与关闭往返的兼容路径一致）。
+        var left = centerX - minX;
+        var right = maxX - centerX;
         string? lastFailure = null;
         for (var count = initialRoundTrips; count >= 1 && minX < maxX; count--)
             if (Try(minX, maxX, count, 1) is { } full)
@@ -23,12 +27,13 @@ public static class DrawingSpeedPrioritySelector
         if (initialRoundTrips > 0 && minX < maxX)
             foreach (var fraction in new[] { .75, .5, .25, .125, .0625, .03125, .015625 })
             {
-                var half = (maxX - minX) * fraction / 2;
-                if (Try(center - half, center + half, 1, 1) is { } shortened)
-                    return Result(shortened, center - half, center + half, 1, 1);
+                var low = centerX - left * fraction;
+                var high = centerX + right * fraction;
+                if (Try(low, high, 1, 1) is { } shortened)
+                    return Result(shortened, low, high, 1, 1);
             }
-        if (Try(center, center, 0, 1) is { } stationary)
-            return Result(stationary, center, center, 0, 1);
+        if (Try(centerX, centerX, 0, 1) is { } stationary)
+            return Result(stationary, centerX, centerX, 0, 1);
 
         throw new PlanningException($"绘图速度优先：X 行程已缩至零后仍超出动态限制。{lastFailure}",
             PlanningFailureCategory.DynamicInfeasible);

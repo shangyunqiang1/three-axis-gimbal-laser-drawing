@@ -22,7 +22,7 @@ public class DrawingSpeedPriorityTests
     {
         var seen = new List<(double, double, int, double)>();
         var chosen = Stub("chosen");
-        var result = DrawingSpeedPrioritySelector.Select(50, 100, 3, (min, max, count, speed) =>
+        var result = DrawingSpeedPrioritySelector.Select(50, 100, 75, 3, (min, max, count, speed) =>
         {
             seen.Add((min, max, count, speed));
             if (max - min > 25) throw Rejected();
@@ -36,10 +36,27 @@ public class DrawingSpeedPriorityTests
     }
 
     [Fact]
+    public void Selector_shortens_the_travel_around_the_paper_center()
+    {
+        var seen = new List<(double Min, double Max)>();
+        var result = DrawingSpeedPrioritySelector.Select(30, 100, 70, 1, (min, max, _, _) =>
+        {
+            seen.Add((min, max));
+            if (max - min > 20) throw Rejected();
+            return Stub("shortened");
+        }, default);
+        // 缩程以纸面中心 Xc=70 为对称中心（范围不对称：左 40 mm、右 30 mm），每个候选都包含 Xc，
+        // 因为余弦分配自 Xc 起止，范围不含 Xc 会被规划器拒绝。
+        Assert.Equal(new[] { (30d, 100d), (40, 92.5), (50, 85), (60, 77.5) }, seen);
+        Assert.Equal(60, result.Info.ActualMinX, 6);
+        Assert.Equal(77.5, result.Info.ActualMaxX, 6);
+    }
+
+    [Fact]
     public void Selector_fails_after_zero_stroke_instead_of_globally_slowing_down()
     {
         var seen = new List<(double Width, int Count, double Speed)>();
-        var error = Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 2, (min, max, count, speed) =>
+        var error = Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 75, 2, (min, max, count, speed) =>
         {
             seen.Add((max - min, count, speed));
             throw Rejected();
@@ -52,13 +69,13 @@ public class DrawingSpeedPriorityTests
     public void Invalid_input_unexpected_errors_and_cancellation_do_not_fall_back()
     {
         var calls = 0;
-        Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 2, (_, _, _, _) =>
+        Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 75, 2, (_, _, _, _) =>
         { calls++; throw new PlanningException("输入错误", PlanningFailureCategory.InvalidInput); }, default));
         Assert.Equal(1, calls);
-        Assert.Throws<ArgumentException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 2, (_, _, _, _) =>
+        Assert.Throws<ArgumentException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 75, 2, (_, _, _, _) =>
             throw new ArgumentException("bug"), default));
         using var cts = new CancellationTokenSource(); cts.Cancel();
-        Assert.Throws<OperationCanceledException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 2, (_, _, _, _) =>
+        Assert.Throws<OperationCanceledException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 75, 2, (_, _, _, _) =>
         { calls++; return Stub("unexpected"); }, cts.Token));
         Assert.Equal(1, calls);
     }
@@ -66,7 +83,7 @@ public class DrawingSpeedPriorityTests
     [Fact]
     public void Impossible_zero_stroke_reports_failure_instead_of_returning_an_unverified_plan()
     {
-        var error = Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 1,
+        var error = Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 75, 1,
             (_, _, _, _) => throw Rejected(), default));
         Assert.Equal(PlanningFailureCategory.DynamicInfeasible, error.Category);
         Assert.Contains("行程已缩至零", error.Message);
@@ -88,8 +105,11 @@ public class DrawingSpeedPriorityTests
         Assert.Equal(min, info.ActualMinX);
         Assert.Equal(max, info.ActualMaxX);
         Assert.Equal(1, info.SpeedScale);
-        // X 收紧只减少次数/行程、不降速；控制器动力学下 A/B 斜率含量随 X 范围略有变化，允许 0.01 s 级微差。
-        Assert.Equal(original.EffectiveDrawingSeconds, selected.EffectiveDrawingSeconds, 2);
+        // X 收紧只减少次数/行程、不降速：收紧后的估时不得高于原计划。X 相位分布与 A/B 斜率含量都随
+        // 范围变化（余弦自纸面中心起止，陡升段落在图纸的不同进度上），估时允许 0.01 s 级微差，
+        // 但“收紧反而更慢”是规则违背，不允许出现。
+        Assert.True(selected.EffectiveDrawingSeconds <= original.EffectiveDrawingSeconds + 0.01,
+            $"收紧后估时 {selected.EffectiveDrawingSeconds:F3}s 高于原计划 {original.EffectiveDrawingSeconds:F3}s");
         Assert.Equal(3, Settings.RoundTrips);
         Assert.NotEqual(original.Hash, selected.Hash);
     }

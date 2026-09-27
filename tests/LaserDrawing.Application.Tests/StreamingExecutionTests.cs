@@ -182,6 +182,22 @@ public sealed class StreamingExecutionTests
     }
 
     [Fact]
+    public async Task Start_rejects_a_plan_whose_corner_fidelity_min_line_length_no_longer_matches()
+    {
+        // 预检之后改动最小直线长度会改变哪些转角停车，旧计划不能带着旧转角速度继续执行。
+        await using var controller = new StreamingController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var plan = Plan(2) with { PreserveCorners = true, CornerFidelityMinLineLengthMm = 5 };
+        var recipe = new Recipe("test", 120, .2) { PreserveCorners = true, CornerFidelityMinLineLengthMm = 2 };
+
+        var result = await coordinator.StartAsync(Setup(), recipe, plan, CancellationToken.None);
+
+        Assert.False(result.Passed);
+        Assert.Contains("尖角保真最小直线长度与当前配方不一致", result.Failures.Single());
+    }
+
+    [Fact]
     public async Task Stop_confirms_when_only_the_controllers_held_slot_remains()
     {
         await using var controller = new StreamingController { AppendAllowed = false, HeldSlotsAfterDrain = 1 };

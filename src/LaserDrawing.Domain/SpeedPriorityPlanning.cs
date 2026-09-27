@@ -30,7 +30,7 @@ public sealed partial class TrajectoryPlanner
         var min = requested.Enabled ? requested.MinX.Value : setup.CenterX.Value;
         var max = requested.Enabled ? requested.MaxX.Value : setup.CenterX.Value;
         var canonical = RemoveCollinearPoints(contours, token);
-        var (plan, info) = DrawingSpeedPrioritySelector.Select(min, max, initial, (lo, hi, count, _) =>
+        var (plan, info) = DrawingSpeedPrioritySelector.Select(min, max, setup.CenterX.Value, initial, (lo, hi, count, _) =>
         {
             var settings = requested with
             {
@@ -128,7 +128,9 @@ public sealed partial class TrajectoryPlanner
             }
             ApplySpeedProfiles(commands, segments, recipe, limits);
         }
-        var violations = FindDynamicViolations(commands, drawing, recipe, settings, total, limits);
+        var violations = FindDynamicViolations(commands, drawing, recipe, settings, total, setup.CenterX.Value, limits);
+        // 与规划同口径的转角判定需要整条命令序列（转角下限按同一侧共线细分段累计），先物化一次。
+        var ordered = drawing.Select(entry => entry.Segment).ToArray();
         for (var i = 0; i < drawing.Count; i++)
         {
             token.ThrowIfCancellationRequested();
@@ -146,7 +148,7 @@ public sealed partial class TrajectoryPlanner
             var bCurve = 0.0;
             // 零速转角两侧分别核验切向加速度，不把静止换向当作高速曲率。
             if (i > 0 && drawing[i - 1].Segment.CommandIndex + 1 == s.CommandIndex &&
-                (!recipe.PreserveCorners || !MustStopAtCorner(drawing[i - 1].Segment, s)))
+                (!recipe.PreserveCorners || !MustStopAtCorner(ordered, i, recipe)))
             {
                 var p = drawing[i - 1].Segment;
                 // 已知曲线使用局部巡航上限；否则按直线/曲线速度中较大者保守核验。
@@ -177,7 +179,7 @@ public sealed partial class TrajectoryPlanner
         AxisPoint Solve(PaperPoint point, double arc, AxisPoint? prior)
         {
             token.ThrowIfCancellationRequested();
-            var result = model.InverseAtX(point, setup, settings.XAt(arc / total), prior);
+            var result = model.InverseAtX(point, setup, settings.XAt(arc / total, setup.CenterX.Value), prior);
             return result.IsSuccess ? result.Value! : throw new PlanningException(result.Error, PlanningFailureCategory.TrajectoryInfeasible);
         }
         void Check(string axis, double demand, double limit)

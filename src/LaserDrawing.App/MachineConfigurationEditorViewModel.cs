@@ -116,9 +116,9 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             if (_recipeConfigurationStore is null) throw new InvalidOperationException("当前运行未配置配方文件存储。");
             var configuration = _owner.Operator.CreateRecipeConfiguration();
             _recipeConfigurationStore.Save(configuration);
-            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；尖角保真：{(configuration.PreserveCorners ? "开启" : "关闭")}；自动调整 X 往返：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}；轴动态局部降速：{(configuration.LocalDynamicSlowdown ? "开启" : "关闭")}。";
+            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；尖角保真：{(configuration.PreserveCorners ? "开启" : "关闭")}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm）；自动调整 X 往返：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}；轴动态局部降速：{(configuration.LocalDynamicSlowdown ? "开启" : "关闭")}。";
             _owner.ReportMessage(Status);
-            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；自动调整 X 往返 {configuration.PrioritizeDrawingSpeed}；轴动态局部降速 {configuration.LocalDynamicSlowdown}；尖角保真 {configuration.PreserveCorners}。");
+            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；自动调整 X 往返 {configuration.PrioritizeDrawingSpeed}；轴动态局部降速 {configuration.LocalDynamicSlowdown}；尖角保真 {configuration.PreserveCorners}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm）。");
         }
         catch (Exception error) { Status = $"工艺配方未保存：{error.Message}"; }
     }

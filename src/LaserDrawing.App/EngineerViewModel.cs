@@ -9,10 +9,19 @@ namespace LaserDrawing.App;
 
 public sealed class EngineerViewModel : ObservableViewModel
 {
+    /// <summary>
+    /// 工程页签顺序，与界面 TabControl 的标签顺序一一对应（渲染测试锁定这一对应关系）。
+    /// 进入工程页总是落在第一项「控制器连接」：现场要先能核对/修正控制器地址，再看轴状态。
+    /// </summary>
+    private static readonly string[] EngineerTabHeaders =
+        ["控制器连接", "轴状态", "轴参数", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
+
+    private static string FirstEngineerTab => EngineerTabHeaders[0];
+
     private readonly MainWindowViewModel _owner;
     private readonly JobCoordinator _coordinator;
     private MachineConfigurationSummary? _configuration;
-    private string _engineerTab = "轴状态";
+    private string _engineerTab = FirstEngineerTab;
     private bool _manualLaserOn;
     private bool _manualLaserFaultLocked;
     private bool _manualLaserStopInProgress;
@@ -38,11 +47,11 @@ public sealed class EngineerViewModel : ObservableViewModel
         _coordinator = coordinator ?? throw new ArgumentNullException(nameof(coordinator));
         _configuration = configuration;
 
-        EngineerTabs = ["轴状态", "轴参数", "伺服回零", "手动动作", "机构标定", "工艺配方", "激光控制"];
+        EngineerTabs = [.. EngineerTabHeaders];
         _jogMaxStepX = InitialJogMaxStep(EngineeringAxis.X);
         _jogMaxStepA = InitialJogMaxStep(EngineeringAxis.A);
         _jogMaxStepB = InitialJogMaxStep(EngineeringAxis.B);
-        SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? "轴状态");
+        SelectEngineerTabCommand = new RelayCommand(value => EngineerTab = value as string ?? FirstEngineerTab);
         HomeAxisCommand = new AsyncCommand(value => StartHomingAsync(ParseEngineeringAxis(value)), _ => CanHomeAxis);
         ConfirmHomingCommand = new AsyncCommand(_ => ConfirmHomingAsync(), _ => CanHomeAxis);
         StopEngineeringAxisCommand = new AsyncCommand(value => StopEngineeringAxisAsync(ParseEngineeringAxis(value)));
@@ -224,6 +233,8 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("待机动作速度", $"{_owner.Operator.StandbySpeed} mm/s", "开场直达首点、收尾回待机及手动定位"),
             new("线段容差", $"{_owner.Operator.SegmentTolerance} mm", "实际进入预检"),
             new("直线加减速度", $"{_owner.Operator.CornerAcceleration} mm/s²", "路径切向加减速前瞻"),
+            new("尖角保真最小直线", $"{_owner.Operator.CornerFidelityMinLineLength} mm",
+                "转角两侧的直线都长于该值才零速停车；0 不设下限"),
             new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²", "按半径限制已知曲线速度"),
             new("缓冲容量", $"{_owner.Operator.EffectiveBufferCapacity} 项", "来自已连接控制器或受控配置")
         ],
@@ -287,6 +298,8 @@ public sealed class EngineerViewModel : ObservableViewModel
             _ = StopManualLaserAsync("退出设备工程师身份");
         if (!_owner.IsEngineer && _coordinator.HoldMotion.IsActive)
             _ = ReleaseHoldMotionAsync("退出设备工程师身份");
+        // 每次打开工程页都从第一个页签进入：工程页是排查入口，落点固定便于按同一顺序核对现场。
+        if (_owner.IsEngineer) EngineerTab = FirstEngineerTab;
         Refresh();
     }
 

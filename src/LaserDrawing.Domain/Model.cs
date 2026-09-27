@@ -172,15 +172,53 @@ public sealed record XReciprocationSettings(
     }
 
     /// <summary>
-    /// 余弦往返曲线：X(p) = Xmin + (Xmax−Xmin)/2 × [1−cos(2πN·p)]，p 为整张图累计绘制长度的进度。
-    /// 端点关于进度的一阶导数为零，所以换向处 X 时间速度自然过零；该曲线只是位置分配，
-    /// 时间域 X/A/B 的动态核验和可选局部限速由规划器完成。
+    /// 余弦往返曲线：X(p) = M + A × cos(θ(p))，M = (Xmin+Xmax)/2、A = (Xmax−Xmin)/2、
+    /// θ(p) = θ0 − 2πN·p、θ0 = arccos((Xc−M)/A)，p 为整张图累计绘制长度的进度。
+    /// 相位取 θ0 而不是 [1−cos] 形式，是为了让整张图**从纸面中心 Xc 开始并回到 Xc**：待机位是 (Xc,0,0)，
+    /// 准备与收尾腿因此不再需要任何 X 位移；设定的 X 最小/最大位置仍是曲线的极值（θ = kπ 处），
+    /// 半径 50～100 与 Xc=75 时即 X(p) = Xc + A·sin(2πNp)：自纸面中心向最大位置摆出，每四分之一周期
+    /// 到一个极值，p=1 回纸面中心。极值关于进度的一阶导数为零，所以换向处 X 时间速度自然过零；
+    /// 该曲线只是位置分配，时间域 X/A/B 的动态核验和可选局部限速由规划器完成。
     /// </summary>
-    public double XAt(double progress) =>
-        MinX.Value + (MaxX.Value - MinX.Value) / 2 * (1 - Math.Cos(2 * Math.PI * RoundTrips * progress));
+    public double XAt(double progress, double centerX)
+    {
+        var amplitude = CosineAmplitude;
+        // 零行程候选（绘图速度优先收缩到固定 X）：没有余弦相位，X 常量即该范围本身。
+        if (!(amplitude > 0)) return MinX.Value;
+        return CosineMiddle + amplitude * Math.Cos(CosinePhase(centerX) - 2 * Math.PI * RoundTrips * progress);
+    }
 
-    /// <summary>第 k 个换向/端点进度（k=0..2N）；偶数为最小位置，奇数为最大位置。</summary>
-    public double ReversalProgress(int k) => (double)k / (2 * RoundTrips);
+    /// <summary>
+    /// 第 k 个换向进度（k=0..2N−1）：相位每经过 π 到一个极值，偶数 k 为最大位置、奇数 k 为最小位置。
+    /// 起点与终点取纸面中心 Xc，本身不再是换向点，因此全部 2N 个换向点都严格落在 (0,1) 内部
+    /// （Xc 恰为极值时为 2N−1 个）。
+    /// </summary>
+    public double ReversalProgress(int k, double centerX) =>
+        (CosinePhase(centerX) + k * Math.PI) / (2 * Math.PI * RoundTrips);
+
+    private double CosineAmplitude => (MaxX.Value - MinX.Value) / 2;
+
+    private double CosineMiddle => MinX.Value / 2 + MaxX.Value / 2;
+
+    /// <summary>X(0) = Xc 对应的初始相位 θ0∈[0,π]：Xc 越靠最大位置越小，等于最大位置时为 0。
+    /// 零行程候选没有相位可言，取范围中点约定，保证换向格点仍有确定值。</summary>
+    internal double CosinePhase(double centerX) =>
+        CosineAmplitude > 0
+            ? Math.Acos(Math.Clamp((centerX - CosineMiddle) / CosineAmplitude, -1, 1))
+            : Math.PI / 2;
+
+    /// <summary>
+    /// 往返开启且行程非零时，纸面中心必须落在往返范围内：余弦分配自 Xc 起止，Xc 在范围外就无法既从
+    /// Xc 出发又覆盖设定的极值。零行程候选没有相位，不受该约束（其 X 常量由候选本身给定）。
+    /// </summary>
+    public IReadOnlyList<string> ValidateCenterX(double centerX)
+    {
+        var errors = new List<string>();
+        if (MaxX.Value > MinX.Value && (!double.IsFinite(centerX) || centerX < MinX.Value || centerX > MaxX.Value))
+            errors.Add($"X 往返自纸面中心开始并回到纸面中心：Xc（{centerX:F2} mm）必须落在 X 往返范围" +
+                $"（{MinX.Value:F2}–{MaxX.Value:F2} mm）内，或关闭 X 往返。");
+        return errors;
+    }
 }
 
 /// <summary>
@@ -218,6 +256,13 @@ public sealed record Recipe(
 {
     /// <summary>轮廓非共线转角零速衔接；共线细分点连续通过。</summary>
     public bool PreserveCorners { get; init; }
+    /// <summary>
+    /// 尖角保真的最小直线长度（纸面 mm）：只有转角两侧的直线都超过该长度才在该转角零速衔接。
+    /// 导入折线、离散样条弦这类微段组合若逐点停车，现场看到的是接连的中间停顿，这类短直线转角
+    /// 按普通转角速度连续通过。长度按同向共线细分段累计的整条直线计算，不按执行细分段计算。
+    /// 0 表示不设下限（所有真实转角零速，兼容旧行为）。
+    /// </summary>
+    public double CornerFidelityMinLineLengthMm { get; init; }
     /// <summary>已知曲线的纸面向心加速度限值。null 沿用原加减速度，兼容旧配方。</summary>
     public double? CurveCentripetalAccelerationMmPerSecondSquared { get; init; }
     public double EffectiveCurveCentripetalAccelerationMmPerSecondSquared =>
@@ -253,6 +298,7 @@ public sealed record Recipe(
         (CurveSpeedMmPerSecond is double curveSpeed && (!double.IsFinite(curveSpeed) || curveSpeed <= 0)) ||
         (RapidSpeedMmPerSecond is double rapidSpeed && (!double.IsFinite(rapidSpeed) || rapidSpeed <= 0)) ||
         !double.IsFinite(RapidApproachDistanceMm) || RapidApproachDistanceMm < 0 ||
+        !double.IsFinite(CornerFidelityMinLineLengthMm) || CornerFidelityMinLineLengthMm < 0 ||
         (StandbySpeedMmPerSecond is double standbySpeed && (!double.IsFinite(standbySpeed) || standbySpeed <= 0)) ||
         !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
         LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs

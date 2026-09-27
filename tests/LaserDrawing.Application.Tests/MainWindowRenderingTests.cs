@@ -362,7 +362,7 @@ public sealed class MainWindowRenderingTests
     [InlineData("演示操作员", 1160, 720)]
     [InlineData("设备工程师", 1160, 720)]
     [InlineData("维护管理员", 1160, 720)]
-    public async Task Offline_roles_render_and_keep_the_footer_action_bar_usable(string role, int width, int height)
+    public async Task Offline_roles_render_and_keep_the_footer_action_bar_on_the_operator_page(string role, int width, int height)
     {
         var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var thread = new Thread(() =>
@@ -380,13 +380,15 @@ public sealed class MainWindowRenderingTests
                 root.Arrange(new Rect(0, 0, width, height));
                 root.UpdateLayout();
                 Assert.Equal(width, root.ActualWidth);
-                // 页脚是批量运行与手动动作的操作区：批量开始/停止常驻，手动按钮未演示时可见；
-                // 软件停止按钮已从页脚移除（批量停止/暂停承担运行停止）。
+                // 页脚是演示操作员的批量运行与手动动作操作区（软件停止按钮已从页脚移除，批量停止/暂停承担运行停止）。
+                // 它只在操作员页显示：工程/维护页整行高度为 0，页高整块还给各自的工作区。
+                var footer = Named(root, "FooterActionBar");
+                Assert.Equal(role == "演示操作员", IsShown(footer));
                 var footerStart = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示");
-                var footerBounds = footerStart.TransformToAncestor(root).TransformBounds(new Rect(footerStart.RenderSize));
-                Assert.True(footerBounds.Width > 0 && footerBounds.Height > 0);
-                Assert.True(footerBounds.Left >= 0 && footerBounds.Top >= 0 && footerBounds.Right <= width && footerBounds.Bottom <= height,
-                    $"Footer batch start is clipped: {footerBounds} in {width}x{height}");
+                var footerStop = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "停止批量演示");
+                Assert.Equal(role == "演示操作员", IsShown(footerStop));
+                // 「工程设置」入口已撤下：进入工程页只用角色栏的「设备工程师」按钮。
+                Assert.DoesNotContain(Descendants(root).OfType<Button>(), button => button.Content?.ToString() == "工程设置");
                 Assert.False(vm.Operator.CanStart);
                 Assert.Same(Brushes.SlateGray, vm.Operator.ConnectionBrush);
                 Assert.Same(vm.Operator.StartBatchCommand, footerStart.Command);
@@ -395,6 +397,26 @@ public sealed class MainWindowRenderingTests
                 {
                     var manual = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
                     Assert.Equal(Visibility.Visible, manual.Visibility);
+                    Assert.Equal(role == "演示操作员", IsShown(manual));
+                }
+                if (role == "演示操作员")
+                {
+                    // 操作员页上页脚常驻可见且不越界。
+                    var footerBounds = footer.TransformToAncestor(root).TransformBounds(new Rect(footer.RenderSize));
+                    Assert.True(footerBounds.Width > 0 && footerBounds.Height > 0);
+                    Assert.True(footerBounds.Left >= 0 && footerBounds.Top >= 0 && footerBounds.Right <= width && footerBounds.Bottom <= height,
+                        $"Footer action bar is clipped: {footerBounds} in {width}x{height}");
+                    // The preview caption and the duration share one line since the single-job controls moved
+                    // under the preview; that line must still clear the footer action bar.
+                    var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.Contains("理论绘制时长"));
+                    var durationBounds = duration.TransformToAncestor(root).TransformBounds(new Rect(duration.RenderSize));
+                    Assert.True(durationBounds.Bottom < footerBounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
+                        "The duration must remain visible above the footer action bar.");
+                }
+                else
+                {
+                    // 工程/维护页上页脚行高度为 0：不留空条，工作区拿到全部剩余页高。
+                    Assert.Equal(0d, FooterRowHeight(root), 1);
                 }
                 foreach (var element in Descendants(root).Prepend(root))
                 {
@@ -409,12 +431,6 @@ public sealed class MainWindowRenderingTests
                 }
                 if (role == "演示操作员")
                 {
-                    // The preview caption and the duration share one line since the single-job controls moved
-                    // under the preview; that line must still clear the fixed footer action bar.
-                    var duration = Descendants(root).OfType<TextBlock>().Single(text => text.Text.Contains("理论绘制时长"));
-                    var durationBounds = duration.TransformToAncestor(root).TransformBounds(new Rect(duration.RenderSize));
-                    Assert.True(durationBounds.Bottom < footerBounds.Top && durationBounds.Left >= 0 && durationBounds.Right <= width,
-                        "The duration must remain visible above the fixed footer action bar.");
                     Assert.All(Descendants(root).OfType<Button>().Where(button => button.Content?.ToString() == "刷新"),
                         button => Assert.Same(vm.Operator.RefreshCommand, button.Command));
 
@@ -771,7 +787,60 @@ public sealed class MainWindowRenderingTests
     private static FrameworkElement Named(DependencyObject root, string automationId) =>
         Descendants(root).OfType<FrameworkElement>().Single(element => AutomationProperties.GetAutomationId(element) == automationId);
 
+    /// <summary>页脚行（主网格第三行）的实际高度：只在演示操作员页大于 0，其它角色页为 0。</summary>
+    private static double FooterRowHeight(DependencyObject root) =>
+        ((Grid)VisualTreeHelper.GetParent(Named(root, "FooterActionBar"))).RowDefinitions[2].ActualHeight;
+
+    private static bool IsDescendantOf(DependencyObject element, DependencyObject ancestor)
+    {
+        for (var current = VisualTreeHelper.GetParent(element); current is not null; current = VisualTreeHelper.GetParent(current))
+            if (ReferenceEquals(current, ancestor)) return true;
+        return false;
+    }
+
     [Theory]
+    [InlineData(1440, 920)]
+    [InlineData(1160, 720)]
+    public async Task Engineer_workspace_opens_on_the_controller_connection_page(int width, int height)
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = "设备工程师" };
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(width, height));
+                root.Arrange(new Rect(0, 0, width, height));
+                root.UpdateLayout();
+
+                // 打开工程页的落点是第一个页签「控制器连接」（此前是「轴状态」）。
+                Assert.Equal("控制器连接", vm.Engineer.EngineerTab);
+                var selected = Descendants(root).OfType<TabItem>().Single(item => item.IsSelected);
+                Assert.Equal("控制器连接", selected.Header?.ToString());
+                Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == "控制器连接地址");
+                Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "真实控制器快照");
+                // 工程页上没有页脚操作区，页高整块还给工作区。
+                Assert.False(IsShown(Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "开始批量演示")));
+
+                window.Close();
+                controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    [Theory]
+    [InlineData("控制器连接", "控制器连接地址", 1440, 920)]
+    [InlineData("控制器连接", "控制器连接地址", 1160, 720)]
     [InlineData("轴状态", "真实控制器快照", 1440, 920)]
     [InlineData("轴状态", "真实控制器快照", 1160, 720)]
     [InlineData("轴参数", "只读轴参数", 1440, 920)]
@@ -808,32 +877,38 @@ public sealed class MainWindowRenderingTests
 
                 Assert.Single(Descendants(root).OfType<TabItem>(), item => item.IsSelected && item.Header?.ToString() == tabName);
                 Assert.Contains(Descendants(root).OfType<TextBlock>(), text => text.Text == marker);
+                // 页签顺序与视图模型一一对应：界面加页签而列表不跟着改，就会出现「打开的不是第一页」这类偏差。
+                Assert.Equal(vm.Engineer.EngineerTabs.ToArray(),
+                    Descendants(root).OfType<TabItem>().Select(item => item.Header?.ToString() ?? "").ToArray());
                 if (tabName == "工艺配方")
                 {
                     var toggle = Descendants(root).OfType<CheckBox>().Single(box =>
                         AutomationProperties.GetAutomationId(box) == "DrawingSpeedPriorityToggle");
                     Assert.True(toggle.IsEnabled);
-                    // 内置配方默认开启轴动态限制优化；取消勾选同样要立刻作用到规划输入。
-                    Assert.True(toggle.IsChecked);
-                    toggle.IsChecked = false;
-                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    // 内置配方随现场勾选状态：X 往返自动调整关闭、超限处局部降速开启；改勾选立刻作用到规划输入。
+                    Assert.False(toggle.IsChecked);
                     toggle.IsChecked = true;
                     Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    toggle.IsChecked = false;
+                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
                     var localSlowdown = Descendants(root).OfType<CheckBox>().Single(box =>
                         AutomationProperties.GetAutomationId(box) == "LocalDynamicSlowdownToggle");
                     Assert.True(localSlowdown.IsEnabled);
                     Assert.True(localSlowdown.IsChecked);
                     localSlowdown.IsChecked = false;
                     Assert.False(vm.Operator.LocalDynamicSlowdown);
-                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
-                    // 两项互相独立：关掉一项不影响另一项。
-                    toggle.IsChecked = false;
                     Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    // 两项互相独立：开一项不影响另一项。
+                    toggle.IsChecked = true;
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
                     Assert.False(vm.Operator.LocalDynamicSlowdown);
                     localSlowdown.IsChecked = true;
-                    toggle.IsChecked = true;
                     Assert.True(vm.Operator.LocalDynamicSlowdown);
                     Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    // 回到随包状态，避免影响后续断言与截图。
+                    toggle.IsChecked = false;
+                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    Assert.True(vm.Operator.LocalDynamicSlowdown);
                     var corner = Descendants(root).OfType<CheckBox>().Single(box => AutomationProperties.GetAutomationId(box) == "CornerFidelityToggle");
                     Assert.True(corner.IsEnabled);
                     Assert.True(corner.IsChecked);
@@ -842,6 +917,13 @@ public sealed class MainWindowRenderingTests
                     Assert.False(vm.Operator.CurrentRecipe.PreserveCorners);
                     corner.IsChecked = true;
                     Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
+                    // 尖角保真的最小直线长度就在开关下方，按名称可寻址且与操作员 VM 双向绑定（随包 8 mm）。
+                    var minLineLength = Descendants(root).OfType<TextBox>().Single(box =>
+                        AutomationProperties.GetName(box) == "配方尖角保真最小直线长度");
+                    Assert.Equal("8.00", vm.Operator.CornerFidelityMinLineLength);
+                    Assert.Equal(vm.Operator.CornerFidelityMinLineLength, minLineLength.Text);
+                    minLineLength.Text = "3.50";
+                    Assert.Equal(3.5, vm.Operator.CurrentRecipe.CornerFidelityMinLineLengthMm);
                     var curveAcceleration = Descendants(root).OfType<TextBox>().Single(box =>
                         AutomationProperties.GetName(box) == "配方曲线向心加速度");
                     Assert.Equal(vm.Operator.CurveCentripetalAcceleration, curveAcceleration.Text);
@@ -871,8 +953,8 @@ public sealed class MainWindowRenderingTests
                     Assert.All(homeButtons, button => Assert.Equal(ClickMode.Press, button.ClickMode));
                 }
                 Assert.DoesNotContain(Descendants(root).OfType<TextBlock>(), text => text.Text == "受控调试");
-                // 页脚操作区在所有页面提供一对手动激光按钮（未演示时可见）；“激光控制”页自带另一对，
-                // 由工程师 VM 维护故障锁定状态。软件停止按钮已从页脚移除。
+                // 页脚只在演示操作员页出现：工程页上整条操作区（批量开始/停止与四个手动按钮）都不可见，
+                // 但按钮本身仍在可视树里，命令绑定照旧。软件停止按钮已从页脚移除。
                 var manualLaserButtons = Descendants(root).OfType<Button>()
                     .Where(button => button.Content?.ToString() is "打开激光" or "关闭激光")
                     .ToArray();
@@ -884,9 +966,14 @@ public sealed class MainWindowRenderingTests
                 Assert.Same(vm.Operator.StopBatchCommand, footerBatchStop.Command);
                 foreach (var footerButton in new[] { footerBatchStart, footerBatchStop })
                 {
-                    var footerBounds = footerButton.TransformToAncestor(root).TransformBounds(new Rect(footerButton.RenderSize));
-                    Assert.True(footerBounds.Right <= width && footerBounds.Bottom <= height, $"Footer button is clipped: {footerBounds}");
+                    Assert.False(IsShown(footerButton), $"工程页不应显示页脚操作区：{footerButton.Content}");
                 }
+                Assert.False(IsShown(Named(root, "FooterActionBar")));
+                Assert.Equal(0d, FooterRowHeight(root), 1);
+                // 工程页上的手动激光入口只有「激光控制」页自带的那一对，页脚那对随页脚隐藏。
+                var footerPanel = Named(root, "FooterActionBar");
+                foreach (var laserButton in manualLaserButtons)
+                    Assert.Equal(tabName == "激光控制" && !IsDescendantOf(laserButton, footerPanel), IsShown(laserButton));
 
                 var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
                 if (!string.IsNullOrWhiteSpace(directory))

@@ -4,7 +4,8 @@ namespace LaserDrawing.Domain.Tests;
 
 public class DynamicOptionsCombinationTests
 {
-    private static readonly PaperSetup Setup = new(new(1000), new(0), new(1000), new(1000), new(0), new(0), "options");
+    // 纸面中心 Xc=75 落在 X 往返范围 50–100 内：余弦分配自 Xc 起止，Xc 在范围外会被规划器明确拒绝。
+    private static readonly PaperSetup Setup = new(new(1000), new(0), new(1000), new(1000), new(75), new(0), "options");
     private static readonly Recipe Recipe = new("options", 100, .2, CornerAccelerationMmPerSecondSquared: 100,
         MaxSegmentLengthMm: 5);
     private static readonly AxisDynamicLimits Generous = new(1000, 1000, 1000, 10000, 1000, 10000);
@@ -34,7 +35,7 @@ public class DynamicOptionsCombinationTests
             Generous with { ASpeedDegreesPerSecond = 5 });
         Assert.All(Drawing(plan), c =>
         {
-            Assert.Equal(0, c.Target.X.Value);
+            Assert.Equal(75, c.Target.X.Value);
             Assert.InRange(c.SpeedProfile!.CruiseSpeed, .001, 5.000001);
         });
     }
@@ -48,7 +49,7 @@ public class DynamicOptionsCombinationTests
             CountMode = XRoundTripCountMode.Auto, AutoStrategy = null
         };
         var plan = Planner().Plan(Horizontal, Setup, Recipe, settings, Generous with { ASpeedDegreesPerSecond = 5 });
-        Assert.All(Drawing(plan), c => Assert.Equal(0, c.Target.X.Value));
+        Assert.All(Drawing(plan), c => Assert.Equal(75, c.Target.X.Value));
     }
 
     [Fact]

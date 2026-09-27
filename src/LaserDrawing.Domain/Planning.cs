@@ -113,15 +113,18 @@ public sealed record ArtworkPlanProvenance(string? SourceSha256, double LayoutSc
     double CadErrorBoundMm, double ProjectionToleranceMm, double RequestedToleranceMm);
 
 /// <summary>
-/// 计划中 X 往返的可追溯摘要：实际计划 X 范围、往返次数和整图累计绘制长度。
+/// 计划中 X 往返的可追溯摘要：实际计划 X 范围、往返次数、整图累计绘制长度，以及曲线起点/终点所在的
+/// 纸面中心 Xc（绘图自 Xc 出发并回到 Xc，极值才是 MinX/MaxX）。
 /// SpeedScale 保留为旧快照兼容字段，新的规划始终为 1；局部动态限速记录在逐段速度配置中。
 /// </summary>
 public sealed record XReciprocationPlanInfo(
     double MinX, double MaxX, int RoundTrips, double TotalDrawingLengthMm, double SpeedScale = 1.0,
-    XRoundTripCountMode Mode = XRoundTripCountMode.Manual)
+    XRoundTripCountMode Mode = XRoundTripCountMode.Manual, double CenterX = 0)
 {
-    public static XReciprocationPlanInfo From(XReciprocationSettings settings, double totalDrawingLengthMm, double speedScale) =>
-        new(settings.MinX.Value, settings.MaxX.Value, settings.RoundTrips, totalDrawingLengthMm, speedScale, settings.CountMode);
+    public static XReciprocationPlanInfo From(XReciprocationSettings settings, double centerX, double totalDrawingLengthMm,
+        double speedScale) =>
+        new(settings.MinX.Value, settings.MaxX.Value, settings.RoundTrips, totalDrawingLengthMm, speedScale,
+            settings.CountMode, centerX);
 }
 
 /// <summary>局部动态限速的可追溯摘要；null 表示本计划没有任何亮光段被局部收紧。</summary>
@@ -148,6 +151,9 @@ public sealed record PlanSnapshot(string Id, string Hash, IReadOnlyList<BufferBl
     /// <summary>规划本计划时使用的激光开关等待时间；预检用它拒绝与当前配方不一致的过期计划。</summary>
     public LaserGateTiming LaserTiming { get; init; } = LaserGateTiming.Zero;
     public bool PreserveCorners { get; init; }
+
+    /// <summary>规划本计划时生效的尖角保真最小直线长度；预检用它拒绝与当前配方不一致的过期计划。</summary>
+    public double CornerFidelityMinLineLengthMm { get; init; }
 
     /// <summary>X 往返摘要；null 表示本次计划未启用往返（X 固定为 Xc 的兼容路径）。</summary>
     public XReciprocationPlanInfo? XReciprocation { get; init; }
@@ -705,6 +711,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             EstimatedWithControllerDynamics = estimationLimits is { IsXUsable: true },
             LaserTiming = laserTiming,
             PreserveCorners = recipe.PreserveCorners,
+            CornerFidelityMinLineLengthMm = recipe.CornerFidelityMinLineLengthMm,
             LeadIn = leadInInfo
         };
     }
@@ -772,8 +779,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
 
     /// <summary>
     /// X 往返规划：以整张图的累计有效绘制长度驱动余弦位置分配 X(p)，每个纸面采样点用其全局进度求 X，
-    /// 再以指定 X 的结构逆解求 A、B（纸面中心始终用 Xc）。在所有 p=k/(2N) 换向进度处显式插入采样；
-    /// 递归细分同时受纸面投影容差与 X 采样容差约束。X、A、B 进入同一份命令与缓冲序列。
+    /// 再以指定 X 的结构逆解求 A、B（纸面中心始终用 Xc）。曲线自纸面中心 Xc 起止，在全部 2N 个换向
+    /// 进度处显式插入采样；递归细分同时受纸面投影容差与 X 采样容差约束。X、A、B 进入同一份命令与缓冲序列。
     /// estimationLimits 只影响估时基准（同 <see cref="PlanFixedX"/>）；dynamicLimits 仍驱动同步降速核验。
     /// </summary>
     private PlanSnapshot PlanReciprocated(IReadOnlyList<IReadOnlyList<PaperPoint>> contours, PaperSetup setup, Recipe recipe,
@@ -781,7 +788,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         AxisDynamicLimits? estimationLimits = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var errors = setup.Validate().Concat(recipe.Validate()).Concat(settings.Validate()).ToArray();
+        var errors = setup.Validate().Concat(recipe.Validate()).Concat(settings.Validate())
+            .Concat(settings.ValidateCenterX(setup.CenterX.Value)).ToArray();
         if (errors.Length > 0) throw new PlanningException(string.Join(" ", errors), PlanningFailureCategory.InvalidInput);
         if (contours.Count == 0 || contours.Any(contour => contour.Count < 2))
             throw new PlanningException("每个轨迹轮廓至少需要两个点。", PlanningFailureCategory.InvalidInput);
@@ -817,8 +825,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         double ProgressOf(int contourIndex, double lengthWithinContour) =>
             (contourOffsets[contourIndex] + lengthWithinContour) / totalDrawingLength;
 
-        // 换向/端点进度 p=k/(2N) 严格落在某个绘制段内部时，把该进度对应的纸面点显式插入采样序列
-        //（共线插入不改变纸面几何），保证全部换向端点在计划中真实存在。
+        // 换向进度（全部 2N 个都严格落在绘制段内部：曲线的起点与终点是纸面中心，不是换向点）落在
+        // 某个绘制段内部时，把该进度对应的纸面点显式插入采样序列（共线插入不改变纸面几何），
+        // 保证全部换向端点在计划中真实存在。
         var sampledContours = new List<List<(PaperPoint Point, double Progress)>>(contours.Count);
         for (var contourIndex = 0; contourIndex < contours.Count; contourIndex++)
         {
@@ -838,9 +847,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 var endProgress = ProgressOf(contourIndex, accumulated);
                 if (segmentLength > 1e-9)
                 {
-                    for (var k = 1; k < 2 * settings.RoundTrips; k++)
+                    for (var k = 0; k < 2 * settings.RoundTrips; k++)
                     {
-                        var reversal = settings.ReversalProgress(k);
+                        var reversal = settings.ReversalProgress(k, setup.CenterX.Value);
                         if (reversal <= startProgress + 1e-12 || reversal >= endProgress - 1e-12) continue;
                         var t = (reversal - startProgress) / (endProgress - startProgress);
                         samples.Add((LerpPoint(start, end, t), reversal));
@@ -861,7 +870,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 throw new PlanningException("局部动态限速需要可用的 X/A/B 速度与加速度参数，请刷新设备参数。",
                     PlanningFailureCategory.InvalidInput);
             var localResult = ApplyLocalDynamicSlowdown(commands, drawingSegments, recipe, settings,
-                totalDrawingLength, dynamicLimits, cancellationToken);
+                totalDrawingLength, setup.CenterX.Value, dynamicLimits, cancellationToken);
             drawingSeconds = localResult.DrawingSeconds;
             leadInSeconds = localResult.LeadInSeconds;
             if (localResult.LimitedSegments > 0)
@@ -900,12 +909,13 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             TimeSpan.FromSeconds(drawingSeconds + leadInSeconds + GateDelaySeconds(blocks)))
         {
             ExecutionContours = executionContours.ToArray(),
-            XReciprocation = XReciprocationPlanInfo.From(settings, totalDrawingLength, 1),
+            XReciprocation = XReciprocationPlanInfo.From(settings, setup.CenterX.Value, totalDrawingLength, 1),
             LocalDynamicSlowdown = localDynamicSlowdown,
             EffectiveDrawingSeconds = drawingSeconds,
             EstimatedWithControllerDynamics = estimationLimits is { IsXUsable: true },
             LaserTiming = laserTiming,
             PreserveCorners = recipe.PreserveCorners,
+            CornerFidelityMinLineLengthMm = recipe.CornerFidelityMinLineLengthMm,
             LeadIn = leadInInfo
         };
     }
@@ -965,6 +975,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         var leadInSegments = 0;
         var leadInIdentities = new List<string>();
         var strokeIndex = 0;
+        // 余弦分配一律以当前纸面中心 Xc 为相位基准：曲线自 Xc 出发并回到 Xc，引入段与细分点各取自身进度。
+        double XAt(double progress) => settings.XAt(progress, setup.CenterX.Value);
         for (var contourIndex = 0; contourIndex < sampledContours.Count; contourIndex++)
         {
             var samples = sampledContours[contourIndex];
@@ -979,9 +991,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             if (leadIn is not null)
             {
                 leadInIdentities.Add(leadIn.Identity);
-                var leadInSamples = BuildLeadInSamples(leadIn, samples[0].Progress, totalDrawingLength, settings);
+                var leadInSamples = BuildLeadInSamples(leadIn, samples[0].Progress);
                 var transition = leadInSamples[0];
-                var transitionAxes = specified.InverseAtX(transition.Point, setup, settings.XAt(transition.Progress), previous);
+                var transitionAxes = specified.InverseAtX(transition.Point, setup, XAt(transition.Progress), previous);
                 if (!transitionAxes.IsSuccess)
                     throw new PlanningException($"第 {stroke + 1} 个笔划的关光引入过渡点不可达：{transitionAxes.Error}",
                         PlanningFailureCategory.TrajectoryInfeasible);
@@ -991,7 +1003,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 for (var index = 1; index < leadInSamples.Count; index++)
                 {
                     var sample = leadInSamples[index];
-                    var result = specified.InverseAtX(sample.Point, setup, settings.XAt(sample.Progress), previous);
+                    var result = specified.InverseAtX(sample.Point, setup, XAt(sample.Progress), previous);
                     if (!result.IsSuccess)
                         throw new PlanningException($"第 {stroke + 1} 个笔划的关光引入点不可达：{result.Error}",
                             PlanningFailureCategory.TrajectoryInfeasible);
@@ -1009,14 +1021,14 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (Math.Abs(point.U.Value - setup.CenterX.Value) > setup.Width.Value / 2 + 1e-9 ||
                     Math.Abs(point.V.Value - setup.VerticalOffsetZ.Value) > setup.Height.Value / 2 + 1e-9)
                     throw new PlanningException("轨迹点超出本次纸面打印区域。", PlanningFailureCategory.InvalidInput);
-                var result = specified.InverseAtX(point, setup, settings.XAt(progress), previous);
+                var result = specified.InverseAtX(point, setup, XAt(progress), previous);
                 if (!result.IsSuccess) throw new PlanningException(result.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 if (index == 0)
                 {
                     // 过渡距离为 0 时保持原行为：直接关光定位到绘制起点。
                     if (leadIn is null)
                         AppendContourApproach(commands, previousPaper, point, result.Value!, samples[1].Point, recipe,
-                            (approach, from) => specified.InverseAtX(approach, setup, settings.XAt(progress), from));
+                            (approach, from) => specified.InverseAtX(approach, setup, XAt(progress), from));
                 }
                 else AppendSegment(samples[index - 1], samples[index], previous!, result.Value!, 0, isLeadIn: false);
                 previous = commands[^1].Target;
@@ -1056,15 +1068,15 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                         throw new PlanningException("机构反投影包含无效数值。", PlanningFailureCategory.TrajectoryInfeasible);
                     if (Math.Sqrt(du * du + dv * dv) > recipe.SegmentToleranceMm) acceptable = false;
                 }
-                // 引入段沿用与正式轨迹相同的 X 相位延续：进度为负也照常求 X，不在 0 处截断。
+                // 引入段持有绘制起点相位（见 BuildLeadInSamples），亮光段各取自身进度，两段共用同一条曲线。
                 var xWithinTolerance = true;
-                var startX = settings.XAt(start.Progress);
-                var endX = settings.XAt(end.Progress);
+                var startX = XAt(start.Progress);
+                var endX = XAt(end.Progress);
                 for (var step = 1; step <= 9 && xWithinTolerance; step++)
                 {
                     var t = step / 10.0;
                     var progress = start.Progress + (end.Progress - start.Progress) * t;
-                    xWithinTolerance = Math.Abs(settings.XAt(progress) - (startX * (1 - t) + endX * t))
+                    xWithinTolerance = Math.Abs(XAt(progress) - (startX * (1 - t) + endX * t))
                         <= settings.SamplingToleranceMm;
                 }
                 if (acceptable && xWithinTolerance)
@@ -1089,11 +1101,11 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 if (depth >= 16) throw new PlanningException("轨迹细分达到上限，仍无法满足纸面投影容差或 X 采样容差。", PlanningFailureCategory.TrajectoryInfeasible);
                 var middleProgress = start.Progress / 2 + end.Progress / 2;
                 var middle = LerpPoint(start.Point, end.Point, 0.5);
-                var inverse = specified.InverseAtX(middle, setup, settings.XAt(middleProgress), startAxes);
+                var inverse = specified.InverseAtX(middle, setup, XAt(middleProgress), startAxes);
                 if (!inverse.IsSuccess) throw new PlanningException(inverse.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 AppendSegment(start, (middle, middleProgress), startAxes, inverse.Value!, depth + 1, isLeadIn);
                 // 用选定的中点分支重新求终点，保证连续模型下解的连续性。
-                var final = specified.InverseAtX(end.Point, setup, settings.XAt(end.Progress), commands[^1].Target);
+                var final = specified.InverseAtX(end.Point, setup, XAt(end.Progress), commands[^1].Target);
                 if (!final.IsSuccess) throw new PlanningException(final.Error, PlanningFailureCategory.TrajectoryInfeasible);
                 AppendSegment((middle, middleProgress), end, commands[^1].Target, final.Value!, depth + 1, isLeadIn);
             }
@@ -1103,57 +1115,18 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     }
 
     /// <summary>
-    /// 引入段的 X 相位延续：设整图亮光总弧长 S、笔划起点之前的累计亮光弧长 c、局部弧长 s∈[−L,0]，
-    /// 则 p(s) = (c + s)/S、X(s) = XAt(p(s))，进度取负也不截断，余弦相位因此在 P0 两侧连续。
-    /// 但相位跨度必须受限：X 对纸面弧长的比例可以远大于 1（小图、多往返时可达十几），若把整段相位
-    /// 压缩进过渡距离，关光段内 X 就要在几毫米里来回扫几十毫米——那不是平滑进入，而是突然的来回动作。
-    /// 因此实际跨度按 <see cref="PhaseAdvance"/> 收紧：不跨越换向点，且引入段内的 X 位移不超过引入段
-    /// 自身的纸面弧长。
+    /// 引入段的 X 保持绘制起点的分配值 XAt(c)：过渡点由轮廓间（或开场）定位腿定位，X 在那条腿里已经
+    /// 走到位；关光段内再延续相位会把整段相位压进只有 L 毫米的过渡距离，小图或多往返时 X 要在这几毫米
+    /// 里来回扫几十毫米，现场看到的就是突然的来回动作。因此引入段 X 保持不动，亮光段从 P0 起仍按各自
+    /// 进度取 XAt(progress)，余弦分配本身不变；P0 处的 X 位置与亮光段严格一致。
     /// </summary>
-    private static List<(PaperPoint Point, double Progress)> BuildLeadInSamples(LeadInPath path,
-        double startProgress, double totalDrawingLength, XReciprocationSettings settings)
+    private static List<(PaperPoint Point, double Progress)> BuildLeadInSamples(LeadInPath path, double startProgress)
     {
-        var full = path.LengthMm / totalDrawingLength;
-        var advance = PhaseAdvance(settings, startProgress, full, path.LengthMm);
         var samples = new List<(PaperPoint, double)>(path.Samples.Count);
-        foreach (var sample in path.Samples)
-        {
-            var behind = path.LengthMm - sample.DistanceFromStartMm;
-            samples.Add((sample.Point, startProgress - behind / path.LengthMm * advance));
-        }
+        foreach (var sample in path.Samples) samples.Add((sample.Point, startProgress));
         return samples;
     }
 
-    /// <summary>
-    /// 引入段实际使用的相位跨度：
-    /// 1. 不跨越换向点。换向点处 X 的相位方向反转，跨越它必然在关光段内产生一次来回；起点本身是换向
-    ///    点时（含首笔 p0 = 0）绘制起点处 X 的时间速度为 0，因此完全不提前运动。这里取 k =
-    ///    floor(2N·p0) 即 P0 之前最近的一次换向，包含 k ≤ 0 的前序相位，不沿用 0..1 的换向枚举。
-    /// 2. 不跨越换向点时 XAt 在窗口内单调，再按「引入段内 X 位移不超过引入段纸面弧长」收缩跨度，
-    ///    保证关光段的 X 速度不高于纸面速度。P0 处的 X 位置与亮光段仍严格一致；P0 处 X 速度的差值
-    ///    由随后的亮光段承担，与关光引入之前的空走行为一致。
-    /// </summary>
-    private static double PhaseAdvance(XReciprocationSettings settings, double startProgress, double full,
-        double leadInLengthMm)
-    {
-        if (!double.IsFinite(full) || full <= 0) return 0;
-        var nearest = (int)Math.Floor(2 * settings.RoundTrips * startProgress);
-        var reversal = settings.ReversalProgress(nearest);
-        if (reversal >= startProgress - 1e-12) return 0;
-        if (reversal > startProgress - full) return startProgress - reversal;
-        var displacement = Math.Abs(settings.XAt(startProgress - full) - settings.XAt(startProgress));
-        if (!double.IsFinite(displacement) || displacement <= leadInLengthMm) return full;
-        var low = 0.0;
-        var high = full;
-        for (var iteration = 0; iteration < 12; iteration++)
-        {
-            var middle = (low + high) / 2;
-            var value = Math.Abs(settings.XAt(startProgress - middle) - settings.XAt(startProgress));
-            if (value < leadInLengthMm) low = middle;
-            else high = middle;
-        }
-        return (low + high) / 2;
-    }
 
 
     /// <summary>
@@ -1163,11 +1136,14 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     private static List<(string Axis, double Demand, double Limit)> FindDynamicViolations(
         IReadOnlyList<MotionCommand> commands,
         IReadOnlyList<(PlannedSegment Segment, double StartProgress, double EndProgress)> drawingSegments,
-        Recipe recipe, XReciprocationSettings settings, double totalDrawingLength, AxisDynamicLimits limits)
+        Recipe recipe, XReciprocationSettings settings, double totalDrawingLength, double centerX, AxisDynamicLimits limits)
     {
         var worst = new Dictionary<string, (double Demand, double Limit)>();
         var curvatureBase = (settings.MaxX.Value - settings.MinX.Value) / 2 *
             Math.Pow(2 * Math.PI * settings.RoundTrips / totalDrawingLength, 2);
+        // 曲率估计必须与控制器执行的曲线同相位：余弦自纸面中心 Xc 起算，相位随进度递减。
+        var phase = settings.CosinePhase(centerX);
+        var omega = 2 * Math.PI * settings.RoundTrips;
         for (var index = 0; index < drawingSegments.Count; index++)
         {
             var (segment, startProgress, endProgress) = drawingSegments[index];
@@ -1181,7 +1157,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
             var peakPaper = Math.Min(profile.CruiseSpeed / scale, PeakPaper(paperLength, startPaper, endPaper, recipe));
             var deltaX = Math.Abs(segment.EndAxes.X.Value - segment.StartAxes.X.Value);
             Consider("X", peakPaper * deltaX / paperLength, limits.XSpeedMmPerSecond);
-            var xCurvature = curvatureBase * MaxCosineMagnitude(startProgress, endProgress, settings.RoundTrips);
+            var xCurvature = curvatureBase * MaxCosineMagnitude(phase - omega * startProgress, phase - omega * endProgress);
             Consider("X", recipe.CornerAccelerationMmPerSecondSquared * deltaX / paperLength + peakPaper * peakPaper * xCurvature,
                 limits.XAccelMmPerSecondSquared);
         }
@@ -1209,18 +1185,19 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     private static (double DrawingSeconds, double LeadInSeconds, int LimitedSegments) ApplyLocalDynamicSlowdown(
         List<MotionCommand> commands,
         IReadOnlyList<(PlannedSegment Segment, double StartProgress, double EndProgress)> drawing,
-        Recipe recipe, XReciprocationSettings settings, double totalDrawingLength, AxisDynamicLimits limits,
+        Recipe recipe, XReciprocationSettings settings, double totalDrawingLength, double centerX, AxisDynamicLimits limits,
         CancellationToken token)
     {
         if (drawing.Count == 0) throw new PlanningException("轨迹不包含有效绘制段。", PlanningFailureCategory.TrajectoryInfeasible);
         var caps = new (double Speed, double Acceleration)[drawing.Count];
         var runStart = new int[drawing.Count];
         var runEnd = new int[drawing.Count];
+        var ordered = drawing.Select(entry => entry.Segment).ToArray();
         var currentRunStart = 0;
         for (var index = 0; index < drawing.Count; index++)
         {
             if (index > 0 && (drawing[index - 1].Segment.CommandIndex + 1 != drawing[index].Segment.CommandIndex ||
-                recipe.PreserveCorners && MustStopAtCorner(drawing[index - 1].Segment, drawing[index].Segment)))
+                recipe.PreserveCorners && MustStopAtCorner(ordered, index, recipe)))
                 currentRunStart = index;
             runStart[index] = currentRunStart;
         }
@@ -1228,7 +1205,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         for (var index = drawing.Count - 1; index >= 0; index--)
         {
             if (index + 1 < drawing.Count && (drawing[index].Segment.CommandIndex + 1 != drawing[index + 1].Segment.CommandIndex ||
-                recipe.PreserveCorners && MustStopAtCorner(drawing[index].Segment, drawing[index + 1].Segment)))
+                recipe.PreserveCorners && MustStopAtCorner(ordered, index + 1, recipe)))
                 currentRunEnd = index;
             runEnd[index] = currentRunEnd;
         }
@@ -1253,6 +1230,9 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         }
         var curvatureBase = (settings.MaxX.Value - settings.MinX.Value) / 2 *
             Math.Pow(2 * Math.PI * settings.RoundTrips / totalDrawingLength, 2);
+        // 与控制器执行同相位：余弦自纸面中心 Xc 起算。
+        var cosinePhase = settings.CosinePhase(centerX);
+        var omega = 2 * Math.PI * settings.RoundTrips;
         for (var index = 0; index < drawing.Count; index++)
         {
             token.ThrowIfCancellationRequested();
@@ -1275,8 +1255,8 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
                 limits.BSpeedDegreesPerSecond, limits.BAccelDegreesPerSecondSquared, "B");
 
             // X(p) 的二阶导数是解析值，不依赖执行细分密度；它限制往返端点附近的局部巡航速度。
-            var xCurvature = curvatureBase * MaxCosineMagnitude(drawing[index].StartProgress,
-                drawing[index].EndProgress, settings.RoundTrips);
+            var xCurvature = curvatureBase * MaxCosineMagnitude(cosinePhase - omega * drawing[index].StartProgress,
+                cosinePhase - omega * drawing[index].EndProgress);
             if (xCurvature > 1e-12) speed = Math.Min(speed, Math.Sqrt(limits.XAccelMmPerSecondSquared * .5 / xCurvature));
 
             // A/B curvature uses a fixed 5 mm paper-space window, rather than adjacent execution points.
@@ -1445,14 +1425,14 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         }
     }
 
-    /// <summary>|cos(2πN·p)| 在进度窗口 [p0,p1] 内的最大值（窗口含 cos 过零点时为 1）。</summary>
-    private static double MaxCosineMagnitude(double startProgress, double endProgress, int roundTrips)
+    /// <summary>|cos| 在相位窗口内的最大值：窗口含 cos 的极值点（π 的整数倍）时为 1，否则取两端较大者。</summary>
+    private static double MaxCosineMagnitude(double first, double second)
     {
-        var omega = 2 * Math.PI * roundTrips;
-        var start = omega * startProgress;
-        var end = omega * endProgress;
-        var maximum = Math.Max(Math.Abs(Math.Cos(start)), Math.Abs(Math.Cos(end)));
-        return Math.Ceiling(start / Math.PI) <= Math.Floor(end / Math.PI) ? 1 : maximum;
+        var low = Math.Min(first, second);
+        var high = Math.Max(first, second);
+        return Math.Ceiling(low / Math.PI) <= Math.Floor(high / Math.PI)
+            ? 1
+            : Math.Max(Math.Abs(Math.Cos(first)), Math.Abs(Math.Cos(second)));
     }
 
     private static PaperPoint LerpPoint(PaperPoint start, PaperPoint end, double t) => t == 0 ? start : t == 1 ? end : new(
@@ -1580,7 +1560,7 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         // v²/r 向心限速，不让短线段细分掩盖小圆的向心加速度。其余绘制段按画直线（绘制）速度。
         var cruiseSpeeds = segments.Select(segment => DrawingCruiseSpeed(segment.End, recipe)).ToArray();
         for (var index = 1; index < junctionSpeeds.Length - 1; index++)
-            junctionSpeeds[index] = recipe.PreserveCorners && MustStopAtCorner(segments[index - 1], segments[index])
+            junctionSpeeds[index] = recipe.PreserveCorners && MustStopAtCorner(segments, index, recipe)
                 ? 0 : Math.Min(Math.Min(cruiseSpeeds[index - 1], cruiseSpeeds[index]),
                     recipe.DrawingSpeedMmPerSecond * CornerSpeedFactor(segments[index - 1], segments[index]));
 
@@ -1629,10 +1609,51 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
     /// <summary>
     /// 真尖角才需要零速衔接。引入段与它后面的亮光段之间是人造的门控边界：曲线离散后相邻弦的方向本来
     /// 就不会完全一致，来源首段的曲线采样标记也可能缺失，因此该接合处一律按连续通过处理；引入段自身的
-    /// 内部接合点都是同一条曲线上的细分点，同样不属于真实拐角。真正的后续拐角仍按原规则处理。
+    /// 内部接合点都是同一条曲线上的细分点，同样不属于真实拐角。真正的后续拐角仍按原规则处理，
+    /// 再加一条长度下限：转角两侧的直线都必须长于配方下限（见 <see cref="Recipe.CornerFidelityMinLineLengthMm"/>）。
     /// </summary>
-    private static bool MustStopAtCorner(PlannedSegment previous, PlannedSegment next) =>
-        !previous.IsLeadIn && !previous.End.IsCurveSample && !IsPaperDirectionContinuous(previous, next);
+    private static bool MustStopAtCorner(IReadOnlyList<PlannedSegment> segments, int index, Recipe recipe) =>
+        !segments[index - 1].IsLeadIn && !segments[index - 1].End.IsCurveSample &&
+        !IsPaperDirectionContinuous(segments[index - 1], segments[index]) &&
+        IsLongEnoughForCornerStop(segments, index, recipe);
+
+    /// <summary>
+    /// 微段组合不做零速衔接：一条只有零点几毫米甚至更短的直线两侧都停车，现场看到的是接连的中间停顿，
+    /// 而这类点大多是导入折线的细分点或离散样条弦，并不是图元真正的转角。下限只约束直线：已知曲线
+    /// （终点带半径来源的圆/圆弧/椭圆采样段）不是折线，进入曲线的接合点仍按原规则零速衔接。
+    /// </summary>
+    private static bool IsLongEnoughForCornerStop(IReadOnlyList<PlannedSegment> segments, int index, Recipe recipe)
+    {
+        var minimum = recipe.CornerFidelityMinLineLengthMm;
+        if (minimum <= 0) return true;
+        if (segments[index - 1].End.IncomingCurveRadiusMm is not null || segments[index].End.IncomingCurveRadiusMm is not null)
+            return true;
+        return StraightLineLength(segments, index, -1) > minimum && StraightLineLength(segments, index, 1) > minimum;
+    }
+
+    /// <summary>
+    /// 接合点一侧的直线长度（纸面 mm）：从该侧相邻的执行段起，沿命令相邻、同为亮光（或同为引入）、
+    /// 方向严格一致（共线）的细分段累计。最大线段长度会把一条图元直线切成多段，单段长度因此可能远
+    /// 小于这条直线本身；下限若按执行段比较，一条长直线的细分点会被误当成微段而失去尖角保真，
+    /// 所以这里按累计的整条直线比较。命令相邻保证不跨过空移、门控命令与轮廓边界把两条平行线算成一线。
+    /// </summary>
+    private static double StraightLineLength(IReadOnlyList<PlannedSegment> segments, int index, int step)
+    {
+        var cursor = step < 0 ? index - 1 : index;
+        var total = segments[cursor].PaperLength;
+        while (true)
+        {
+            var next = cursor + step;
+            if (next < 0 || next >= segments.Count) return total;
+            var previous = step < 0 ? segments[next] : segments[cursor];
+            var following = step < 0 ? segments[cursor] : segments[next];
+            if (previous.CommandIndex + 1 != following.CommandIndex || previous.IsLeadIn != following.IsLeadIn ||
+                !IsPaperDirectionContinuous(previous, following))
+                return total;
+            total += segments[next].PaperLength;
+            cursor = next;
+        }
+    }
 
     private static bool IsPaperDirectionContinuous(PlannedSegment previous, PlannedSegment next) =>
         Math.Abs((previous.End.U.Value - previous.Start.U.Value) / previous.PaperLength -

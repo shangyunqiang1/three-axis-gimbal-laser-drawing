@@ -4,8 +4,9 @@ using LaserDrawing.App;
 namespace LaserDrawing.Application.Tests;
 
 /// <summary>
-/// 内置配方是唯一的「演示」配方，其数值即当前现场设定（速度 120/120/300/120、加减速 700、
-/// 向心上限 700、容差 0.20、过渡 5、最大线段 1），三个绘图选项默认开启。
+/// 内置配方是唯一的「演示」配方，其数值即当前现场设定（画直线 200、画曲线 100、空走 500、待机 200、
+/// 加减速 500、向心上限 500、容差 0.20、空走过渡 10、最大线段 1、尖角保真最小直线 8）；
+/// 绘图选项按现场勾选状态：尖角保真与局部降速开启，X 往返自动调整关闭。
 /// </summary>
 public class RecipeConfigurationStoreTests
 {
@@ -15,16 +16,17 @@ public class RecipeConfigurationStoreTests
         var recipe = Assert.Single(RecipeConfiguration.Default.Recipes);
 
         Assert.Equal("演示", recipe.Name);
-        Assert.Equal("120.00", recipe.DrawingSpeed);
+        Assert.Equal("200.00", recipe.DrawingSpeed);
         Assert.Equal("0.20", recipe.SegmentTolerance);
-        Assert.Equal("700.00", recipe.CornerAcceleration);
+        Assert.Equal("500.00", recipe.CornerAcceleration);
         Assert.Equal("1", recipe.MaxSegmentLength);
-        Assert.Equal("700.00", recipe.CurveCentripetalAcceleration);
-        Assert.Equal("120.00", recipe.CurveSpeed);
-        Assert.Equal("300.00", recipe.RapidSpeed);
-        Assert.Equal("120.00", recipe.StandbySpeed);
-        Assert.Equal("5.00", recipe.RapidApproachDistance);
-        Assert.True(RecipeConfiguration.Default.PrioritizeDrawingSpeed);
+        Assert.Equal("500.00", recipe.CurveCentripetalAcceleration);
+        Assert.Equal("100.00", recipe.CurveSpeed);
+        Assert.Equal("500.00", recipe.RapidSpeed);
+        Assert.Equal("200.00", recipe.StandbySpeed);
+        Assert.Equal("10.00", recipe.RapidApproachDistance);
+        Assert.Equal("8.00", recipe.CornerFidelityMinLineLength);
+        Assert.False(RecipeConfiguration.Default.PrioritizeDrawingSpeed);
         Assert.True(RecipeConfiguration.Default.PreserveCorners);
         Assert.True(RecipeConfiguration.Default.LocalDynamicSlowdown);
     }

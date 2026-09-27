@@ -77,6 +77,38 @@ public class RecipeSpeedFieldsTests
     }
 
     [Fact]
+    public void Corner_fidelity_min_line_length_falls_back_for_legacy_files_and_persists_once_edited()
+    {
+        // 旧 recipes.json 没有尖角保真最小直线长度：加载后按内置回退值显示，让微段组合不再逐点停车。
+        var legacy = new RecipeConfiguration(1, "演示",
+        [
+            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00")
+        ]);
+        var path = System.IO.Path.GetFullPath("recipes-corner-fidelity-test.json");
+        var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(legacy)));
+        var (_, _, vm) = CreateOperator(store);
+
+        Assert.Equal(OperatorViewModel.DefaultCornerFidelityMinLineLength, vm.CornerFidelityMinLineLength);
+        Assert.Equal(5, vm.CurrentRecipe.CornerFidelityMinLineLengthMm);
+
+        vm.CornerFidelityMinLineLength = "2.50";
+        Assert.Equal(2.5, vm.CurrentRecipe.CornerFidelityMinLineLengthMm);
+        store.Save(vm.CreateRecipeConfiguration());
+        Assert.Equal("2.50", store.Load().Recipes.Single(recipe => recipe.Name == "演示").CornerFidelityMinLineLength);
+
+        // 0 合法：不设下限，所有真实转角仍零速停车。
+        vm.CornerFidelityMinLineLength = "0";
+        store.Save(vm.CreateRecipeConfiguration());
+        Assert.Equal(0, vm.CurrentRecipe.CornerFidelityMinLineLengthMm);
+        Assert.Equal("0", store.Load().Recipes.Single(recipe => recipe.Name == "演示").CornerFidelityMinLineLength);
+
+        vm.CornerFidelityMinLineLength = "-0.01";
+        Assert.Throws<InvalidOperationException>(() => vm.CreateRecipeConfiguration());
+        vm.CornerFidelityMinLineLength = "NaN";
+        Assert.Throws<InvalidOperationException>(() => vm.CreateRecipeConfiguration());
+    }
+
+    [Fact]
     public async Task Demo_start_turns_the_manual_laser_off_with_readback_and_then_runs()
     {
         var (coordinator, controller, vm) = CreateOperator();

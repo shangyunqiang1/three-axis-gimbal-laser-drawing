@@ -462,13 +462,19 @@
                             <StackPanel Margin="0,14,0,0">
                                 <CheckBox Content="尖角保真（轮廓转角零速通过）" IsChecked="{Binding Engineer.PreserveCorners, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="CornerFidelityToggle"/>
                                 <TextBlock Text="开启后在真实转角局部减速到零；共线细分点及已知曲线的内部采样点连续通过。已知曲线同时受画曲线速度与向心加速度上限约束。可与下方两项同时开启。无曲线标记的折线和样条仍按转角处理。" TextWrapping="Wrap" Foreground="#526B84" Margin="0,4,0,10"/>
+                                <Grid Margin="0,0,0,10" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="尖角保真最小直线长度（mm）" VerticalAlignment="Center"/>
+                                    <TextBox Grid.Column="1" Margin="8,0,10,0" Text="{Binding Operator.CornerFidelityMinLineLength, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方尖角保真最小直线长度" AutomationProperties.AutomationId="CornerFidelityMinLineLengthInput" ToolTip="只有转角两侧的直线都长于该值，才在该转角零速停车"/>
+                                    <TextBlock Grid.Column="2" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#60738A" Text="只有转角两侧的直线都长于该值才零速停车；0 表示不设下限（所有真实转角都停车）。导入折线、离散样条弦这类微段逐点停车会看到接连的停顿，默认 5.00 mm 让它们按普通转角速度连续通过，长直线（如五角星边）仍保真。长度按共线细分段累计的整条直线计算，不按执行细分段。"/>
+                                </Grid>
                                 <CheckBox Content="轴动态限制优化（自动调整 X 往返）" IsChecked="{Binding Engineer.PrioritizeDrawingSpeed, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="DrawingSpeedPriorityToggle"/>
                                 <CheckBox Content="超限处局部降速" IsChecked="{Binding Engineer.LocalDynamicSlowdown, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="LocalDynamicSlowdownToggle" Margin="0,6,0,0"/>
                                 <TextBlock Text="两项都关闭时不考虑 X/A/B 动态限制。仅开启第一项时，超限先减少 X 往返次数，再缩短 X 行程；仍无法满足则预检失败。仅开启第二项时保持 X 设置不变，只在超限位置及必要的减速/恢复过渡段局部降低绘图速度。两项都开启时先调整 X 往返，仍超限才局部降速。两项均对所有配方生效，保存后下次启动保留。" TextWrapping="Wrap" Foreground="#60738A" Margin="0,5,0,0"/>
                             </StackPanel>
                             <StackPanel Margin="0,14,0,0">
                                 <TextBlock Text="X 往返绘制参数" FontWeight="Bold" Foreground="#1B2B41"/>
-                                <TextBlock Text="总开关“绘图时 X 往返”在操作员页纸面设置中；范围使用 X 轴伺服坐标（mm），自动次数按目标周期由预检确定。修改后立即持久化，无需点击下方保存按钮。" Style="{StaticResource Caption}" Margin="0,4,0,10"/>
+                                <TextBlock Text="总开关“绘图时 X 往返”在操作员页纸面设置中；范围使用 X 轴伺服坐标（mm），自动次数按目标周期由预检确定。绘图自纸面中心 Xc 出发并回到 Xc（准备与收尾腿不再有 X 位移），X 最小/最大位置是往返的极值，因此 Xc 必须落在范围内，否则预检会拒绝并提示。修改后立即持久化，无需点击下方保存按钮。" Style="{StaticResource Caption}" Margin="0,4,0,10"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,10,0"><TextBlock Text="X 最小位置（mm）"/><TextBox Text="{Binding Operator.XMinPosition, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="X 最小位置" AutomationProperties.AutomationId="XRecipMinInput" IsEnabled="{Binding Operator.IsXReciprocationInputEnabled}"/></StackPanel>

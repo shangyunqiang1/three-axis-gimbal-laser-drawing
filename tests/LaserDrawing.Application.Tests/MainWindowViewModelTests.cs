@@ -229,8 +229,9 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
         Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
         // 160 个绘制段加上开场定位到过渡点、收尾回待机两条空移腿，再加上五角星首段的关光引入段；
-        // 关光引入不计入亮光点数，实际轨迹点仍是 161。
-        Assert.Contains("SP 前瞻 163 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
+        // 关光引入不计入亮光点数，实际轨迹点仍是 161。引入段自身按最大线段长度（基线配方 5.00 mm）细分，
+        // 随包空走过渡距离 10 mm 因此是 2 段（5 mm 时为 1 段，0 时为 0 段），前瞻段数为 164。
+        Assert.Contains("SP 前瞻 164 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 
@@ -248,7 +249,10 @@ public sealed class MainWindowViewModelTests
 
         Assert.True(viewModel.IsOperator);
         Assert.Equal(5, viewModel.Operator.Patterns.Count);
-        Assert.Equal(7, viewModel.Engineer.EngineerTabs.Count);
+        // 页签顺序与界面 TabControl 一致：第一项是「控制器连接」，也是打开工程页的落点。
+        Assert.Equal(8, viewModel.Engineer.EngineerTabs.Count);
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTabs[0]);
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTab);
         Assert.Contains("轴参数", viewModel.Engineer.EngineerTabs);
         Assert.DoesNotContain("轴设置", viewModel.Engineer.EngineerTabs);
         Assert.Equal(1, viewModel.Operator.Recipes.Count);
@@ -275,16 +279,18 @@ public sealed class MainWindowViewModelTests
         {
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
-            // and 激光控制 lists TTL output, polarity, gate delays, readback and manual output.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 10, _ => 4 };
+            // 控制器连接 keeps its address form and guidance column and carries none,
+            // 激光控制 lists TTL output, polarity, gate delays, readback and manual output,
+            // 工艺配方 lists the ten recipe values plus the corner-fidelity minimum line length.
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" or "控制器连接" => 0, "激光控制" => 5, "工艺配方" => 11, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
         // 内置配方只有「演示」一种，其数值即当前现场设定。
         Assert.Equal("演示", viewModel.Operator.SelectedRecipeName);
-        Assert.Equal(120, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
+        Assert.Equal(200, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
         Assert.Equal(.20, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
-        Assert.Equal(700, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
+        Assert.Equal(500, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
         viewModel.Operator.DrawingSpeed = "95.50";
         Assert.Equal(95.5, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
 
@@ -296,6 +302,32 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(4, viewModel.Maintenance.AdministratorDetailRows.Count);
         }
         Assert.Equal("配置备份", viewModel.Maintenance.AdministratorTab);
+    }
+
+    [Fact]
+    public async Task Opening_the_engineer_workspace_always_lands_on_the_controller_connection_tab()
+    {
+        await using var controller = new SimulatedMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+
+        // 未进入工程页时落点已是第一页签；进入后不再是上一次停留的页（曾经的默认「轴状态」）。
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTab);
+        viewModel.SelectRoleCommand.Execute("设备工程师");
+        Assert.True(viewModel.IsEngineer);
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTab);
+
+        // 停留在别的页面后切走再回来：重新从第一个页签进入工程页。
+        viewModel.Engineer.SelectEngineerTabCommand.Execute("工艺配方");
+        Assert.Equal("工艺配方", viewModel.Engineer.EngineerTab);
+        viewModel.SelectRoleCommand.Execute("演示操作员");
+        viewModel.SelectRoleCommand.Execute("设备工程师");
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTab);
+
+        // 选页命令的空参数回退同样落在第一页签。
+        viewModel.Engineer.SelectEngineerTabCommand.Execute(null);
+        Assert.Equal("控制器连接", viewModel.Engineer.EngineerTab);
     }
 
     [Fact]
@@ -1377,15 +1409,16 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(new FlakyMotionController(), new PreflightService());
         var first = CreateOperatorWithPaper(coordinator, store);
         Assert.Equal("1000.00", first.PaperDistance);
-        Assert.Equal("210.00", first.Width);
-        Assert.Equal("297.00", first.Height);
+        Assert.Equal("180.00", first.Width);
+        Assert.Equal("230.00", first.Height);
         Assert.Equal("75.00", first.CenterX);
-        Assert.Equal("0.00", first.VerticalOffset);
-        // 随包默认：往返开启，范围 50～100 mm，每张图 1 次往返。
+        Assert.Equal("-100.00", first.VerticalOffset);
+        // 随包默认：往返开启，范围 50～100 mm，每张图 1 次往返（自动次数），目标周期 10 秒。
         Assert.True(first.XReciprocationEnabled);
         Assert.Equal("50.00", first.XMinPosition);
         Assert.Equal("100.00", first.XMaxPosition);
         Assert.Equal("1", first.XRoundTrips);
+        Assert.Equal("10", first.XRoundTripTargetPeriod);
         Assert.True(first.IsXReciprocationInputEnabled);
 
         first.PaperDistance = "1200";
@@ -1446,7 +1479,7 @@ public sealed class MainWindowViewModelTests
 
         var viewModel = CreateOperatorWithPaper(coordinator, store);
 
-        Assert.Equal("210.00", viewModel.Width);
+        Assert.Equal("180.00", viewModel.Width);
         Assert.Contains("纸面参数读取失败", viewModel.Message);
     }
 
@@ -1566,7 +1599,8 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Auto_mode_target_period_is_settable_and_drives_the_selected_count()
     {
-        // 目标周期是可设置项：尖角保真按实际下发的配方加速度估时，周期 3 秒时选定 3 次；越界值阻断预检。
+        // 目标周期是可设置项：尖角保真按实际下发的配方加速度估时，本图按当前随包配方有效绘图约 6 秒，
+        // 周期 3 秒时选定 2 次；越界值阻断预检。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -1585,8 +1619,19 @@ public sealed class MainWindowViewModelTests
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
-        Assert.Contains("本图自动往返 3 次", viewModel.Operator.Message);
+        Assert.Contains("本图自动往返 2 次", viewModel.Operator.Message);
         Assert.Contains("目标周期 3 秒", viewModel.Operator.Message);
+
+        // 周期越短次数越多：同一张图把目标周期缩到 1 秒，自动次数必须增加。
+        viewModel.Operator.XRoundTripTargetPeriod = "1";
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
+        await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
+
+        Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
+        Assert.DoesNotContain("本图自动往返 2 次", viewModel.Operator.Message);
+        Assert.Contains("目标周期 1 秒", viewModel.Operator.Message);
 
         viewModel.Operator.XRoundTripTargetPeriod = "0";
         viewModel.CurrentRole = UserRoles.Engineer;
@@ -1669,7 +1714,7 @@ public sealed class MainWindowViewModelTests
             TestLimits.Wide);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
-        viewModel.Operator.CenterX = "0"; // Match the simulator's centered X travel.
+        viewModel.Operator.CenterX = "55"; // 落在旧控制器的 ±75 行程内，且必须位于下面的往返范围（40～70）内。
         var oper = viewModel.Operator;
         oper.XMinPosition = "40"; // 往返范围落在旧控制器的 ±75 行程内。
         oper.XMaxPosition = "70";

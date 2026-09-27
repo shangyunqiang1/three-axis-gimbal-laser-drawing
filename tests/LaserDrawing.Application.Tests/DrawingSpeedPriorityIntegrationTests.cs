@@ -38,7 +38,12 @@ public class DrawingSpeedPriorityIntegrationTests
     {
         var path = System.IO.Path.GetFullPath("legacy-speed-priority-recipes-test.json");
         // 旧文件没有 LocalDynamicSlowdown 字段：缺字段时按 false 载入，只把 X 往返调整当作已开启。
-        var legacyJson = JsonSerializer.Serialize(RecipeConfiguration.Default with { LocalDynamicSlowdown = false })
+        // 这里显式写入 X 往返调整 = 开启，用例不依赖随包默认值（现场当前把该项关掉了）。
+        var legacyJson = JsonSerializer.Serialize(RecipeConfiguration.Default with
+            {
+                PrioritizeDrawingSpeed = true,
+                LocalDynamicSlowdown = false
+            })
             .Replace(",\"LocalDynamicSlowdown\":false", "");
         var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, legacyJson));
 
