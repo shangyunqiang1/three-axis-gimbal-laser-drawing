@@ -9,8 +9,9 @@
     2. dotnet publish 发布 LaserDrawing.App（默认自包含，目标机无需预装 .NET）。
     3. 把两个现场诊断工具（HardwareProbe / TrajectoryCli）发布到同一目录，
        与主程序共用同一份运行时和控制器原生 DLL。
-    4. 校验发布产物完整性（主程序、原生 DLL、配置模板、数据库原生库）。
-    5. 生成 build-info.txt 并压缩为 dist\LaserDrawing-<版本>-win-x64.zip。
+    4. 复制 doc\测试样例 下的 DXF 样例（自定义图案导入用）到包的 测试样例 目录。
+    5. 校验发布产物完整性（主程序、原生 DLL、配置模板、数据库原生库、测试样例）。
+    6. 生成 build-info.txt 并压缩为 dist\LaserDrawing-<版本>-win-x64.zip。
 
 .PARAMETER Configuration
   发布配置，默认 Release。
@@ -31,7 +32,8 @@
   输出根目录（相对仓库根），默认 dist。
 
 .PARAMETER Version
-  版本号标签，默认 yyyyMMdd 加 git 短哈希。
+  版本号标签，默认取 Directory.Build.props 的产品版本号（唯一来源）加 git 短哈希，
+  例如 0.1.0-1a2b3c4。
 
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File scripts\publish.ps1
@@ -78,12 +80,23 @@ $nativeLibraries = @(
     (Join-Path $repoRoot 'doc\库文件\zmotion.dll')
 )
 $gearCalculator = Join-Path $repoRoot 'artifacts\servo-electronic-gear-calculator.html'
+# 随包下发的自定义图案导入测试样例（DXF 与说明）。现场可用它们验证导入链路，不必回仓库取文件。
+$sampleSource = Join-Path $repoRoot 'doc\测试样例'
 
 if (-not (Test-Path $appProject)) { throw "未找到主程序工程：$appProject" }
 
-# 版本标签：优先用调用方给定值，否则用日期 + git 短哈希。
+# 产品版本号唯一来源：Directory.Build.props 的 <Version>。发布包名、build-info 与程序集信息同源，
+# 现场报障时页头显示的版本号能直接对上发布包目录名。
+function Get-ProductVersion([string]$PropsPath) {
+    if (-not (Test-Path $PropsPath)) { throw "未找到版本定义文件：$PropsPath" }
+    $match = [regex]::Match((Get-Content -Path $PropsPath -Raw), '<Version>\s*([^<\s]+)\s*</Version>')
+    if (-not $match.Success) { throw "$PropsPath 中缺少 <Version>，无法确定产品版本号。" }
+    return $match.Groups[1].Value
+}
+
+# 版本标签：优先用调用方给定值，否则用产品版本号 + git 短哈希。
 if (-not $Version) {
-    $Version = Get-Date -Format 'yyyyMMdd'
+    $Version = Get-ProductVersion (Join-Path $repoRoot 'Directory.Build.props')
     $git = Get-Command git -ErrorAction SilentlyContinue
     if ($git) {
         $hash = & $git.Source -C $repoRoot rev-parse --short HEAD 2>$null
@@ -152,6 +165,21 @@ if (-not (Test-Path $gearCalculator)) {
 }
 Copy-Item $gearCalculator (Join-Path $stage 'servo-electronic-gear-calculator.html') -Force
 
+Write-Step '复制测试样例（自定义图案导入用）'
+if (-not (Test-Path $sampleSource)) { throw "缺少测试样例目录：$sampleSource" }
+$sampleStage = Join-Path $stage '测试样例'
+New-Item -ItemType Directory -Force -Path $sampleStage | Out-Null
+$samples = @(Get-ChildItem -Path $sampleSource -Filter '*.dxf' -File | Sort-Object Name)
+if ($samples.Count -eq 0) { throw "测试样例目录里没有 .dxf 文件：$sampleSource" }
+Copy-Item -Path (Join-Path $sampleSource '*.dxf') -Destination $sampleStage -Force
+$sampleReadme = Join-Path $sampleSource 'README.md'
+if (Test-Path $sampleReadme) {
+    Copy-Item $sampleReadme (Join-Path $sampleStage 'README.md') -Force
+} else {
+    Write-Warning "未找到 $sampleReadme，发布包内的样例没有说明文件。"
+}
+Write-Host ("    样例 {0} 个：{1}" -f $samples.Count, ($samples.Name -join '、')) -ForegroundColor Green
+
 Write-Step '校验发布产物完整性'
 $requiredFiles = @(
     'LaserDrawing.App.exe',
@@ -185,6 +213,13 @@ if ($missing.Count -gt 0) {
     throw "发布产物缺少必需文件：`n  $($missing -join "`n  ")"
 }
 Write-Host "    必需文件齐全（$($requiredFiles.Count) 项）" -ForegroundColor Green
+
+# 测试样例必须整份到位：现场按样例核对导入链路时，少一个文件就等于少一条覆盖。
+$stagedSamples = @(Get-ChildItem -Path $sampleStage -Filter '*.dxf' -File)
+if ($stagedSamples.Count -ne $samples.Count) {
+    throw "发布包的测试样例数量不符：包内 $($stagedSamples.Count) 个，仓库 $($samples.Count) 个。"
+}
+Write-Host "    测试样例齐全（$($stagedSamples.Count) 个 DXF）" -ForegroundColor Green
 
 # machine.json 必须由首次运行生成，不能随包发布（每个现场的标定值不同）。
 if (Test-Path (Join-Path $stage 'machine.json')) {
@@ -227,6 +262,7 @@ if (-not $SkipTools) {
 $info += '首启行为：在同目录生成 machine.json（来自 machine.sample.json），并建立本地登录账户。'
 $info += '配置位置：machine.json、recipes.json 在程序目录；图案库/批次清单/访问控制/运行历史在 %LocalAppData%\LaserDrawing。'
 $info += '现场工具：servo-electronic-gear-calculator.html（浏览器离线打开）。'
+$info += "测试样例：测试样例\（$($samples.Count) 个 DXF 与 README.md）——操作员页「导入 CAD 图」选它们即可核对导入链路。"
 $info | Set-Content -Path (Join-Path $stage 'build-info.txt') -Encoding UTF8
 
 Write-Step '统计发布目录'

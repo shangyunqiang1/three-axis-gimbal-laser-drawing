@@ -27,6 +27,9 @@ src/LaserDrawing.App/machine.json
 # Release packages produced by scripts/publish.ps1
 dist/
 
+# Python bytecode cache (scripts/ 与 tests/ 下的辅助脚本会生成)
+__pycache__/
+
 # Operating system metadata
 [Tt]humbs.db
 [Dd]esktop.ini

@@ -70,6 +70,15 @@ public sealed class MainWindowViewModel : ObservableViewModel
     public ICommand SelectRoleCommand { get; }
     public ICommand ChangePasswordCommand { get; }
 
+    /// <summary>
+    /// 程序版本号（界面显示用）：取程序集信息版本，与 Directory.Build.props 的 Version 同源，
+    /// 不含构建元数据（`+&lt;提交&gt;`）后缀。
+    /// </summary>
+    public string ApplicationVersion => ProductVersion.Short;
+
+    /// <summary>完整版本信息（含构建元数据），用于界面悬停提示与现场报障时对号。</summary>
+    public string ApplicationVersionDetail => ProductVersion.Full;
+
     public event Action<string>? PasswordRequired;
     public event Action<string>? PasswordChangeRequired;
 

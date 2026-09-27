@@ -5,5 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Platforms>x64</Platforms>
+    <!-- 产品版本号（唯一来源）：程序集信息、界面标题与发布包名都从这里取值，发布脚本也读这一处。 -->
+    <Version>0.1.0</Version>
   </PropertyGroup>
 </Project>

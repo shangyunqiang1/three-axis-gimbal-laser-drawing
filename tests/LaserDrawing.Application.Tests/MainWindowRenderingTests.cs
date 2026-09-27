@@ -784,6 +784,53 @@ public sealed class MainWindowRenderingTests
         await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
     }
 
+    /// <summary>
+    /// 页头版本号跟着 Directory.Build.props 的 &lt;Version&gt; 走：程序集版本、界面标签与悬停提示三者一致，
+    /// 发布脚本读的是同一处，现场报障时报出的号能直接对上发布包。
+    /// </summary>
+    [Fact]
+    public async Task Header_shows_the_product_version_from_the_assembly()
+    {
+        var result = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var controller = new SimulatedMotionController();
+                var coordinator = new JobCoordinator(controller, new PreflightService());
+                var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
+                    new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
+                var window = new MainWindow(vm);
+                var root = (FrameworkElement)window.Content;
+                root.Measure(new Size(1440, 920));
+                root.Arrange(new Rect(0, 0, 1440, 920));
+                root.UpdateLayout();
+
+                var label = (TextBlock)Named(root, "ApplicationVersionLabel");
+                Assert.Equal($"v{vm.ApplicationVersion}", label.Text);
+                var assembly = typeof(MainWindowViewModel).Assembly.GetName().Version!;
+                Assert.Equal($"{assembly.Major}.{assembly.Minor}.{assembly.Build}", vm.ApplicationVersion);
+                Assert.StartsWith(vm.ApplicationVersion, vm.ApplicationVersionDetail);
+                // 完整版本信息挂在版本号的底座上：鼠标落在整个标签上都能看到提交号。
+                Assert.Equal(vm.ApplicationVersionDetail, ((Border)VisualTreeHelper.GetParent(label)).ToolTip);
+                // 页头对三种角色都可见：版本号不是某个角色页的专属信息。
+                foreach (var role in new[] { "演示操作员", "设备工程师", "维护管理员" })
+                {
+                    vm.CurrentRole = role;
+                    root.UpdateLayout();
+                    Assert.True(IsShown(label), $"version label hidden on {role}");
+                }
+
+                window.Close();
+                result.SetResult();
+            }
+            catch (Exception error) { result.SetException(error); }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        await result.Task.WaitAsync(TimeSpan.FromSeconds(20));
+    }
+
     private static FrameworkElement Named(DependencyObject root, string automationId) =>
         Descendants(root).OfType<FrameworkElement>().Single(element => AutomationProperties.GetAutomationId(element) == automationId);
 
