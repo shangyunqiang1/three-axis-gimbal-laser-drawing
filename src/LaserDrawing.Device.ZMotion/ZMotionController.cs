@@ -9,7 +9,7 @@ namespace LaserDrawing.Device.ZMotion;
 /// Serialized ECI3428 adapter. It connects to a real controller only; it never falls back to a simulator.
 /// Motion validates the configured buffer, homing, and controller semantics before execution.
 /// </summary>
-public sealed class ZMotionController : IMotionController, IStreamingMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IJogDirectionConfigurationApplier, IAxisEnableController, IStandbyPositioningController
+public sealed class ZMotionController : IMotionController, IStreamingMotionController, IMachineConfigurationApplier, IControllerEndpointConfigurationApplier, IHomingOffsetConfigurationApplier, IJogDirectionConfigurationApplier, IAxisEnableController, IStandbyPositioningController, IMultiAxisPositioningController
 {
     private const int SoftLimitStatusMask = 0x200 | 0x400;
     private const int PausedStatusMask = 0x800000;
@@ -860,6 +860,35 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             var axisNumber = AxisNumber(axis);
             Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, axisNumber, velocity));
             Check("ZAux_Direct_Single_MoveAbs", _native.SingleMoveAbs(_handle, axisNumber, target));
+        }
+        finally { _gate.Release(); }
+    }
+
+    /// <summary>Validate every target and speed before dispatch, then check idle once and start all requested axes
+    /// under the controller gate. Each Single_MoveAbs starts motion immediately, so checking idle between axes
+    /// would reject the second axis after the first has begun moving.</summary>
+    public async Task MoveAxesToAsync(IReadOnlyDictionary<EngineeringAxis, double> targets, double? speed,
+        bool keepLaserState, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(targets);
+        if (targets.Count == 0) throw new ArgumentException("定位目标为空。", nameof(targets));
+        var moves = targets.Select(pair =>
+        {
+            var target = (float)pair.Value;
+            if (!float.IsFinite(target)) throw new ArgumentOutOfRangeException(nameof(targets), "目标坐标必须是有效的有限数值。");
+            var jog = _options.RequireJogProfile(pair.Key);
+            return (Axis: pair.Key, Target: target, Velocity: ResolvePositioningSpeed(pair.Key, jog, speed));
+        }).ToArray();
+        await _gate.WaitAsync(cancellationToken);
+        try
+        {
+            EnsureConnected();
+            foreach (var move in moves) EnsureHomedForPositioning(move.Axis);
+            EnsureEngineeringIdle(keepLaserState);
+            foreach (var move in moves)
+                Check("ZAux_Direct_SetSpeed", _native.SetSpeed(_handle, AxisNumber(move.Axis), move.Velocity));
+            foreach (var move in moves)
+                Check("ZAux_Direct_Single_MoveAbs", _native.SingleMoveAbs(_handle, AxisNumber(move.Axis), move.Target));
         }
         finally { _gate.Release(); }
     }

@@ -12,7 +12,7 @@
   "laserOffDelayMs": 0,
   "packingPositionX": 75,
   "packingPositionA": 0,
-  "packingPositionB": 25,
+  "packingPositionB": 23,
   "bufferCapacity": 512,
   "alarmStatusMask": 4194304,
   "homedStatusMask": 0,

@@ -1002,13 +1002,16 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                     throw new InvalidOperationException(
                         $"{axis} 轴定位目标 {target:F3} 超出预留 {SoftLimitSafetyMargin:F0} 裕量的软限位安全范围 {reverse:F3}~{forward:F3}，拒绝定位。");
             }
-            foreach (var (axis, target) in targets)
-            {
-                if (controller is IStandbyPositioningController standbyPositioning)
-                    await standbyPositioning.MoveAxisToAsync(axis, target, standbySpeedMmPerSecond, keepLaser, cancellationToken);
-                else
-                    await controller.MoveAxisToAsync(axis, target, cancellationToken);
-            }
+            if (controller is IMultiAxisPositioningController multiAxisPositioning)
+                await multiAxisPositioning.MoveAxesToAsync(targets, standbySpeedMmPerSecond, keepLaser, cancellationToken);
+            else
+                foreach (var (axis, target) in targets)
+                {
+                    if (controller is IStandbyPositioningController standbyPositioning)
+                        await standbyPositioning.MoveAxisToAsync(axis, target, standbySpeedMmPerSecond, keepLaser, cancellationToken);
+                    else
+                        await controller.MoveAxisToAsync(axis, target, cancellationToken);
+                }
             LatestSnapshot = await controller.ReadSnapshotAsync(cancellationToken);
         }
         finally { _gate.Release(); }

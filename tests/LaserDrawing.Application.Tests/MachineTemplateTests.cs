@@ -40,6 +40,17 @@ public sealed class MachineTemplateTests
         Assert.NotNull(options.PackingPositionB);
         Assert.All(new[] { options.PackingPositionX!.Value, options.PackingPositionA!.Value, options.PackingPositionB!.Value },
             value => Assert.True(double.IsFinite(value), "打包位置必须是有限数值"));
+        foreach (var (axis, target) in new[]
+        {
+            (EngineeringAxis.X, options.PackingPositionX.Value),
+            (EngineeringAxis.A, options.PackingPositionA.Value),
+            (EngineeringAxis.B, options.PackingPositionB.Value)
+        })
+        {
+            var drive = options.RequireDriveProfile(axis);
+            var margin = JobCoordinator.SoftLimitSafetyMargin;
+            Assert.InRange(target, drive.ReverseSoftLimit + margin, drive.ForwardSoftLimit - margin);
+        }
 
         // 机构标定：版本号、激光安装位姿与纸面距离修正都要是现场值，不能留 SET_AFTER_P0_* 占位。
         var calibration = Assert.IsType<KinematicCalibration>(options.Kinematics);

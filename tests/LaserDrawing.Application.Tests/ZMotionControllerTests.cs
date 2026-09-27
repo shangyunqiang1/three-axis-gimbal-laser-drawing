@@ -339,6 +339,24 @@ public sealed class ZMotionControllerTests
     }
 
     [Fact]
+    public async Task Multi_axis_positioning_dispatches_all_targets_after_one_idle_check()
+    {
+        var native = new FakeZMotionNative { MarkMovingAfterSingleMoveAbs = true };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+
+        await controller.MoveAxesToAsync(new Dictionary<EngineeringAxis, double>
+        {
+            [EngineeringAxis.X] = 12.5,
+            [EngineeringAxis.A] = 5,
+            [EngineeringAxis.B] = -5
+        }, 25, keepLaserState: false, CancellationToken.None);
+
+        Assert.Equal([(0, 12.5f), (1, 5f), (2, -5f)], native.SingleMoveAbsRequests);
+        Assert.Equal([(0, 25f), (1, 20f), (2, 20f)], native.SetSpeeds);
+    }
+
+    [Fact]
     public async Task Standby_positioning_with_keep_laser_leaves_the_ttl_output_untouched()
     {
         var native = new FakeZMotionNative();
@@ -1757,6 +1775,7 @@ public sealed class ZMotionControllerTests
         /// <summary>VECTOR_BUFFERED readback; 0 models a drained queue.</summary>
         public float VectorBuffered { get; set; }
         public int IdleValue { get; set; } = -1;
+        public bool MarkMovingAfterSingleMoveAbs { get; set; }
 
         public int OpenEth(string ipAddress, out IntPtr handle) { ConnectionCalls.Add("open"); OpenedIp = ipAddress; handle = new IntPtr(42); return 0; }
         public int Close(IntPtr handle) { ConnectionCalls.Add("close"); return 0; }
@@ -1916,7 +1935,7 @@ public sealed class ZMotionControllerTests
         public int GetBusHomeStatus(IntPtr handle, uint axis, ref uint status) { BusHomeStatusReads.Add(axis); status = BusHomeStatuses.GetValueOrDefault(axis); return 0; }
         public int GetBusHomeStatus2(IntPtr handle, uint axis, ref uint status) { BusHomeStatus2Reads.Add(axis); status = BusHomeStatuses.GetValueOrDefault(axis); return 0; }
         public int SingleVmove(IntPtr handle, int axis, int direction) { SingleVmoveRequest = (axis, direction); return 0; }
-        public int SingleMoveAbs(IntPtr handle, int axis, float position) { SingleMoveAbsRequests.Add((axis, position)); return 0; }
+        public int SingleMoveAbs(IntPtr handle, int axis, float position) { SingleMoveAbsRequests.Add((axis, position)); if (MarkMovingAfterSingleMoveAbs) IdleValue = 0; return 0; }
         public int SingleMove(IntPtr handle, int axis, float distance) { SingleMoveRequests.Add((axis, distance)); return 0; }
     }
 }

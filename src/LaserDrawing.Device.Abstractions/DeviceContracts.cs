@@ -118,6 +118,14 @@ public interface IStandbyPositioningController
     Task MoveAxisToAsync(EngineeringAxis axis, double position, double? speed, bool keepLaserState, CancellationToken cancellationToken);
 }
 
+/// <summary>Dispatches a validated multi-axis positioning action after one idle check, so the first axis starting
+/// does not prevent the remaining targets from being sent.</summary>
+public interface IMultiAxisPositioningController
+{
+    Task MoveAxesToAsync(IReadOnlyDictionary<EngineeringAxis, double> targets, double? speed,
+        bool keepLaserState, CancellationToken cancellationToken);
+}
+
 /// <summary>
 /// Replaces only the in-memory homing offsets used by subsequent homing commands. Persisting the
 /// values remains the configuration editor's responsibility; no motion is started by this operation.
