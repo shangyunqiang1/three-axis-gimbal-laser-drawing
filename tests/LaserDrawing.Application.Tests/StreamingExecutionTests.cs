@@ -16,9 +16,9 @@ public sealed class StreamingExecutionTests
         await coordinator.AdvanceExecutionAsync(CancellationToken.None);
 
         Assert.Equal([0], controller.ResumedBlocks);
-        Assert.Equal([1, 1], controller.AppendAttempts);
-        Assert.Equal([1], controller.AcceptedAppends);
-        Assert.Equal(2, coordinator.SubmittedBlockCount);
+        Assert.Equal([1, 1, 2], controller.AppendAttempts);
+        Assert.Equal([1, 2], controller.AcceptedAppends);
+        Assert.Equal(3, coordinator.SubmittedBlockCount);
         Assert.Equal(JobState.Running, coordinator.State);
     }
 
@@ -34,7 +34,6 @@ public sealed class StreamingExecutionTests
         Assert.Empty(controller.AcceptedAppends);
 
         controller.AppendAllowed = true;
-        await coordinator.AdvanceExecutionAsync(CancellationToken.None);
         await coordinator.AdvanceExecutionAsync(CancellationToken.None);
 
         Assert.Equal([1, 1, 1, 2], controller.AppendAttempts);

@@ -1217,15 +1217,18 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
                 }
                 else if (controller is IStreamingMotionController streaming && !IsLastActiveBlock)
                 {
-                    var appendBlock = _executionPlan!.Blocks[_activeBlockPosition + 1];
-                    var appendResult = await streaming.TryAppendAsync(appendBlock, cancellationToken);
-                    if (appendResult is not null)
+                    var appendedAny = false;
+                    while (!IsLastActiveBlock)
                     {
+                        var appendBlock = _executionPlan!.Blocks[_activeBlockPosition + 1];
+                        var appendResult = await streaming.TryAppendAsync(appendBlock, cancellationToken);
+                        if (appendResult is null) break;
                         if (appendResult.BlockIndex != appendBlock.Index || appendResult.AcceptedItems != appendBlock.Commands.Count)
                             throw new InvalidOperationException("动态补给确认与发送块不一致，已停止作业。");
                         _activeBlockPosition++;
-                        StateChanged?.Invoke(this, State);
+                        appendedAny = true;
                     }
+                    if (appendedAny) StateChanged?.Invoke(this, State);
                 }
                 // Insufficient free space is a no-op; the next tick reads fresh capacity.
                 return;
