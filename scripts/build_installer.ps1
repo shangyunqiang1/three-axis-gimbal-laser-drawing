@@ -197,10 +197,17 @@ Write-Host "    组件 $($componentIds.Count) 个（含主程序），子目录 
 
 Write-Step '准备 WiX UI 扩展'
 # 扩展版本必须与工具版本一致：本机缓存里可能有别的版本（例如装过 WiX v7），按版本号取才不会拿错。
+# 已经在缓存里就不再去取：这一步要联网，现场或断网环境下不该因为「已装好」而失败。
 $wixVersion = (& $wix --version).Trim().Split('+')[0]
 Write-Host "    WiX $wixVersion" -ForegroundColor DarkGray
-& $wix extension add -g "WixToolset.UI.wixext/$wixVersion" 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
-if ($LASTEXITCODE -ne 0) { throw "添加 WiX UI 扩展失败（首次需要联网下载 WixToolset.UI.wixext/$wixVersion）。" }
+$extensionName = "WixToolset.UI.wixext/$wixVersion"
+$installedExtensions = @(& $wix extension list -g 2>$null)
+if ($installedExtensions -contains "WixToolset.UI.wixext $wixVersion") {
+    Write-Host "    已缓存 $extensionName" -ForegroundColor DarkGray
+} else {
+    & $wix extension add -g $extensionName 2>&1 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+    if ($LASTEXITCODE -ne 0) { throw "添加 WiX UI 扩展失败（首次需要联网下载 $extensionName）。" }
+}
 
 Write-Step '编译 MSI'
 $wixArguments = @(
