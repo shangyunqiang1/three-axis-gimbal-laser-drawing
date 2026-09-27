@@ -8,7 +8,10 @@ public class DrawingSpeedPriorityTests
     private static readonly Recipe Recipe = new("priority", 100, .2, CornerAccelerationMmPerSecondSquared: 700);
     private static readonly AxisDynamicLimits Limits = new(575, 1000, 180, 360, 180, 360);
     private static readonly PaperPoint[] Line = [new(new(-200), new(0)), new(new(400), new(0))];
-    private static readonly XReciprocationSettings Settings = new(true, new(50), new(100), 3) { PrioritizeDrawingSpeed = true };
+    private static readonly XReciprocationSettings Settings = new(true, new(50), new(100), 3)
+    {
+        PrioritizeDrawingSpeed = true, LocalDynamicSlowdown = true
+    };
     private static TrajectoryPlanner Planner() => new(new CalibratedKinematicsModel(
         new("priority", SchemaVersion: 2, LaserOffsetZ: 55), new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40))));
     private static PlanSnapshot Stub(string id) => new(id, id, [], TimeSpan.FromSeconds(1));
@@ -33,22 +36,16 @@ public class DrawingSpeedPriorityTests
     }
 
     [Fact]
-    public void Selector_only_slows_down_after_zero_stroke_and_keeps_a_verified_speed()
+    public void Selector_fails_after_zero_stroke_instead_of_globally_slowing_down()
     {
         var seen = new List<(double Width, int Count, double Speed)>();
-        var result = DrawingSpeedPrioritySelector.Select(50, 100, 2, (min, max, count, speed) =>
+        var error = Assert.Throws<PlanningException>(() => DrawingSpeedPrioritySelector.Select(50, 100, 2, (min, max, count, speed) =>
         {
             seen.Add((max - min, count, speed));
-            if (min != max || speed > .6) throw Rejected();
-            return Stub(speed.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
-        }, default);
-        var firstSlow = seen.FindIndex(s => s.Speed < 1);
-        Assert.True(firstSlow > 0);
-        Assert.Contains((0d, 0, 1d), seen.Take(firstSlow));
-        Assert.All(seen.Skip(firstSlow), s => { Assert.Equal(0, s.Width); Assert.Equal(0, s.Count); });
-        Assert.InRange(result.Info.SpeedScale, .599, .6);
-        Assert.Equal(result.Info.SpeedScale.ToString("R", System.Globalization.CultureInfo.InvariantCulture), result.Plan.Id);
-        Assert.Contains("降低", result.Info.Reason);
+            throw Rejected();
+        }, default));
+        Assert.Contains((0d, 0, 1d), seen);
+        Assert.Equal(PlanningFailureCategory.DynamicInfeasible, error.Category);
     }
 
     [Fact]

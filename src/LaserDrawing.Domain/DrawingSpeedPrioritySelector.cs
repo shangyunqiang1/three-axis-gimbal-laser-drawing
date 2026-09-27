@@ -4,7 +4,7 @@ public sealed record DrawingSpeedPriorityInfo(
     double RequestedMinX, double RequestedMaxX, int RequestedRoundTrips,
     double ActualMinX, double ActualMaxX, int ActualRoundTrips, double SpeedScale, string Reason);
 
-/// <summary>只选已完整核验的候选：先次数、再对称缩程、最后固定 X 降速。不修改用户设定。</summary>
+/// <summary>只选已完整核验的候选：先次数、再对称缩程、最后固定 X。不修改用户设定或配方速度。</summary>
 public static class DrawingSpeedPrioritySelector
 {
     public static (PlanSnapshot Plan, DrawingSpeedPriorityInfo Info) Select(
@@ -30,22 +30,8 @@ public static class DrawingSpeedPrioritySelector
         if (Try(center, center, 0, 1) is { } stationary)
             return Result(stationary, center, center, 0, 1);
 
-        var lower = .01;
-        var upper = 1.0;
-        var feasible = Try(center, center, 0, lower)
-            ?? throw new PlanningException($"绘图速度优先：X 行程已缩至零，降速后仍无法执行。{lastFailure}",
-                PlanningFailureCategory.DynamicInfeasible);
-        for (var i = 0; i < 12; i++)
-        {
-            var scale = (lower + upper) / 2;
-            if (Try(center, center, 0, scale) is { } candidate)
-            {
-                feasible = candidate;
-                lower = scale;
-            }
-            else upper = scale;
-        }
-        return Result(feasible, center, center, 0, lower);
+        throw new PlanningException($"绘图速度优先：X 行程已缩至零后仍超出动态限制。{lastFailure}",
+            PlanningFailureCategory.DynamicInfeasible);
 
         PlanSnapshot? Try(double min, double max, int count, double speed)
         {
@@ -64,8 +50,7 @@ public static class DrawingSpeedPrioritySelector
             cancellationToken.ThrowIfCancellationRequested();
             var motion = count == 0 ? $"X 固定在 {min:F2} mm（行程 0，往返 0 次）"
                 : $"X 实际范围 {min:F2}–{max:F2} mm，往返 {count} 次";
-            var reason = speed == 1 ? $"绘图速度优先：保持设定绘图速度；{motion}。"
-                : $"绘图速度优先：X 行程已缩至零，A/B 仍受动态限制，绘图速度已降低至 {speed:P1}；{motion}。";
+            var reason = $"绘图速度优先：保持设定绘图速度；{motion}。";
             return (plan, new(minX, maxX, initialRoundTrips, min, max, count, speed, reason));
         }
     }

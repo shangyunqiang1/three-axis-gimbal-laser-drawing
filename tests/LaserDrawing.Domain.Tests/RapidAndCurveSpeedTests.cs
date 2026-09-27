@@ -14,7 +14,7 @@ public class RapidAndCurveSpeedTests
     private static readonly PaperPoint[] Line = [new(new(40), new(-30)), new(new(110), new(-30))];
 
     [Fact]
-    public void Standby_legs_move_at_the_standby_speed_positioning_at_the_rapid_speed_and_drawing_at_the_line_speed()
+    public void Initial_positioning_and_return_use_standby_speed_and_drawing_uses_line_speed()
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 100, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
@@ -22,15 +22,11 @@ public class RapidAndCurveSpeedTests
         var plan = planner.Plan(Line, Setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
-        // 开场去待机腿按 X 平移与纸面 1:1 的映射：向量速度就是待机动作速度本身。
+        // 开场直达首点按 X 平移与纸面 1:1 的映射：向量速度就是待机动作速度本身。
         Assert.Equal(LaserGate.Off, commands[0].Laser);
         Assert.Equal(150, commands[0].SpeedProfile!.CruiseSpeed, 6);
 
-        // 轮廓定位腿按纸面几何比例映射，换算回纸面仍是空走速度（只管轮廓间定位）。
-        var positioning = commands.Select((command, index) => (command, index)).Skip(1)
-            .First(entry => entry.command.Laser == LaserGate.Off && entry.command.SpeedProfile is not null);
-        Assert.Equal(300, PaperCruise(positioning.command, commands[positioning.index - 1].Target, positioning.command.Target,
-            new PaperPoint(Setup.CenterX, Setup.VerticalOffsetZ), Line[0]), 6);
+        Assert.Equal(LaserGate.On, commands[1].Laser);
         // 收尾回待机腿换算回纸面是待机动作速度。
         Assert.Equal(150, PaperCruise(commands[^1], commands[^2].Target, commands[^1].Target, Line[^1],
             new PaperPoint(Setup.CenterX, Setup.VerticalOffsetZ)), 6);
@@ -159,6 +155,101 @@ public class RapidAndCurveSpeedTests
         Assert.Empty((new Recipe("x", 100, .2) { CurveSpeedMmPerSecond = 40, RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150 }).Validate());
         // null 沿用下级速度，仍然有效。
         Assert.Empty(new Recipe("x", 100, .2).Validate());
+    }
+
+    [Theory]
+    [InlineData(false, false, 5)]
+    [InlineData(true, false, 5)]
+    [InlineData(false, true, 5)]
+    [InlineData(true, true, 5)]
+    [InlineData(false, false, 100)]
+    [InlineData(true, true, 100)]
+    [InlineData(false, false, 0)]
+    [InlineData(true, true, 0)]
+    public void Contour_approach_uses_paper_distance_and_the_next_drawing_speed(bool reciprocate, bool curve, double distance)
+    {
+        var model = new CalibratedKinematicsModel(new("rapid-curve", SchemaVersion: 2, LaserOffsetZ: 55),
+            new SoftLimits(new(-100), new(200), new(-60), new(60), new(-40), new(40)));
+        var planner = new TrajectoryPlanner(model);
+        var next = curve ? Circle : new PaperPoint[] { new(new(81), new(30)), new(new(110), new(30)) };
+        var recipe = new Recipe("approach", 100, .2, MaxSegmentLengthMm: 2, LaserOnDelayMs: 7, LaserOffDelayMs: 11)
+        {
+            RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150, CurveSpeedMmPerSecond = 40,
+            RapidApproachDistanceMm = distance, PreserveCorners = true,
+            CurveCentripetalAccelerationMmPerSecondSquared = 100
+        };
+        var plan = planner.PlanContours([Line, next], Setup, recipe,
+            reciprocate ? new(true, new(50), new(100), 1) : null, null);
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
+        var firstStart = model.Forward(commands[0].Target, Setup).Value!;
+        Assert.Equal(Line[0].U.Value, firstStart.U.Value, 4);
+        Assert.Equal(Line[0].V.Value, firstStart.V.Value, 4);
+        Assert.Equal(150, commands[0].SpeedProfile!.CruiseSpeed);
+        Assert.Equal(LaserGate.On, commands[1].Laser);
+        var boundary = Array.FindIndex(commands, command => command.IsContourBoundary);
+        var approach = commands.Skip(boundary + 1).TakeWhile(command => command.Laser == LaserGate.Off).ToArray();
+        var split = distance is > 0 and < 60;
+        Assert.Equal(split ? 2 : 1, approach.Length);
+        var previousAxes = commands[boundary].Target;
+        var previousPaper = Line[^1];
+        for (var i = 0; i < approach.Length; i++)
+        {
+            var paper = model.Forward(approach[i].Target, Setup).Value!;
+            var expectedSpeed = distance == 0 || split && i == 0 ? 300 : curve ? Math.Sqrt(600) : 100;
+            Assert.Equal(expectedSpeed, PaperCruise(approach[i], previousAxes, approach[i].Target, previousPaper, paper), 3);
+            Assert.Equal(0, approach[i].SpeedProfile!.StartSpeed);
+            Assert.Equal(0, approach[i].SpeedProfile!.EndSpeed);
+            Assert.Equal(0, approach[i].GateDelayMs);
+            if (split && i == 0) Assert.Equal(distance, PaperLength(paper, next[0]), 4);
+            previousAxes = approach[i].Target;
+            previousPaper = paper;
+        }
+        Assert.Equal(next[0].U.Value, previousPaper.U.Value, 4);
+        Assert.Equal(next[0].V.Value, previousPaper.V.Value, 4);
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(recipe.EffectiveBufferCapacity)));
+        Assert.Equal(11, commands[boundary].GateDelayMs);
+        Assert.Equal(7, commands[boundary + approach.Length + 1].GateDelayMs);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Invalid_approach_distances_are_rejected(double distance) =>
+        Assert.NotEmpty((new Recipe("bad", 100, .2) { RapidApproachDistanceMm = distance }).Validate());
+
+    [Theory]
+    [InlineData(5, 300)]
+    [InlineData(6, 300)]
+    [InlineData(5, 50)]
+    public void Short_travel_including_exact_threshold_stays_slow_and_small_buffers_remain_valid(double distance, double rapid)
+    {
+        var planner = new TrajectoryPlanner(new DemoKinematicsModel(new(new(-500), new(500), new(-90), new(90), new(-60), new(60))));
+        IReadOnlyList<IReadOnlyList<PaperPoint>> contours =
+            [[new(new(0), new(0)), new(new(10), new(0))], [new(new(15), new(0)), new(new(20), new(0))]];
+        var setup = Setup with { CenterX = new(0) };
+        var recipe = new Recipe("short", 100, .2, EffectiveBufferCapacity: 7, MaxSegmentLengthMm: 100)
+            { RapidSpeedMmPerSecond = rapid, RapidApproachDistanceMm = distance, LaserOnDelayMs = 1, LaserOffDelayMs = 1 };
+        var plan = planner.PlanContours(contours, setup, recipe);
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(7)));
+        var travel = Assert.Single(plan.Blocks.SelectMany(block => block.Commands),
+            command => command.Laser == LaserGate.Off && command.SpeedProfile is not null && command.Target.X.Value == 2.25);
+        Assert.Equal(Math.Min(100, rapid) * .15, travel.SpeedProfile!.CruiseSpeed, 6);
+    }
+
+    [Fact]
+    public void Long_approach_can_split_across_small_buffers_without_changing_drawing_geometry()
+    {
+        var recipe = new Recipe("small", 100, .2, EffectiveBufferCapacity: 7, MaxSegmentLengthMm: 2,
+            LaserOnDelayMs: 1, LaserOffDelayMs: 1) { RapidSpeedMmPerSecond = 300 };
+        var enabled = Planner().PlanContours([Line, Circle], Setup, recipe);
+        var disabled = Planner().PlanContours([Line, Circle], Setup, recipe with { RapidApproachDistanceMm = 0 });
+        Assert.All(enabled.Blocks, block => Assert.True(block.IsValid(7)));
+        Assert.NotEqual(enabled.Hash, disabled.Hash);
+        Assert.Equal(disabled.ExecutionContours.SelectMany(c => c), enabled.ExecutionContours.SelectMany(c => c));
+        Assert.Equal(disabled.EffectiveDrawingSeconds, enabled.EffectiveDrawingSeconds);
+        Assert.Equal(disabled.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On).Select(c => c.Target),
+            enabled.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On).Select(c => c.Target));
     }
 
     private static double PaperCruise(MotionCommand command, AxisPoint from, AxisPoint to, PaperPoint paperFrom, PaperPoint paperTo)

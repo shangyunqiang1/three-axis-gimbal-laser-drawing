@@ -54,8 +54,10 @@ public class JobCoordinatorTests
             [new(new(-30), new(-148.5)), new(new(180), new(-148.5)),
              new(new(180), new(148.5)), new(new(-30), new(148.5)), new(new(-30), new(-148.5))], setup, recipe);
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
-        Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[0].Target);
-        Assert.Equal(commands[0].Target, commands[^1].Target);
+        var firstPaper = model.Forward(commands[0].Target, setup).Value!;
+        Assert.Equal(-30, firstPaper.U.Value, 4);
+        Assert.Equal(-148.5, firstPaper.V.Value, 4);
+        Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[^1].Target);
         Assert.Equal(LaserGate.Off, commands[0].Laser);
         Assert.Equal(LaserGate.Off, commands[^1].Laser);
         Assert.All(commands, command => Assert.True(coordinator.AxisSoftLimits.Contains(command.Target)));
@@ -108,7 +110,7 @@ public class JobCoordinatorTests
     }
 
     [Fact]
-    public async Task A_demo_plan_reaches_the_controller_with_laser_off_and_the_standby_legs()
+    public async Task A_demo_plan_reaches_the_controller_with_direct_initial_positioning_and_return_to_standby()
     {
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
@@ -121,8 +123,8 @@ public class JobCoordinatorTests
 
         Assert.True(started.Passed, string.Join(" ", started.Failures));
         var sent = Assert.Single(controller.PreloadedBlocks).Commands;
-        // 演示动作序列：先关激光回到待机位（X0 A0 B0），而且计划结束时同样回到待机位。
-        Assert.Equal(AxisPoint.Standby, sent[0].Target);
+        // 开场关光直达绘制首点，结束回到待机位。
+        Assert.Equal(new AxisPoint(new(-1.5), new(0), new(0)), sent[0].Target);
         Assert.Equal(LaserGate.Off, sent[0].Laser);
         Assert.Equal(AxisPoint.Standby, sent[^1].Target);
         Assert.Equal(LaserGate.Off, sent[^1].Laser);

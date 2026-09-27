@@ -17,7 +17,8 @@ public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnl
 }
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration,
     string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null,
-    string? CurveSpeed = null, string? RapidSpeed = null, string? StandbySpeed = null);
+    string? CurveSpeed = null, string? RapidSpeed = null, string? StandbySpeed = null,
+    string? RapidApproachDistance = null);
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -87,8 +88,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     private string _xRoundTripTargetPeriod = "15";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00",
-        _curveCentripetalAcceleration = "700.00", _curveSpeed = "120.00", _rapidSpeed = "300.00", _standbySpeed = "300.00";
+        _curveCentripetalAcceleration = "700.00", _curveSpeed = "120.00", _rapidSpeed = "300.00", _standbySpeed = "300.00",
+        _rapidApproachDistance = "5.00";
     private bool _prioritizeDrawingSpeed;
+    private bool _localDynamicSlowdown;
     private bool _preserveCorners;
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
@@ -208,6 +211,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         ];
         var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
         _prioritizeDrawingSpeed = loadedRecipes.PrioritizeDrawingSpeed;
+        _localDynamicSlowdown = loadedRecipes.LocalDynamicSlowdown;
         _preserveCorners = loadedRecipes.PreserveCorners;
         Recipes = loadedRecipes.Recipes.ToArray();
         SelectedPattern = Patterns[0];
@@ -221,6 +225,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         _curveSpeed = initialRecipe.CurveSpeed ?? initialRecipe.DrawingSpeed;
         _rapidSpeed = initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
         _standbySpeed = initialRecipe.StandbySpeed ?? initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
+        _rapidApproachDistance = initialRecipe.RapidApproachDistance ?? "5.00";
         UpdatePreview(SelectedPattern.Points);
         RefreshCustomPatterns();
         RefreshBatchPlaylist();
@@ -520,6 +525,16 @@ public sealed class OperatorViewModel : ObservableViewModel
             InvalidatePrecheck();
         }
     }
+
+    public bool LocalDynamicSlowdown
+    {
+        get => _localDynamicSlowdown;
+        internal set
+        {
+            if (!Set(ref _localDynamicSlowdown, value)) return;
+            InvalidatePrecheck();
+        }
+    }
     public string DrawingSpeed
     {
         get => _drawingSpeed;
@@ -599,13 +614,24 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(CurrentRecipe));
         }
     }
-    /// <summary>待机动作速度（mm/s）：开场去待机、收尾回待机空移与到待机/打包位置定位的行驶速度。</summary>
+    /// <summary>待机动作速度（mm/s）：开场直达首点、收尾回待机空移与到待机/打包位置定位的行驶速度。</summary>
     public string StandbySpeed
     {
         get => _standbySpeed;
         set
         {
             if (!Set(ref _standbySpeed, value)) return;
+            InvalidatePrecheck();
+            OnPropertyChanged(nameof(CurrentRecipe));
+        }
+    }
+    /// <summary>空走进入绘制前的慢速过渡距离（mm）：0 表示关闭；其余值必须为非负有限数。</summary>
+    public string RapidApproachDistance
+    {
+        get => _rapidApproachDistance;
+        set
+        {
+            if (!Set(ref _rapidApproachDistance, value)) return;
             InvalidatePrecheck();
             OnPropertyChanged(nameof(CurrentRecipe));
         }
@@ -663,7 +689,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string TheoreticalDrawingDuration => _plan is not null
         ? $"{(_plan.PreserveCorners ? "尖角保真 · " : "")}有效绘图预计 {FormatDuration(_plan.EffectiveDrawingSeconds)}（{(_plan.EstimatedWithControllerDynamics ? "按控制器轴动态参数估计" : "按配方加速度估计")}）· 绘图及开关光等待预计 {FormatDuration(_plan.EstimatedDuration.TotalSeconds)}"
         : TryGetLaidOutArtwork(out var artwork, out _) && CurrentRecipe.Validate().Count == 0
-        ? $"理论绘制时长 {FormatDuration(PathLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
+        ? $"理论绘制时长 {FormatDuration(DeduplicatedDrawingLength(artwork) / CurrentRecipe.DrawingSpeedMmPerSecond)}（按 {CurrentRecipe.DrawingSpeedMmPerSecond:F2} mm/s）"
         : "理论绘制时长待纸面与配方参数有效后计算";
     public bool IsImporting => _importCancellation is not null;
     public string ImportStatus => IsImporting ? "正在读取并解析 CAD 图案…" : _customArtwork is null ? "可导入 DXF 与 DWG 图纸。" :
@@ -772,7 +798,8 @@ public sealed class OperatorViewModel : ObservableViewModel
             CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(CurveCentripetalAcceleration),
             CurveSpeedMmPerSecond = ParseRecipeValue(CurveSpeed),
             RapidSpeedMmPerSecond = ParseRecipeValue(RapidSpeed),
-            StandbySpeedMmPerSecond = ParseRecipeValue(StandbySpeed)
+            StandbySpeedMmPerSecond = ParseRecipeValue(StandbySpeed),
+            RapidApproachDistanceMm = ParseRecipeValue(RapidApproachDistance)
         };
     public string MotionPlanText
     {
@@ -1657,7 +1684,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     private XReciprocationSettings BuildXReciprocation()
     {
         if (!XReciprocationEnabled) return new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1)
-            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed };
+            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed, LocalDynamicSlowdown = LocalDynamicSlowdown };
         var minX = Parse(XMinPosition);
         var maxX = Parse(XMaxPosition);
         var roundTrips = 1;
@@ -1674,32 +1701,35 @@ public sealed class OperatorViewModel : ObservableViewModel
         var settings = new XReciprocationSettings(XReciprocationEnabled, new(minX), new(maxX), roundTrips,
             CountMode: IsXRoundTripAuto ? XRoundTripCountMode.Auto : XRoundTripCountMode.Manual,
             AutoStrategy: IsXRoundTripAuto ? new XRoundTripAutoStrategy(targetPeriod) : null)
-            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed };
+            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed, LocalDynamicSlowdown = LocalDynamicSlowdown };
         var errors = settings.Validate();
         if (errors.Count > 0) throw new InvalidOperationException(string.Join(" ", errors));
         return settings;
     }
 
     /// <summary>
-    /// 预检摘要中的 X 描述：自动模式给出最终次数与选择原因；手动模式给出设定次数；都附带同步降速
+    /// 预检摘要中的 X 描述：自动模式给出最终次数与选择原因；手动模式给出设定次数；都附带局部动态降速
     /// 提示；关闭往返时说明 X 固定。时长在预检消息中与有效绘图/绘图及开关光等待一并给出。
     /// </summary>
     private static string DescribePlanX(PlanSnapshot plan)
     {
         if (plan.DrawingSpeedPriority is { } priority) return priority.Reason;
-        if (plan.XReciprocation is not { } reciprocation) return "X 固定为 Xc，";
-        var slowdown = reciprocation.SpeedScale < 1 ? $"（为满足轴动态参数已同步降速至 {reciprocation.SpeedScale:P0}）" : "";
+        var slowdown = plan.LocalDynamicSlowdown is { } local ? $"；局部降速：{local.Reason}" : "";
+        if (plan.XReciprocation is not { } reciprocation) return $"X 固定为 Xc{slowdown}，";
         if (plan.AutoSelection is { } selection)
             return $"本图自动往返 {reciprocation.RoundTrips} 次，X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返{slowdown}；{selection.Reason}";
         return $"X 将在 {reciprocation.MinX:F2}–{reciprocation.MaxX:F2} mm 往返 {reciprocation.RoundTrips} 次{slowdown}，";
     }
 
     /// <summary>批量预检中单张图的次数描述：列表与摘要按图对应，不互相代表。</summary>
-    private static string DescribeBatchPlanCount(PlanSnapshot plan) => plan.DrawingSpeedPriority is { } priority
-        ? priority.Reason
-        : plan.AutoSelection is { } selection
-        ? $"自动 {plan.XReciprocation!.RoundTrips} 次"
-        : plan.XReciprocation is { } reciprocation ? $"手动 {reciprocation.RoundTrips} 次" : "X 固定";
+    private static string DescribeBatchPlanCount(PlanSnapshot plan)
+    {
+        if (plan.DrawingSpeedPriority is { } priority) return priority.Reason;
+        var motion = plan.XReciprocation is { } reciprocation
+            ? $"{(reciprocation.Mode == XRoundTripCountMode.Auto ? "自动" : "手动")} {reciprocation.RoundTrips} 次"
+            : "X 固定";
+        return plan.LocalDynamicSlowdown is { } local ? $"{motion}；局部降速：{local.Reason}" : motion;
+    }
 
     private void InvalidatePrecheck()
     {
@@ -1761,12 +1791,13 @@ public sealed class OperatorViewModel : ObservableViewModel
                 CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(recipe.CurveCentripetalAcceleration ?? recipe.CornerAcceleration),
                 CurveSpeedMmPerSecond = ParseRecipeValue(recipe.CurveSpeed ?? recipe.DrawingSpeed),
                 RapidSpeedMmPerSecond = ParseRecipeValue(recipe.RapidSpeed ?? recipe.DrawingSpeed),
-                StandbySpeedMmPerSecond = ParseRecipeValue(recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed)
+                StandbySpeedMmPerSecond = ParseRecipeValue(recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed),
+                RapidApproachDistanceMm = ParseRecipeValue(recipe.RapidApproachDistance ?? "5.00")
             }.Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
-        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed, PreserveCorners);
+        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed, PreserveCorners, LocalDynamicSlowdown);
     }
 
     private void ApplyRecipe(string name)
@@ -1782,6 +1813,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         CurveSpeed = recipe.CurveSpeed ?? recipe.DrawingSpeed;
         RapidSpeed = recipe.RapidSpeed ?? recipe.DrawingSpeed;
         StandbySpeed = recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed;
+        RapidApproachDistance = recipe.RapidApproachDistance ?? "5.00";
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -1799,6 +1831,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             CurveSpeed = CurveSpeed,
             RapidSpeed = RapidSpeed,
             StandbySpeed = StandbySpeed,
+            RapidApproachDistance = RapidApproachDistance,
             MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;
@@ -1922,6 +1955,19 @@ public sealed class OperatorViewModel : ObservableViewModel
         var dv = point.V.Value - previous.V.Value;
         return Math.Sqrt(du * du + dv * dv);
     }).Sum());
+
+    /// <summary>预检前的理论时长按去重后的几何估算，与预检后计划的有效绘图口径一致（雪花等重描图样不再按双倍长度估时）。</summary>
+    private static double DeduplicatedDrawingLength(IReadOnlyList<IReadOnlyList<PaperPoint>> contours)
+    {
+        try
+        {
+            return PathLength(ContourDeduplication.RemoveRepeatedDrawing(contours));
+        }
+        catch (PlanningException)
+        {
+            return PathLength(contours);
+        }
+    }
 
     private static string FormatDuration(double seconds) => !double.IsFinite(seconds) || seconds < 0 || seconds >= TimeSpan.MaxValue.TotalSeconds
         ? "不可用"

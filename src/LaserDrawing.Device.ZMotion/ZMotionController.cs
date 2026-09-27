@@ -29,6 +29,10 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private bool _streamingSessionActive;
     private bool _streamingStarted;
     private int _lastSubmittedIndex = -1;
+    // A local dynamic segment queues a temporary ACCEL/DECEL pair. Keep the actual controller values until
+    // a later idle confirmation restores them: clearing a queue can discard its queued restoration commands.
+    private (float Accel, float Decel)? _streamingAccelerationBaseline;
+    private bool _accelerationRestorePending;
     private readonly Dictionary<EngineeringAxis, (double Forward, double Reverse)> _controllerSoftLimits = [];
     private readonly Dictionary<EngineeringAxis, (double Speed, double Accel, double SrampMilliseconds)> _controllerDynamicProfiles = [];
     private DateTimeOffset? _lastSoftLimitReadAt;
@@ -300,6 +304,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         {
             InvalidateStreamingSession();
             EnsureConnected();
+            EnsurePendingAccelerationRestoredUnsafe();
             _options.ValidateForMotion();
             ValidateStreamingBlock(block);
             await PauseAndVerifyBeforeBufferedWriteAsync(cancellationToken);
@@ -476,6 +481,8 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                 try { Check("ZAux_Direct_Single_Cancel", _native.SingleCancel(_handle, axis, _options.CancelMode)); }
                 catch (Exception error) { failures.Add($"轴 {axis}：{error.Message}"); }
             }
+            if (failures.Count == 0 && TryRestoreAccelerationAfterStoppedUnsafe(out var restoreFailure) is false)
+                failures.Add($"恢复局部降速前的加减速度失败：{restoreFailure}");
             _preloadedSemanticCommands = 0;
             _preloadedControllerInstructions = 0;
             if (failures.Count > 0)
@@ -498,6 +505,90 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         _streamingSessionActive = false;
         _streamingStarted = false;
         _lastSubmittedIndex = -1;
+    }
+
+    /// <summary>
+    /// A queued restoration may have been discarded by an emergency cancel. It is only safe to write the
+    /// original values directly after all three axes report idle; otherwise retain the pending state and
+    /// refuse a new job rather than raising acceleration during motion.
+    /// </summary>
+    private void EnsurePendingAccelerationRestoredUnsafe()
+    {
+        if (!_accelerationRestorePending) return;
+        if (!TryRestoreAccelerationAfterStoppedUnsafe(out var failure))
+            throw new InvalidOperationException($"上一次局部降速的加减速度尚未恢复：{failure}。请停止并确认 X/A/B 三轴静止后再次取消。" );
+    }
+
+    private bool TryRestoreAccelerationAfterStoppedUnsafe(out string failure)
+    {
+        failure = "";
+        if (!_accelerationRestorePending) return true;
+        if (_streamingAccelerationBaseline is not { } baseline)
+        {
+            failure = "缺少控制器原始加减速度快照";
+            return false;
+        }
+
+        try
+        {
+            foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
+            {
+                var idle = 0;
+                Check("ZAux_Direct_GetIfIdle", _native.GetIfIdle(_handle, axis, ref idle));
+                if (idle != -1)
+                {
+                    failure = $"轴 {axis} 仍在运动";
+                    return false;
+                }
+            }
+            if (!IsMotionQueueEmptyUnsafe())
+            {
+                failure = "运动缓冲尚未清空";
+                return false;
+            }
+            var xAxis = _options.XAxis;
+            Check("ZAux_Direct_SetAccel", _native.SetAccel(_handle, xAxis, baseline.Accel));
+            Check("ZAux_Direct_SetDecel", _native.SetDecel(_handle, xAxis, baseline.Decel));
+            _accelerationRestorePending = false;
+            _streamingAccelerationBaseline = null;
+            return true;
+        }
+        catch (Exception error)
+        {
+            failure = error.Message;
+            return false;
+        }
+    }
+
+    private (float Accel, float Decel) CaptureAccelerationBaselineUnsafe()
+    {
+        if (_streamingAccelerationBaseline is { } existing) return existing;
+        var axis = _options.XAxis;
+        if (!TryQueryAxisValue($"?ACCEL({axis})", out var accel) ||
+            !TryQueryAxisValue($"?DECEL({axis})", out var decel))
+            throw new InvalidOperationException("无法从控制器读取局部降速前的 X 轴 ACCEL/DECEL，拒绝下发局部降速轨迹。");
+        var baseline = (ToPositiveFiniteFloat(accel, "控制器 X 轴 ACCEL"), ToPositiveFiniteFloat(decel, "控制器 X 轴 DECEL"));
+        _streamingAccelerationBaseline = baseline;
+        return baseline;
+    }
+
+    private static float ToPositiveFiniteFloat(double value, string name)
+    {
+        var converted = (float)value;
+        if (!double.IsFinite(value) || value <= 0 || !float.IsFinite(converted) || converted <= 0)
+            throw new InvalidOperationException($"{name}必须是可表示为单精度的正有限数值。");
+        return converted;
+    }
+
+    private bool IsMotionQueueEmptyUnsafe()
+    {
+        var lineBuffer = 0;
+        var moves = 0;
+        var vector = 0f;
+        Check("ZAux_Direct_GetRemain_LineBuffer", _native.GetRemainLineBuffer(_handle, _options.BufferAnchorAxis, ref lineBuffer));
+        Check("ZAux_Direct_GetMovesBuffered", _native.GetMovesBuffered(_handle, _options.BufferAnchorAxis, ref moves));
+        Check("ZAux_Direct_GetVectorBuffered", _native.GetVectorBuffered(_handle, _options.BufferAnchorAxis, ref vector));
+        return TranslateBuffer(lineBuffer, moves, vector).IsEmpty;
     }
 
     private async Task PauseAndVerifyBeforeBufferedWriteAsync(CancellationToken cancellationToken)
@@ -553,6 +644,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
              speed.StartSpeed < 0 || speed.EndSpeed < 0 ||
              speed.StartSpeed > speed.CruiseSpeed || speed.EndSpeed > speed.CruiseSpeed)))
             throw new InvalidOperationException("SP 速度规划包含无效数值，拒绝加载整个缓冲块。");
+        if (block.Commands.Any(command => command.SpeedProfile?.Acceleration is double acceleration &&
+            (!double.IsFinite(acceleration) || acceleration <= 0 || !float.IsFinite((float)acceleration) || (float)acceleration <= 0)))
+            throw new InvalidOperationException("SP 局部加速度包含无效或无法表示为单精度的数值，拒绝加载整个缓冲块。");
     }
 
     private void UploadStreamingBlock(BufferBlock block, CancellationToken cancellationToken)
@@ -579,10 +673,24 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                 var positions = new[] { (float)target.X.Value, (float)target.A.Value, (float)target.B.Value };
                 if (command.SpeedProfile is { } speed)
                 {
+                    if (speed.Acceleration is { } requestedAcceleration)
+                    {
+                        CaptureAccelerationBaselineUnsafe();
+                        var limitedAcceleration = ToPositiveFiniteFloat(requestedAcceleration, "SP 局部加速度");
+                        _accelerationRestorePending = true;
+                        Check("ZAux_Direct_MovePara(ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], limitedAcceleration));
+                        Check("ZAux_Direct_MovePara(DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], limitedAcceleration));
+                    }
                     Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
                     Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
                     Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
                     Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
+                    if (speed.Acceleration is not null)
+                    {
+                        var baseline = _streamingAccelerationBaseline!.Value;
+                        Check("ZAux_Direct_MovePara(restore ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], baseline.Accel));
+                        Check("ZAux_Direct_MovePara(restore DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], baseline.Decel));
+                    }
                 }
                 else
                 {
@@ -601,10 +709,13 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private void AbortStreamingUnsafe()
     {
         try { SetLaserImmediately(false); } catch { }
+        var cancelled = true;
         foreach (var axis in new[] { _options.XAxis, _options.AAxis, _options.BAxis }.Distinct())
         {
-            try { _native.SingleCancel(_handle, axis, _options.CancelMode); } catch { }
+            try { if (_native.SingleCancel(_handle, axis, _options.CancelMode) != 0) cancelled = false; }
+            catch { cancelled = false; }
         }
+        if (cancelled) TryRestoreAccelerationAfterStoppedUnsafe(out _);
         InvalidateStreamingSession();
     }
 
@@ -883,8 +994,18 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         foreach (var axis in ConfiguredMotionAxes())
         {
             var number = AxisNumber(axis);
-            if (!TryQueryAxisValue($"?SPEED({number})", out var speed) || speed <= 0 ||
-                !TryQueryAxisValue($"?ACCEL({number})", out var accel) || accel <= 0)
+            if (!TryQueryAxisValue($"?SPEED({number})", out var speed) || speed <= 0)
+            {
+                _lastDynamicReadSucceeded = false;
+                return false;
+            }
+            // ACCEL is temporarily changed inside the streaming queue for locally constrained drawing
+            // segments. A telemetry refresh during that window must retain the pre-stream value used by
+            // subsequent preflight instead of caching the transient queue value as machine capability.
+            double accel;
+            if (_accelerationRestorePending && axis is EngineeringAxis.X && _streamingAccelerationBaseline is { } baseline)
+                accel = baseline.Accel;
+            else if (!TryQueryAxisValue($"?ACCEL({number})", out accel) || accel <= 0)
             {
                 _lastDynamicReadSucceeded = false;
                 return false;
@@ -967,6 +1088,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         try
         {
             SetLaserImmediately(false);
+            EnsurePendingAccelerationRestoredUnsafe();
             // Soft limits and drive speed/acceleration are read from the controller on every connect: RTSys
             // owns them there, and the configuration file only carries the offline fallback.
             ReadSoftLimitsCore();
@@ -1127,6 +1249,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     /// </summary>
     private void EnsureEngineeringIdle(bool keepLaserState = false)
     {
+        EnsurePendingAccelerationRestoredUnsafe();
         if (!keepLaserState)
             SetLaserImmediately(false);
         var x = ReadAxisTelemetry(_options.XAxis);
@@ -1167,6 +1290,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
 
     private void EnsureConfigurationIdle()
     {
+        EnsurePendingAccelerationRestoredUnsafe();
         var x = ReadAxisTelemetry(_options.XAxis);
         var a = ReadAxisTelemetry(_options.AAxis);
         var b = ReadAxisTelemetry(_options.BAxis);

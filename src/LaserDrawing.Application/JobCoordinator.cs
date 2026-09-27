@@ -199,8 +199,8 @@ public sealed class JobCoordinator(IMotionController controller, PreflightServic
         controller.TryGetAxisMotionLimits(EngineeringAxis.B)?.SoftLimitsFromController == true;
 
     /// <summary>
-    /// 当前往返规划只核验 X 动态参数；X 不可用时返回 null。
-    /// A/B 保留可取得的参数，但缺失时不阻断 X 核验，且不声称已经核验 A/B 动态能力。
+    /// 读取规划与估时共用的三轴动态参数；X 不可用时返回 null。
+    /// A/B 缺失时保留为零，由规划器在启用任一动态处理选项时检查完整性。
     /// </summary>
     public AxisDynamicLimits? TryGetAxisDynamicLimits()
     {

@@ -86,6 +86,18 @@ public sealed class EngineerViewModel : ObservableViewModel
         }
     }
 
+    public bool LocalDynamicSlowdown
+    {
+        get => _owner.Operator.LocalDynamicSlowdown;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.LocalDynamicSlowdown = value;
+            OnPropertyChanged();
+        }
+    }
+
     public ICommand SelectEngineerTabCommand { get; }
     public ICommand HomeAxisCommand { get; }
     public ICommand ConfirmHomingCommand { get; }
@@ -207,7 +219,8 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("画直线速度", $"{_owner.Operator.DrawingSpeed} mm/s", "直线绘制段巡航；实际进入轨迹估时和预检"),
             new("画曲线速度", $"{_owner.Operator.CurveSpeed} mm/s", "已知圆/圆弧/椭圆绘制段巡航"),
             new("空走速度", $"{_owner.Operator.RapidSpeed} mm/s", "轮廓间关激光定位空移"),
-            new("待机动作速度", $"{_owner.Operator.StandbySpeed} mm/s", "去待机/回待机空移与到待机/打包定位"),
+            new("空走过渡距离", $"{_owner.Operator.RapidApproachDistance} mm", "末段按后续绘制速度进入；0 关闭"),
+            new("待机动作速度", $"{_owner.Operator.StandbySpeed} mm/s", "开场直达首点、收尾回待机及手动定位"),
             new("线段容差", $"{_owner.Operator.SegmentTolerance} mm", "实际进入预检"),
             new("直线加减速度", $"{_owner.Operator.CornerAcceleration} mm/s²", "路径切向加减速前瞻"),
             new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²", "按半径限制已知曲线速度"),
@@ -234,6 +247,7 @@ public sealed class EngineerViewModel : ObservableViewModel
     {
         OnPropertyChanged(nameof(CanChangeDrawingSpeedPriority));
         OnPropertyChanged(nameof(PrioritizeDrawingSpeed));
+        OnPropertyChanged(nameof(LocalDynamicSlowdown));
         OnPropertyChanged(nameof(PreserveCorners));
         if (_coordinator.State == JobState.FaultLocked &&
             _coordinator.LastManualLaserTestStopReason is not null &&

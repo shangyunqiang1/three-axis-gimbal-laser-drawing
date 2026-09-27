@@ -989,7 +989,141 @@ public sealed class ZMotionControllerTests
         Assert.Equal(2, native.MoveAbsSpCalls);
         Assert.Equal(2, native.MoveAbsCalls);
         Assert.Equal([(25f, 0f, 12f), (30f, 12f, 0f)], native.SpProfiles);
+        Assert.Empty(native.MoveParaWrites);
         Assert.Equal([1], native.MergeWrites);
+    }
+
+    [Fact]
+    public async Task Local_dynamic_segment_queues_limited_acceleration_then_restores_distinct_controller_values()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(3,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, Acceleration: 120)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "local-acceleration-test");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        Assert.Equal(9, block.ControllerInstructionCount); // 3 MOVE + 2 gate changes + 4 MovePara commands
+        Assert.Equal(
+        [
+            (0u, "ACCEL", 0u, 120f),
+            (0u, "DECEL", 0u, 120f),
+            (0u, "ACCEL", 0u, 1000f),
+            (0u, "DECEL", 0u, 900f)
+        ], native.MoveParaWrites);
+        Assert.Equal(
+        [
+            "move", "op:1", "para:ACCEL:120", "para:DECEL:120", "move",
+            "para:ACCEL:1000", "para:DECEL:900", "op:0", "move"
+        ], native.StreamingCallOrder);
+    }
+
+    [Fact]
+    public async Task Cancel_after_local_dynamic_segment_restores_controller_baseline_when_axes_are_idle()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(3,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, Acceleration: 120)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "local-acceleration-cancel-test");
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        await controller.CancelAndClearAsync(CancellationToken.None);
+
+        Assert.Contains((0, 1000f), native.AccelWrites);
+        Assert.Contains((0, 900f), native.DecelWrites);
+    }
+
+    [Fact]
+    public async Task Failed_local_acceleration_restore_blocks_next_preload()
+    {
+        var native = new FakeZMotionNative { SetDecelResult = 7 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(3,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, Acceleration: 120)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "local-acceleration-restore-fail-test");
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.CancelAndClearAsync(CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(SmallBlock(4), CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.StartJogAsync(EngineeringAxis.X, 1, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task Dynamic_profile_refresh_during_local_segment_keeps_pre_segment_x_acceleration()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(3,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, Acceleration: 120)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "local-acceleration-refresh-test");
+        await controller.PreloadAsync(block, CancellationToken.None);
+        native.DynamicProfiles[0] = (575, 120, 120); // model the temporary value visible while the queued segment runs
+
+        Assert.True(await controller.RefreshSoftLimitsAsync(CancellationToken.None));
+
+        Assert.Equal(1000, controller.TryGetDynamicProfile(EngineeringAxis.X)!.Accel);
+    }
+
+    [Fact]
+    public async Task Local_acceleration_upload_failure_cancels_all_axes_and_preserves_pending_restore_after_cancel_failure()
+    {
+        var native = new FakeZMotionNative { MoveParaResult = 7, CancelFailAxis = 1 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(0,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, Acceleration: 120)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "failed-local-upload");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+        Assert.Contains(0, native.CancelledAxes);
+        Assert.Contains(1, native.CancelledAxes);
+        Assert.Contains(2, native.CancelledAxes);
+        Assert.Empty(native.AccelWrites);
+        Assert.Empty(native.DecelWrites);
+        Assert.Equal(0u, native.LastSetOutputValue);
+        native.CancelFailAxis = -1;
+        await controller.CancelAndClearAsync(CancellationToken.None);
+        Assert.Contains((0, 1000f), native.AccelWrites);
+        Assert.Contains((0, 900f), native.DecelWrites);
+    }
+
+    [Theory]
+    [InlineData(1e-100)]
+    [InlineData(1e100)]
+    public async Task Unrepresentable_local_acceleration_is_rejected_before_buffer_upload(double acceleration)
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(0,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            new(new(new(10), new(2), new(-1)), LaserGate.On, SpeedProfile: new(25, 0, 0, acceleration)),
+            new(new(new(10), new(2), new(-1)), LaserGate.Off, true)
+        ], "unrepresentable-local-acceleration");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+        Assert.Empty(native.MoveParaWrites);
+        Assert.Equal(0, native.MoveAbsCalls + native.MoveAbsSpCalls);
     }
 
     [Fact]
@@ -1462,7 +1596,10 @@ public sealed class ZMotionControllerTests
         public List<string> StreamingCallOrder { get; } = [];
         public int MoveAbsCalls { get; private set; }
         public int MoveAbsSpCalls { get; private set; }
+        public bool QueueCleared { get; private set; }
         public List<(float Cruise, float Start, float End)> SpProfiles { get; } = [];
+        public List<(uint BaseAxis, string Parameter, uint Axis, float Value)> MoveParaWrites { get; } = [];
+        public int MoveParaResult { get; set; }
         public List<int> MergeWrites { get; } = [];
         private float _forceSpeed;
         private float _startMoveSpeed;
@@ -1477,6 +1614,7 @@ public sealed class ZMotionControllerTests
         public List<(int Axis, float Speed)> SetSpeeds { get; } = [];
         public List<(int Axis, float Units)> UnitsWrites { get; } = [];
         public List<(int Axis, float Accel)> AccelWrites { get; } = [];
+        public int SetAccelResult { get; set; }
         public List<(int Axis, float Limit)> ForwardLimitWrites { get; } = [];
         public List<(int Axis, float Limit)> ReverseLimitWrites { get; } = [];
         public List<(int Axis, int Input)> DatumInputWrites { get; } = [];
@@ -1525,18 +1663,26 @@ public sealed class ZMotionControllerTests
         public int GetIn(IntPtr handle, int input, ref uint value) { value = input switch { 3 => 1u, 4 => 0u, 5 => 1u, _ => 0u }; return 0; }
         public int GetOp(IntPtr handle, int output, ref uint value) { value = CurrentOutputValue; return 0; }
         public int SetOp(IntPtr handle, int output, uint value) { LastSetOutputValue = value; CurrentOutputValue = value; SetOpWrites.Add((output, value)); return 0; }
-        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = ReportedLineBuffer + MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count; return 0; }
+        public int GetRemainLineBuffer(IntPtr handle, int axis, ref int value) { value = QueueCleared ? ReportedLineBuffer : ReportedLineBuffer + MoveAbsCalls + MoveAbsSpCalls + MoveOpValues.Count + MoveParaWrites.Count; return 0; }
         public int GetMovesBuffered(IntPtr handle, int axis, ref int value) { value = ReportedMovesBuffered; return 0; }
         public int GetVectorBuffered(IntPtr handle, int axis, ref float value) { value = VectorBuffered; return 0; }
         public int MoveOp(IntPtr handle, int axis, int output, int value)
         {
+            QueueCleared = false;
             MoveOpValues.Add(value);
             StreamingCallOrder.Add($"op:{value}");
             return 0;
         }
         public int FailMoveAt { get; set; } = -1;
-        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsCalls++; StreamingCallOrder.Add("move"); return MoveAbsCalls == FailMoveAt ? 1 : 0; }
-        public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { MoveAbsSpCalls++; StreamingCallOrder.Add("move"); SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
+        public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) { QueueCleared = false; MoveAbsCalls++; StreamingCallOrder.Add("move"); return MoveAbsCalls == FailMoveAt ? 1 : 0; }
+        public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) { QueueCleared = false; MoveAbsSpCalls++; StreamingCallOrder.Add("move"); SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed)); return 0; }
+        public int MovePara(IntPtr handle, uint baseAxis, string parameterName, uint axis, float value)
+        {
+            QueueCleared = false;
+            MoveParaWrites.Add((baseAxis, parameterName, axis, value));
+            StreamingCallOrder.Add($"para:{parameterName}:{value.ToString("R", CultureInfo.InvariantCulture)}");
+            return MoveParaResult;
+        }
         public int SetMerge(IntPtr handle, int axis, int value) { MergeWrites.Add(value); return 0; }
         public int SetForceSpeed(IntPtr handle, int axis, float value) { _forceSpeed = value; return 0; }
         public int SetStartMoveSpeed(IntPtr handle, int axis, float value) { _startMoveSpeed = value; return 0; }
@@ -1567,12 +1713,15 @@ public sealed class ZMotionControllerTests
         public int SingleCancel(IntPtr handle, int axis, int mode)
         {
             CancelledAxes.Add(axis);
+            if (axis != CancelFailAxis) QueueCleared = true;
             return axis == CancelFailAxis ? CancelResult : 0;
         }
         public int SetSpeed(IntPtr handle, int axis, float speed) { SetSpeeds.Add((axis, speed)); return 0; }
         public int SetUnits(IntPtr handle, int axis, float units) { UnitsWrites.Add((axis, units)); return 0; }
-        public int SetAccel(IntPtr handle, int axis, float accel) { AccelWrites.Add((axis, accel)); return 0; }
-        public int SetDecel(IntPtr handle, int axis, float decel) => 0;
+        public int SetAccel(IntPtr handle, int axis, float accel) { AccelWrites.Add((axis, accel)); return SetAccelResult; }
+        public List<(int Axis, float Decel)> DecelWrites { get; } = [];
+        public int SetDecelResult { get; set; }
+        public int SetDecel(IntPtr handle, int axis, float decel) { DecelWrites.Add((axis, decel)); return SetDecelResult; }
         public int SetSramp(IntPtr handle, int axis, float sramp) => 0;
         public int SetFastDec(IntPtr handle, int axis, float fastDecel) => 0;
         public int SetFsLimit(IntPtr handle, int axis, float limit) { ForwardLimitWrites.Add((axis, limit)); return 0; }
@@ -1593,11 +1742,11 @@ public sealed class ZMotionControllerTests
         };
 
         /// <summary>Drive SPEED / ACCEL registers the fake controller reports, per axis number.</summary>
-        public Dictionary<int, (double Speed, double Accel)> DynamicProfiles { get; } = new()
+        public Dictionary<int, (double Speed, double Accel, double Decel)> DynamicProfiles { get; } = new()
         {
-            [0] = (575, 1000),
-            [1] = (180, 360),
-            [2] = (180, 360)
+            [0] = (575, 1000, 900),
+            [1] = (180, 360, 350),
+            [2] = (180, 360, 350)
         };
 
         /// <summary>TABLE 易失区内容；测试直接清空它即可建模整机断电。</summary>
@@ -1631,12 +1780,13 @@ public sealed class ZMotionControllerTests
                 response.Append((forward ? limits.Forward : limits.Reverse).ToString("R", CultureInfo.InvariantCulture));
                 return 0;
             }
-            if (command.StartsWith("?SPEED(", StringComparison.Ordinal) || command.StartsWith("?ACCEL(", StringComparison.Ordinal))
+            if (command.StartsWith("?SPEED(", StringComparison.Ordinal) || command.StartsWith("?ACCEL(", StringComparison.Ordinal) || command.StartsWith("?DECEL(", StringComparison.Ordinal))
             {
                 var speed = command.StartsWith("?SPEED(", StringComparison.Ordinal);
+                var accel = command.StartsWith("?ACCEL(", StringComparison.Ordinal);
                 var axis = int.Parse(command[(command.IndexOf('(') + 1)..command.IndexOf(')')], CultureInfo.InvariantCulture);
                 if (!DynamicProfiles.TryGetValue(axis, out var profile)) return 1;
-                response.Append((speed ? profile.Speed : profile.Accel).ToString("R", CultureInfo.InvariantCulture));
+                response.Append((speed ? profile.Speed : accel ? profile.Accel : profile.Decel).ToString("R", CultureInfo.InvariantCulture));
                 return 0;
             }
             return 0;

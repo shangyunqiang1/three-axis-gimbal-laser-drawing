@@ -136,13 +136,13 @@ public class PlanningTests
             setup, new Recipe("test", drawingSpeed, .2, MaxSegmentLengthMm: 100));
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
-        // 开场去待机：起始位姿未知，按 X 平移与纸面 1:1 取绘制速度，段首段尾零速。
+        // 开场直达首点：起始位姿未知，按 X 平移与纸面 1:1 取待机动作速度，段首段尾零速。
         var approach = Assert.IsType<SegmentSpeedProfile>(commands[0].SpeedProfile);
         Assert.Equal(new SegmentSpeedProfile(drawingSpeed, 0, 0), approach);
 
-        // 定位腿（两条轮廓各一条）：光点以绘制速度从待机位滑到轮廓起点。
-        Assert.Equal(drawingSpeed * 15 / 100, Assert.IsType<SegmentSpeedProfile>(commands[1].SpeedProfile).CruiseSpeed, 8);
-        var secondPositioning = Assert.IsType<SegmentSpeedProfile>(commands[4].SpeedProfile);
+        Assert.Equal(new AxisPoint(new(15), new(0), new(0)), commands[0].Target);
+        // 第二轮廓的定位腿从上一轮廓终点出发。
+        var secondPositioning = Assert.IsType<SegmentSpeedProfile>(commands[3].SpeedProfile);
         Assert.Equal(drawingSpeed * Math.Sqrt(15 * 15 + 5 * 5) / Math.Sqrt(100 * 100 + 50 * 50), secondPositioning.CruiseSpeed, 6);
         Assert.Equal(0, secondPositioning.StartSpeed);
         Assert.Equal(0, secondPositioning.EndSpeed);
@@ -428,12 +428,12 @@ public class PlanningTests
         var plan = planner.PlanContours(contours, setup, new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
         var commands = Assert.Single(plan.Blocks).Commands;
 
-        // 首尾各多一条回待机的空移腿（TTL 关闭）：演示以「关激光 → 待机」开始，也以「关激光 → 待机」结束。
-        Assert.Equal([LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off],
+        // 开场关光直达首点，只有收尾回待机。
+        Assert.Equal([LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off, LaserGate.On, LaserGate.Off, LaserGate.Off],
             commands.Select(command => command.Laser));
-        Assert.Equal(AxisPoint.Standby, commands[0].Target);
+        Assert.Equal(new AxisPoint(new(-3), new(0), new(0)), commands[0].Target);
         Assert.Equal(AxisPoint.Standby, commands[^1].Target);
-        Assert.True(commands[3].IsContourBoundary);
+        Assert.True(commands[2].IsContourBoundary);
         Assert.True(commands[^1].IsContourBoundary);
     }
 
@@ -513,8 +513,9 @@ public class PlanningTests
             new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
 
-        // 演示以「关激光 → 待机」开始、以「关激光 → 待机」结束，两条腿都指向逆解出的待机位。
-        var standby = commands[0].Target;
+        // 开场关光直达首点，收尾指向逆解出的待机位。
+        Assert.Equal(-200, model.Forward(commands[0].Target, setup).Value!.U.Value, 4);
+        var standby = commands[^1].Target;
         Assert.Equal(new AxisPoint(new(0), new(0), standby.B), standby);
         Assert.Equal(Math.Atan2(50, 1000) * 180 / Math.PI, standby.B.Value, 2);
         Assert.Equal(standby, commands[^1].Target);
@@ -527,7 +528,7 @@ public class PlanningTests
         var levelPlan = planner.Plan([new(new(-200), new(0)), new(new(200), new(0))], setup with { VerticalOffsetZ = new(0) },
             new Recipe("test", 100, .2, MaxSegmentLengthMm: 100));
         var levelCommands = levelPlan.Blocks.SelectMany(block => block.Commands).ToArray();
-        Assert.Equal(new AxisPoint(new(0), new(0), new(0)), levelCommands[0].Target);
+        Assert.Equal(-200, model.Forward(levelCommands[0].Target, setup with { VerticalOffsetZ = new(0) }).Value!.U.Value, 4);
         Assert.Equal(new AxisPoint(new(0), new(0), new(0)), levelCommands[^1].Target);
     }
 

@@ -221,16 +221,9 @@ public class XRoundTripAutoSelectionTests
         var plan = planner.PlanContours([new PaperPoint[] { new(new(-200), new(0)), new(new(400), new(0)) }],
             Setup, Recipe, AutoSettings(), GenerousLimits);
 
-        Assert.NotNull(plan.AutoSelection);
+        Assert.Null(plan.AutoSelection);
         Assert.Equal(1, plan.XReciprocation!.RoundTrips);
-        Assert.Equal(1, plan.AutoSelection!.InitialCandidate);
-        Assert.Equal(1, plan.AutoSelection.AttemptedCandidates);
-        Assert.Empty(plan.AutoSelection.RejectedCandidates);
-        // 控制器动力学下固定 X 基准（纯 A/B 驱动）与往返候选的逐段加速度折算略有差异，
-        // 增时比例允许浮点级负值，但不允许明显为负。
-        Assert.InRange(plan.AutoSelection.IncreaseRatio, -1e-3, 0.2);
-        Assert.Equal(1, plan.AutoSelection.Strategy.Version);
-        Assert.Equal(15, plan.AutoSelection.Strategy.TargetPeriodSeconds, 6);
+        Assert.Equal(XRoundTripCountMode.Auto, plan.XReciprocation.Mode);
         // 有效绘图时长与固定 X 基准同源：总时长比它只多开关光等待（TimeSpan 毫秒取整允许亚毫秒负差）。
         Assert.True(plan.EstimatedDuration.TotalSeconds >= plan.EffectiveDrawingSeconds - 5e-4);
     }
@@ -242,10 +235,8 @@ public class XRoundTripAutoSelectionTests
         var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), GenerousLimits);
 
         // 2850 mm → 基准约 28.5 秒 → 初选 2 次；宽松动态参数下无降速，选定初选值。
-        Assert.Equal(2, plan.AutoSelection!.InitialCandidate);
+        Assert.Null(plan.AutoSelection);
         Assert.Equal(2, plan.XReciprocation!.RoundTrips);
-        Assert.Equal(1, plan.AutoSelection.AttemptedCandidates);
-        Assert.True(plan.AutoSelection.BaselineSeconds > 20);
 
         // 最终计划真实包含对应数量的换向端点：p=k/4 全部显式存在。
         var xs = plan.Blocks.SelectMany(block => block.Commands).Where(command => command.Laser == LaserGate.On)
@@ -255,48 +246,36 @@ public class XRoundTripAutoSelectionTests
     }
 
     [Fact]
-    public void Excessive_slowdown_falls_back_to_fewer_round_trips()
+    public void Dynamic_limits_do_not_change_automatic_initial_round_trips_when_options_are_off()
     {
         var (planner, _) = CreatePlanner();
-        // X 速度上限 8 mm/s：N=2 的换向速度需求（≈11 mm/s）迫使同步降速至约 0.73（增时远超 20%）→
-        // 该候选可行但超预算被拒绝；N=1 的需求（≈5.5 mm/s）低于上限，无降速，增时 0 → 选定 1 次。
+        // 两个动态选项均关闭时，动态限制不会让自动模式改选更少次数。
         var limits = new AxisDynamicLimits(8, 5000, 180, 360, 180, 360);
         var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), limits);
 
-        Assert.Equal(2, plan.AutoSelection!.InitialCandidate);
-        Assert.Equal(1, plan.XReciprocation!.RoundTrips);
-        Assert.Equal(2, plan.AutoSelection.AttemptedCandidates);
-        var rejection = Assert.Single(plan.AutoSelection.RejectedCandidates);
-        Assert.Contains("2 次", rejection);
-        Assert.Contains("超过允许的 20%", rejection);
+        Assert.Null(plan.AutoSelection);
+        Assert.Equal(2, plan.XReciprocation!.RoundTrips);
         Assert.Equal(1.0, plan.XReciprocation.SpeedScale, 6);
     }
 
     [Fact]
-    public void Impossible_x_dynamic_limits_fail_with_a_candidate_summary()
+    public void Dynamic_limits_are_ignored_by_automatic_count_when_options_are_off()
     {
         var (planner, _) = CreatePlanner();
         var limits = new AxisDynamicLimits(575, 0.0001, 180, 360, 180, 360);
-        var error = Assert.Throws<PlanningException>(() =>
-            planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), limits));
-
-        Assert.Contains("自动往返次数选择失败", error.Message);
-        Assert.Contains("即使同步降速", error.Message);
-        Assert.Contains("X 轴", error.Message);
+        var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), limits);
+        Assert.Equal(2, plan.XReciprocation!.RoundTrips);
     }
 
     [Fact]
-    public void Auto_mode_requires_usable_x_dynamic_parameters_but_ignores_a_and_b()
+    public void Auto_mode_does_not_require_dynamic_parameters_when_options_are_off()
     {
         var (planner, _) = CreatePlanner();
-        var error = Assert.Throws<PlanningException>(() =>
-            planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), null));
-
-        Assert.Contains("无法取得 X 轴动态参数，不能完成自动次数选择", error.Message);
-        // X 参数不可用时仍阻断自动选择。
+        var without = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), null);
+        Assert.Equal(2, without.XReciprocation!.RoundTrips);
         var unusable = new AxisDynamicLimits(double.NaN, 1000, 180, 360, 180, 360);
-        Assert.Throws<PlanningException>(() =>
-            planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), unusable));
+        var withUnusableX = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), unusable);
+        Assert.Equal(2, withUnusableX.XReciprocation!.RoundTrips);
 
         // A/B 即使为不可用值，也不参与自动候选的动态核验或降速。
         var withUnusableAb = new AxisDynamicLimits(5000, 5000, 0, 0, 0, 0);
@@ -383,7 +362,8 @@ public class XRoundTripAutoSelectionTests
         var densePlan = planner.PlanContours([dense], Setup, Recipe, AutoSettings(), GenerousLimits);
 
         Assert.Equal(sparse.XReciprocation!.RoundTrips, densePlan.XReciprocation!.RoundTrips);
-        Assert.Equal(sparse.AutoSelection!.InitialCandidate, densePlan.AutoSelection!.InitialCandidate);
+        Assert.Null(sparse.AutoSelection);
+        Assert.Null(densePlan.AutoSelection);
     }
 
     [Fact]
@@ -431,7 +411,7 @@ public class XRoundTripAutoSelectionTests
         // 仅策略版本不同：选定次数一致，但计划哈希与快照中的版本必须不同。
         Assert.Equal(first.XReciprocation!.RoundTrips, bumped.XReciprocation!.RoundTrips);
         Assert.NotEqual(first.Hash, bumped.Hash);
-        Assert.Equal(2, bumped.AutoSelection!.Strategy.Version);
-        Assert.Equal(1, first.AutoSelection!.Strategy.Version);
+        Assert.Null(first.AutoSelection);
+        Assert.Null(bumped.AutoSelection);
     }
 }

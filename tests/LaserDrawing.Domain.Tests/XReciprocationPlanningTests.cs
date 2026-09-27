@@ -40,7 +40,7 @@ public class XReciprocationPlanningTests
 
         // 绘制首点的上一条命令是关光的轮廓起点：它在进度 p=0，X 恰为最小位置。
         var commands = AllCommands(plan);
-        Assert.Equal(50, commands[1].Target.X.Value, 6);
+        Assert.Equal(50, commands[0].Target.X.Value, 6);
         var xs = DrawingTargets(plan).Select(target => target.X.Value).ToArray();
         Assert.Equal(50, xs.Last(), 6);                  // 绘制终点回到最小位置（p=1）
         Assert.Equal(100, xs.Max(), 3);                  // 换向端点到达最大位置（p=0.5）
@@ -93,7 +93,7 @@ public class XReciprocationPlanningTests
 
         // 绘制命令的 X 分配：第一条轮廓从最小位置（p=0 的关光起点）开始，进度跨轮廓累计。
         var drawing = commands.Where(command => command.Laser == LaserGate.On).ToArray();
-        Assert.Equal(50, commands[1].Target.X.Value, 6);
+        Assert.Equal(50, commands[0].Target.X.Value, 6);
         Assert.Equal(50, drawing[^1].Target.X.Value, 6);
 
         // 轮廓间的关光空移保持当时 X：关光腿起点与终点的 X 相同。
@@ -103,8 +103,8 @@ public class XReciprocationPlanningTests
             Assert.Equal(commands[index - 1].Target.X.Value, commands[index].Target.X.Value, 6);
         }
 
-        // 待机腿仍是 (Xc, 0, 0)：开始与结束。
-        Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[0].Target);
+        // 开场直接到 X 往返首点，结束回待机。
+        Assert.Equal(50, commands[0].Target.X.Value, 6);
         Assert.Equal(new AxisPoint(new(75), new(0), new(0)), commands[^1].Target);
         Assert.True(commands[0].Laser == LaserGate.Off && commands[^1].Laser == LaserGate.Off);
     }
@@ -116,17 +116,11 @@ public class XReciprocationPlanningTests
         var plan = planner.Plan([new(new(-200), new(0)), new(new(400), new(0))], Setup, Recipe, Settings(1), null);
         var commands = AllCommands(plan);
 
-        // 开场去待机腿按 X 平移与纸面 1:1 取绘制速度，段首段尾零速。
+        // 开场直达首点按 X 平移与纸面 1:1 取待机动作速度，段首段尾零速。
         Assert.Equal(new SegmentSpeedProfile(Recipe.DrawingSpeedMmPerSecond, 0, 0),
             Assert.IsType<SegmentSpeedProfile>(commands[0].SpeedProfile));
 
-        // 定位腿与回待机腿的纸面几何已知：光点始终以绘制速度滑移（巡航速度=绘制速度×轴长/纸面长）。
-        var positioning = Assert.IsType<SegmentSpeedProfile>(commands[1].SpeedProfile);
-        var positioningAxis = Math.Sqrt(Math.Pow(commands[1].Target.X.Value - commands[0].Target.X.Value, 2) +
-            Math.Pow(commands[1].Target.A.Value, 2));
-        Assert.Equal(Recipe.DrawingSpeedMmPerSecond, positioning.CruiseSpeed / (positioningAxis / (Setup.CenterX.Value + 200)), 5);
-        Assert.Equal(0, positioning.StartSpeed);
-        Assert.Equal(0, positioning.EndSpeed);
+        Assert.Equal(LaserGate.On, commands[1].Laser);
 
         var returnLeg = Assert.IsType<SegmentSpeedProfile>(commands[^1].SpeedProfile);
         var returnAxis = Math.Sqrt(Math.Pow(commands[^2].Target.X.Value - Setup.CenterX.Value, 2) +
@@ -183,38 +177,37 @@ public class XReciprocationPlanningTests
     }
 
     [Fact]
-    public void Dynamic_limit_violation_slows_the_whole_plan_down_and_records_the_scale()
+    public void Dynamic_limits_do_not_change_plan_when_both_dynamic_options_are_off()
     {
         var (planner, _) = CreatePlanner();
         var points = new PaperPoint[] { new(new(-200), new(0)), new(new(400), new(0)) };
         var unrestricted = planner.Plan(points, Setup, Recipe, Settings(1), null);
 
-        // X 轴速度上限极小：同步整体降速，行程与往返次数不变，降速比例进入计划。
+        // 关闭两个选项时，极小的动态参数不触发旧的整图同步降速。
         var limits = new AxisDynamicLimits(1, 1000, 180, 360, 180, 360);
-        var slowed = planner.Plan(points, Setup, Recipe, Settings(1), limits);
+        var unchanged = planner.Plan(points, Setup, Recipe, Settings(1), limits);
 
-        Assert.True(slowed.XReciprocation!.SpeedScale < 0.5);
-        var xs = DrawingTargets(slowed).Select(target => target.X.Value).ToArray();
+        Assert.Equal(1, unchanged.XReciprocation!.SpeedScale);
+        var xs = DrawingTargets(unchanged).Select(target => target.X.Value).ToArray();
         Assert.Equal(100, xs.Max(), 3);
         Assert.Equal(50, xs.Last(), 6);
         Assert.All(xs, x => Assert.InRange(x, 50 - 1e-6, 100 + 1e-6));
-        Assert.True(slowed.EstimatedDuration > unrestricted.EstimatedDuration);
+        Assert.Equal(DrawingTargets(unrestricted), DrawingTargets(unchanged));
     }
 
     [Fact]
-    public void Impossible_dynamic_limits_fail_planning_with_a_named_axis()
+    public void Local_dynamic_slowdown_handles_tight_acceleration_without_global_scale()
     {
         var (planner, _) = CreatePlanner();
         var points = new PaperPoint[] { new(new(-200), new(0)), new(new(400), new(0)) };
-        // 加速度上限低到任何同步降速都无法满足换向曲率需求。
+        // 局部选项把受限亮光段的速度和 ACCEL 收紧，而不改 X 行程和全局配方速度。
         var limits = new AxisDynamicLimits(575, 0.0001, 180, 360, 180, 360);
 
-        var error = Assert.Throws<PlanningException>(() =>
-            planner.Plan(points, Setup, Recipe, Settings(3), limits));
-
-        Assert.Equal(PlanningFailureCategory.DynamicInfeasible, error.Category);
-        Assert.Contains("X 轴", error.Message);
-        Assert.Contains("降速", error.Message);
+        var plan = planner.Plan(points, Setup, Recipe, Settings(3) with { LocalDynamicSlowdown = true }, limits);
+        Assert.Equal(1, plan.XReciprocation!.SpeedScale);
+        Assert.NotNull(plan.LocalDynamicSlowdown);
+        Assert.Contains(plan.Blocks.SelectMany(block => block.Commands), command =>
+            command.Laser == LaserGate.On && command.SpeedProfile?.Acceleration is not null);
     }
 
     [Fact]

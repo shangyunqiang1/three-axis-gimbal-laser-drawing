@@ -224,8 +224,8 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(161, viewModel.Operator.ActualTrajectoryPointCount);
         Assert.Contains("轮廓顶点 10", viewModel.Operator.DrawingSize);
         Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
-        // 160 个绘制段加上开场去待机、轮廓定位、收尾回待机三条带速度规划的空移腿。
-        Assert.Contains("SP 前瞻 163 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
+        // 160 个绘制段加上开场直达首点、收尾回待机两条带速度规划的空移腿。
+        Assert.Contains("SP 前瞻 162 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 
@@ -271,7 +271,7 @@ public sealed class MainWindowViewModelTests
             viewModel.Engineer.SelectEngineerTabCommand.Execute(tab);
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
             // and 激光控制 lists TTL output, polarity, gate delays, readback and manual output.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 9, _ => 4 };
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" => 0, "激光控制" => 5, "工艺配方" => 10, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 

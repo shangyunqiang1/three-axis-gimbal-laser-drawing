@@ -813,6 +813,20 @@ public sealed class MainWindowRenderingTests
                     Assert.True(vm.Operator.PrioritizeDrawingSpeed);
                     toggle.IsChecked = false;
                     Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    var localSlowdown = Descendants(root).OfType<CheckBox>().Single(box =>
+                        AutomationProperties.GetAutomationId(box) == "LocalDynamicSlowdownToggle");
+                    Assert.True(localSlowdown.IsEnabled);
+                    Assert.False(localSlowdown.IsChecked);
+                    localSlowdown.IsChecked = true;
+                    Assert.True(vm.Operator.LocalDynamicSlowdown);
+                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    toggle.IsChecked = true;
+                    Assert.True(vm.Operator.LocalDynamicSlowdown);
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    localSlowdown.IsChecked = false;
+                    Assert.False(vm.Operator.LocalDynamicSlowdown);
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    toggle.IsChecked = false;
                     var corner = Descendants(root).OfType<CheckBox>().Single(box => AutomationProperties.GetAutomationId(box) == "CornerFidelityToggle");
                     Assert.True(corner.IsEnabled);
                     Assert.False(corner.IsChecked);

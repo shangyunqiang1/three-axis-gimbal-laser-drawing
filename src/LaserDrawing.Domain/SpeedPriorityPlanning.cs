@@ -12,7 +12,7 @@ public sealed partial class TrajectoryPlanner
     {
         token.ThrowIfCancellationRequested();
         if (limits is not { IsUsable: true })
-            throw new PlanningException("绘图速度优先需要可用的 X/A/B 速度与加速度参数，请刷新设备参数。",
+            throw new PlanningException("X 往返优化需要可用的 X/A/B 速度与加速度参数，请刷新设备参数。",
                 PlanningFailureCategory.InvalidInput);
         var errors = setup.Validate().Concat(recipe.Validate())
             .Concat(requested.Enabled ? requested.Validate() : []).ToArray();
@@ -30,35 +30,44 @@ public sealed partial class TrajectoryPlanner
         var min = requested.Enabled ? requested.MinX.Value : setup.CenterX.Value;
         var max = requested.Enabled ? requested.MaxX.Value : setup.CenterX.Value;
         var canonical = RemoveCollinearPoints(contours, token);
-        var (plan, info) = DrawingSpeedPrioritySelector.Select(min, max, initial, (lo, hi, count, scale) =>
+        var (plan, info) = DrawingSpeedPrioritySelector.Select(min, max, initial, (lo, hi, count, _) =>
         {
             var settings = requested with
             {
                 Enabled = true, MinX = new(lo), MaxX = new(hi), RoundTrips = Math.Max(1, count),
                 CountMode = XRoundTripCountMode.Manual, AutoStrategy = null, AllowStationaryCandidate = count == 0
             };
-            // 时间伸缩：速度 ×k、加速度 ×k²，保持原纸面拐角模型且确实可降低角加速度。
-            // 曲线速度、空走速度与待机动作速度同样按 k 缩放；null（沿用下级速度）保持 null，
-            // 由缩放后的下级速度兜底。
-            var adjusted = recipe with
+            // 选项一只改变 X 次数/行程。若所有候选都超限，只有在选项二开启时才允许固定 X 的
+            // 局部动态限速；绝不按比例缩放整张图、空走或待机速度。
+            if (count == 0 && requested.LocalDynamicSlowdown)
             {
-                DrawingSpeedMmPerSecond = recipe.DrawingSpeedMmPerSecond * scale,
-                CurveSpeedMmPerSecond = recipe.CurveSpeedMmPerSecond is { } curveSpeed ? curveSpeed * scale : null,
-                RapidSpeedMmPerSecond = recipe.RapidSpeedMmPerSecond is { } rapidSpeed ? rapidSpeed * scale : null,
-                StandbySpeedMmPerSecond = recipe.StandbySpeedMmPerSecond is { } standbySpeed ? standbySpeed * scale : null,
-                CornerAccelerationMmPerSecondSquared = recipe.CornerAccelerationMmPerSecondSquared * scale * scale,
-                CurveCentripetalAccelerationMmPerSecondSquared =
-                    recipe.EffectiveCurveCentripetalAccelerationMmPerSecondSquared * scale * scale
-            };
-            ValidatePriorityDynamics(canonical, setup, adjusted, settings, specified, limits, token);
-            // 完整几何、投影容差、软限位、缓冲编译仍用用户的精度参数；不启用旧 X 整图降速路径。
-            // 动态核验已单独完成，这里不把 limits 当作同步降速输入，只作为估时基准传入。
-            return PlanReciprocated(contours, setup, adjusted, settings, null, token, estimationLimits: limits);
+                try
+                {
+                    ValidatePriorityDynamics(canonical, setup, recipe, settings, specified, limits, token);
+                    return PlanReciprocated(contours, setup, recipe, settings with { LocalDynamicSlowdown = false }, null,
+                        token, estimationLimits: limits);
+                }
+                catch (PlanningException error) when (error.Category == PlanningFailureCategory.DynamicInfeasible)
+                {
+                    // 选项一已穷尽到固定 X；现在才进入选项二的局部限速，且仅作用于亮光绘制段。
+                    return PlanReciprocated(contours, setup, recipe, settings with { LocalDynamicSlowdown = true }, limits,
+                        token, estimationLimits: limits);
+                }
+            }
+            ValidatePriorityDynamics(canonical, setup, recipe, settings, specified, limits, token);
+            return PlanReciprocated(contours, setup, recipe, settings with { LocalDynamicSlowdown = false }, null,
+                token, estimationLimits: limits);
         }, token);
+        if (plan.LocalDynamicSlowdown is { } local)
+            info = info with
+            {
+                Reason = $"绘图速度优先已将 X 固定在 {info.ActualMinX:F2} mm；" +
+                    $"固定 X 后仍有动态超限，{local.Reason}"
+            };
         // 身份只包含数值策略结果；中文提示的数字格式会随区域设置改变，不应改变计划身份。
         var material = JsonSerializer.Serialize(new
         {
-            plan.Hash, Requested = requested, Recipe = recipe, Limits = limits, Version = 1,
+            plan.Hash, Requested = requested, Recipe = recipe, Limits = limits, Version = 2,
             info.RequestedRoundTrips, info.ActualMinX, info.ActualMaxX, info.ActualRoundTrips, info.SpeedScale
         });
         return plan with
@@ -152,6 +161,14 @@ public sealed partial class TrajectoryPlanner
             }
             Check("A", recipe.CornerAccelerationMmPerSecondSquared * Math.Abs(aSlope) + aCurve, limits.AAccelDegreesPerSecondSquared);
             Check("B", recipe.CornerAccelerationMmPerSecondSquared * Math.Abs(bSlope) + bCurve, limits.BAccelDegreesPerSecondSquared);
+
+            // 选项一不下发逐段 ACCEL；控制器会按当前 BASE=X 的实际 ACCEL 成形，而非按配方转角
+            // 加速度。因此候选核验必须额外覆盖该真实向量加速度，避免“配方较慢、控制器实际较快”虚通过。
+            var vectorAcceleration = limits.XAccelMmPerSecondSquared;
+            Check("A", vectorAcceleration * Math.Abs(s.EndAxes.A.Value - s.StartAxes.A.Value) / s.AxisLength + aCurve,
+                limits.AAccelDegreesPerSecondSquared);
+            Check("B", vectorAcceleration * Math.Abs(s.EndAxes.B.Value - s.StartAxes.B.Value) / s.AxisLength + bCurve,
+                limits.BAccelDegreesPerSecondSquared);
         }
         if (violations.Count > 0)
             throw new PlanningException("动态核验未通过：" + string.Join("；", violations.GroupBy(v => v.Axis).Select(g =>

@@ -50,7 +50,10 @@ public class CornerFidelityTests
     [InlineData(true, true, true)]
     public void Star_stops_only_at_corners(bool reciprocate, bool priority, bool auto = false)
     {
-        var settings = (auto ? AutoSettings() : ManualSettings()) with { Enabled = reciprocate, PrioritizeDrawingSpeed = priority };
+        var settings = (auto ? AutoSettings() : ManualSettings()) with
+        {
+            Enabled = reciprocate, PrioritizeDrawingSpeed = priority, LocalDynamicSlowdown = priority
+        };
         var original = CreatePlanner().Plan(Star(), Setup, BaseRecipe, settings, DynamicLimits);
         var recipe = BaseRecipe with { PreserveCorners = true };
         var plan = CreatePlanner().Plan(Star(), Setup, recipe, settings, DynamicLimits);

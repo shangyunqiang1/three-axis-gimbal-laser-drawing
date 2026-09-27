@@ -54,6 +54,7 @@ public sealed class ZMotionNative : IZMotionNative
     public int MoveDelay(IntPtr handle, int axis, int timeMs) => NativeMoveDelay(handle, axis, timeMs);
     public int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbs(handle, axisCount, axes, positions);
     public int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions) => NativeMoveAbsSp(handle, axisCount, axes, positions);
+    public int MovePara(IntPtr handle, uint baseAxis, string parameterName, uint axis, float value) => NativeMovePara(handle, baseAxis, parameterName, axis, value);
     public int SetMerge(IntPtr handle, int axis, int value) => NativeSetMerge(handle, axis, value);
     public int SetForceSpeed(IntPtr handle, int axis, float value) => NativeSetForceSpeed(handle, axis, value);
     public int SetStartMoveSpeed(IntPtr handle, int axis, float value) => NativeSetStartMoveSpeed(handle, axis, value);
@@ -125,6 +126,8 @@ public sealed class ZMotionNative : IZMotionNative
     private static extern int NativeMoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MoveAbsSp", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeMoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions);
+    [DllImport(LibraryName, EntryPoint = "ZAux_Direct_MovePara", CharSet = CharSet.Ansi, CallingConvention = CallingConvention.StdCall)]
+    private static extern int NativeMovePara(IntPtr handle, uint baseAxis, string parameterName, uint axis, float value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetMerge", CallingConvention = CallingConvention.StdCall)]
     private static extern int NativeSetMerge(IntPtr handle, int axis, int value);
     [DllImport(LibraryName, EntryPoint = "ZAux_Direct_SetForceSpeed", CallingConvention = CallingConvention.StdCall)]

@@ -123,8 +123,13 @@ public sealed record XReciprocationSettings(
     XRoundTripCountMode CountMode = XRoundTripCountMode.Manual,
     XRoundTripAutoStrategy? AutoStrategy = null)
 {
-    /// <summary>工程师选项：先减少次数与行程保持纸面速度，最后才允许固定 X 降速。</summary>
+    /// <summary>工程师选项：轴动态超限时先减少 X 往返次数，再缩短 X 行程；不会改变配方速度。</summary>
     public bool PrioritizeDrawingSpeed { get; init; }
+    /// <summary>
+    /// 工程师选项：仅对超出 X/A/B 动态能力的亮光绘制段生成局部速度与加速度上限。
+    /// 空走、待机与其它未受限绘制段保持各自配方速度。该选项需要完整的三轴动态参数。
+    /// </summary>
+    public bool LocalDynamicSlowdown { get; init; }
     // 仅允许规划器生成零行程候选；操作员输入仍要求最小位置小于最大位置。
     internal bool AllowStationaryCandidate { get; init; }
 
@@ -162,7 +167,7 @@ public sealed record XReciprocationSettings(
     /// <summary>
     /// 余弦往返曲线：X(p) = Xmin + (Xmax−Xmin)/2 × [1−cos(2πN·p)]，p 为整张图累计绘制长度的进度。
     /// 端点关于进度的一阶导数为零，所以换向处 X 时间速度自然过零；该曲线只是位置分配，
-    /// 时间域 X 速度与加速度由规划器核验，A/B 动态核验暂不参与规划降速。
+    /// 时间域 X/A/B 的动态核验和可选局部限速由规划器完成。
     /// </summary>
     public double XAt(double progress) =>
         MinX.Value + (MaxX.Value - MinX.Value) / 2 * (1 - Math.Cos(2 * Math.PI * RoundTrips * progress));
@@ -218,8 +223,10 @@ public sealed record Recipe(
     /// </summary>
     public double? RapidSpeedMmPerSecond { get; init; }
     public double EffectiveRapidSpeedMmPerSecond => RapidSpeedMmPerSecond ?? DrawingSpeedMmPerSecond;
+    /// <summary>轮廓间空走末段的纸面过渡距离；按后续绘制速度接近起点。0 关闭，旧配方默认 5 mm。</summary>
+    public double RapidApproachDistanceMm { get; init; } = 5.0;
     /// <summary>
-    /// 待机动作速度（纸面 mm/s）：计划内开场去待机与收尾回待机的关激光空移腿，以及操作员
+    /// 待机动作速度（纸面 mm/s）：计划内开场直达首点与收尾回待机的关激光空移腿，以及操作员
     /// 「到待机位置 / 到打包位置」定位的行驶速度。null 沿用空走速度（再回退绘制速度），兼容旧配方。
     /// </summary>
     public double? StandbySpeedMmPerSecond { get; init; }
@@ -238,6 +245,7 @@ public sealed record Recipe(
             (!double.IsFinite(curveAcceleration) || curveAcceleration <= 0)) ||
         (CurveSpeedMmPerSecond is double curveSpeed && (!double.IsFinite(curveSpeed) || curveSpeed <= 0)) ||
         (RapidSpeedMmPerSecond is double rapidSpeed && (!double.IsFinite(rapidSpeed) || rapidSpeed <= 0)) ||
+        !double.IsFinite(RapidApproachDistanceMm) || RapidApproachDistanceMm < 0 ||
         (StandbySpeedMmPerSecond is double standbySpeed && (!double.IsFinite(standbySpeed) || standbySpeed <= 0)) ||
         !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
         LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs

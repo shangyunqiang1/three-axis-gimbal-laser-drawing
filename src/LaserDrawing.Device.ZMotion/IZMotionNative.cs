@@ -24,6 +24,7 @@ public interface IZMotionNative
     int MoveDelay(IntPtr handle, int axis, int timeMs);
     int MoveAbs(IntPtr handle, int axisCount, int[] axes, float[] positions);
     int MoveAbsSp(IntPtr handle, int axisCount, int[] axes, float[] positions);
+    int MovePara(IntPtr handle, uint baseAxis, string parameterName, uint axis, float value);
     int SetMerge(IntPtr handle, int axis, int value);
     int SetForceSpeed(IntPtr handle, int axis, float value);
     int SetStartMoveSpeed(IntPtr handle, int axis, float value);
