@@ -17,7 +17,8 @@ public class RecipeSpeedFieldsTests
         coordinator.ConnectAsync(CancellationToken.None).Wait();
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
-            recipeConfigurationStore: store).Operator;
+            // 未显式传入配方文件的用例使用规划基线：内置配方现在是现场设定，会改变轨迹点数与时长。
+            recipeConfigurationStore: store ?? TestLimits.PlanningBaselineStore()).Operator;
         viewModel.XReciprocationEnabled = false; // 锁定固定 X 规划路径的既有行为。
         return (coordinator, controller, viewModel);
     }
@@ -28,9 +29,7 @@ public class RecipeSpeedFieldsTests
         // 旧 recipes.json 没有 CurveSpeed/RapidSpeed/StandbySpeed 字段：加载后按回退链显示，保持旧行为。
         var legacy = new RecipeConfiguration(1, "演示",
         [
-            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00"),
-            new RecipeCard("精细", "precision-v1", "80.00", "0.10", "500.00"),
-            new RecipeCard("快速", "fast-v1", "180.00", "0.35", "1000.00")
+            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00")
         ]);
         var path = System.IO.Path.GetFullPath("recipes-speed-test.json");
         var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(legacy)));
@@ -53,23 +52,12 @@ public class RecipeSpeedFieldsTests
         Assert.Equal(300, vm.CurrentRecipe.RapidSpeedMmPerSecond);
         Assert.Equal(150, vm.CurrentRecipe.StandbySpeedMmPerSecond);
         Assert.Equal(12.5, vm.CurrentRecipe.RapidApproachDistanceMm);
-        vm.SelectRecipeCommand.Execute("精细");
-        Assert.Equal("80.00", vm.CurveSpeed);
-        Assert.Equal(80, vm.CurrentRecipe.RapidSpeedMmPerSecond);
-        Assert.Equal(80, vm.CurrentRecipe.StandbySpeedMmPerSecond);
-        Assert.Equal("5.00", vm.RapidApproachDistance);
-        vm.SelectRecipeCommand.Execute("演示");
-        Assert.Equal("40.00", vm.CurveSpeed);
-        Assert.Equal("300.00", vm.RapidSpeed);
-        Assert.Equal("150.00", vm.StandbySpeed);
-        Assert.Equal("12.50", vm.RapidApproachDistance);
 
         store.Save(vm.CreateRecipeConfiguration());
         Assert.Equal("40.00", store.Load().Recipes.Single(recipe => recipe.Name == "演示").CurveSpeed);
         Assert.Equal("300.00", store.Load().Recipes.Single(recipe => recipe.Name == "演示").RapidSpeed);
         Assert.Equal("150.00", store.Load().Recipes.Single(recipe => recipe.Name == "演示").StandbySpeed);
         Assert.Equal("12.50", store.Load().Recipes.Single(recipe => recipe.Name == "演示").RapidApproachDistance);
-        Assert.Equal("80.00", store.Load().Recipes.Single(recipe => recipe.Name == "精细").CurveSpeed);
 
         vm.StandbySpeed = "0";
         Assert.Throws<InvalidOperationException>(() => vm.CreateRecipeConfiguration());

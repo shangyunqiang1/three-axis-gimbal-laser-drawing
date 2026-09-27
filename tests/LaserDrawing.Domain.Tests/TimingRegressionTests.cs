@@ -136,7 +136,7 @@ public class TimingRegressionTests
     [InlineData(0)]
     [InlineData(0.0001)]
     [InlineData(double.NaN)]
-    public void A_and_b_limits_do_not_change_or_bypass_x_slowdown(double abLimit)
+    public void A_and_b_limits_do_not_change_commands_or_estimation_when_options_are_off(double abLimit)
     {
         var planner = CreateLongPlanner();
         var line = new[] { new PaperPoint(new(-200), new(0)), new PaperPoint(new(400), new(0)) };
@@ -147,7 +147,7 @@ public class TimingRegressionTests
         var expected = planner.Plan(line, LongSetup, BaseRecipe, settings, xOnly);
         var withUnusableAb = planner.Plan(line, LongSetup, BaseRecipe, settings, unusableAb);
 
-        Assert.True(expected.XReciprocation!.SpeedScale < 1);
+        Assert.Equal(1, expected.XReciprocation!.SpeedScale);
         Assert.Equal(expected.XReciprocation.SpeedScale, withUnusableAb.XReciprocation!.SpeedScale, 8);
         Assert.Equal(expected.EffectiveDrawingSeconds, withUnusableAb.EffectiveDrawingSeconds, 8);
         Assert.Equal(expected.EstimatedDuration, withUnusableAb.EstimatedDuration);

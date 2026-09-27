@@ -10,10 +10,18 @@ namespace LaserDrawing.Application.Tests;
 public class SegmentLengthTests
 {
     [Fact]
-    public async Task Length_is_loaded_from_legacy_recipes_saved_switched_and_invalidates_precheck()
+    public async Task Length_is_loaded_from_legacy_recipes_saved_and_invalidates_precheck()
     {
-        var json = JsonSerializer.Serialize(RecipeConfiguration.Default);
-        json = json.Replace(",\"MaxSegmentLength\":\"5.00\"", "");
+        // 旧 recipes.json 没有 MaxSegmentLength 字段和三个绘图选项字段：载入时分别按 RecipeCard 的
+        // 默认值 5.00 与 false 补齐。本用例只验证最大线段长度的加载、保存与失效，故关掉绘图选项。
+        var legacy = RecipeConfiguration.Default with
+        {
+            Recipes = [RecipeConfiguration.Default.Recipes[0] with { MaxSegmentLength = "5.00" }],
+            PrioritizeDrawingSpeed = false,
+            PreserveCorners = false,
+            LocalDynamicSlowdown = false
+        };
+        var json = JsonSerializer.Serialize(legacy).Replace(",\"MaxSegmentLength\":\"5.00\"", "");
         var path = System.IO.Path.GetFullPath("recipes-test.json");
         var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, json));
         Assert.All(store.Load().Recipes, recipe => Assert.Equal("5.00", recipe.MaxSegmentLength));
@@ -30,10 +38,6 @@ public class SegmentLengthTests
         vm.MaxSegmentLength = "4.00";
         Assert.False(vm.CanStart);
         Assert.Null(vm.ActualTrajectoryPointCount);
-        vm.SelectRecipeCommand.Execute("精细");
-        Assert.Equal("5.00", vm.MaxSegmentLength);
-        vm.SelectRecipeCommand.Execute("演示");
-        Assert.Equal("4.00", vm.MaxSegmentLength);
         store.Save(vm.CreateRecipeConfiguration());
         Assert.Equal("4.00", store.Load().Recipes.Single(r => r.Name == "演示").MaxSegmentLength);
         vm.MaxSegmentLength = "0";

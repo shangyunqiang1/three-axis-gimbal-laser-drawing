@@ -657,6 +657,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             var axes = new[] { _options.XAxis, _options.AAxis, _options.BAxis };
             Check("ZAux_Direct_SetMerge", _native.SetMerge(_handle, axes[0], 1));
             var currentGate = LaserGate.Off;
+            float? activeAcceleration = null;
             foreach (var command in block.Commands)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -671,31 +672,42 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
 
                 var target = command.Target;
                 var positions = new[] { (float)target.X.Value, (float)target.A.Value, (float)target.B.Value };
-                if (command.SpeedProfile is { } speed)
+                var requestedAcceleration = command.SpeedProfile?.Acceleration is { } acceleration
+                    ? ToPositiveFiniteFloat(acceleration, "SP 局部加速度") : (float?)null;
+                if (requestedAcceleration != activeAcceleration)
                 {
-                    if (speed.Acceleration is { } requestedAcceleration)
+                    if (requestedAcceleration is { } limitedAcceleration)
                     {
                         CaptureAccelerationBaselineUnsafe();
-                        var limitedAcceleration = ToPositiveFiniteFloat(requestedAcceleration, "SP 局部加速度");
                         _accelerationRestorePending = true;
                         Check("ZAux_Direct_MovePara(ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], limitedAcceleration));
                         Check("ZAux_Direct_MovePara(DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], limitedAcceleration));
                     }
-                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
-                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
-                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
-                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
-                    if (speed.Acceleration is not null)
+                    else
                     {
                         var baseline = _streamingAccelerationBaseline!.Value;
                         Check("ZAux_Direct_MovePara(restore ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], baseline.Accel));
                         Check("ZAux_Direct_MovePara(restore DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], baseline.Decel));
                     }
+                    activeAcceleration = requestedAcceleration;
+                }
+                if (command.SpeedProfile is { } speed)
+                {
+                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
+                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
+                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
+                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
                 }
                 else
                 {
                     Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, positions));
                 }
+            }
+            if (activeAcceleration is not null)
+            {
+                var baseline = _streamingAccelerationBaseline!.Value;
+                Check("ZAux_Direct_MovePara(restore ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], baseline.Accel));
+                Check("ZAux_Direct_MovePara(restore DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], baseline.Decel));
             }
         }
         catch

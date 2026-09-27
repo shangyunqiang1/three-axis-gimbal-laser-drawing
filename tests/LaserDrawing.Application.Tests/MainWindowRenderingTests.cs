@@ -655,11 +655,16 @@ public sealed class MainWindowRenderingTests
                         Assert.False(singleExpander.IsExpanded);
                         singleExpander.IsExpanded = true;
                         root.UpdateLayout();
-                        foreach (var caption in new[] { "开始本次演示", "暂停当前作业" })
+                        foreach (var caption in new[] { "开始本次演示", "停止演示" })
                         {
                             var folded = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == caption);
                             Assert.True(folded.ActualHeight <= 34, $"{caption} 应缩小，实际 {folded.ActualHeight:F0}（{width}x{height}）");
                         }
+                        // 停止演示接管原“暂停当前作业”：绑到停止命令，且空闲时禁用并说明原因。
+                        var stopDemo = Descendants(root).OfType<Button>().Single(button => button.Content?.ToString() == "停止演示");
+                        Assert.Same(vm.Operator.StopCommand, stopDemo.Command);
+                        Assert.False(stopDemo.IsEnabled, "空闲时“停止演示”应禁用");
+                        Assert.Equal("当前没有正在执行的演示。", stopDemo.ToolTip?.ToString());
                         singleExpander.IsExpanded = false;
                         root.UpdateLayout();
 
@@ -808,28 +813,33 @@ public sealed class MainWindowRenderingTests
                     var toggle = Descendants(root).OfType<CheckBox>().Single(box =>
                         AutomationProperties.GetAutomationId(box) == "DrawingSpeedPriorityToggle");
                     Assert.True(toggle.IsEnabled);
-                    Assert.False(toggle.IsChecked);
-                    toggle.IsChecked = true;
-                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    // 内置配方默认开启轴动态限制优化；取消勾选同样要立刻作用到规划输入。
+                    Assert.True(toggle.IsChecked);
                     toggle.IsChecked = false;
                     Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    toggle.IsChecked = true;
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
                     var localSlowdown = Descendants(root).OfType<CheckBox>().Single(box =>
                         AutomationProperties.GetAutomationId(box) == "LocalDynamicSlowdownToggle");
                     Assert.True(localSlowdown.IsEnabled);
-                    Assert.False(localSlowdown.IsChecked);
-                    localSlowdown.IsChecked = true;
-                    Assert.True(vm.Operator.LocalDynamicSlowdown);
-                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
-                    toggle.IsChecked = true;
-                    Assert.True(vm.Operator.LocalDynamicSlowdown);
-                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    Assert.True(localSlowdown.IsChecked);
                     localSlowdown.IsChecked = false;
                     Assert.False(vm.Operator.LocalDynamicSlowdown);
                     Assert.True(vm.Operator.PrioritizeDrawingSpeed);
+                    // 两项互相独立：关掉一项不影响另一项。
                     toggle.IsChecked = false;
+                    Assert.False(vm.Operator.PrioritizeDrawingSpeed);
+                    Assert.False(vm.Operator.LocalDynamicSlowdown);
+                    localSlowdown.IsChecked = true;
+                    toggle.IsChecked = true;
+                    Assert.True(vm.Operator.LocalDynamicSlowdown);
+                    Assert.True(vm.Operator.PrioritizeDrawingSpeed);
                     var corner = Descendants(root).OfType<CheckBox>().Single(box => AutomationProperties.GetAutomationId(box) == "CornerFidelityToggle");
                     Assert.True(corner.IsEnabled);
-                    Assert.False(corner.IsChecked);
+                    Assert.True(corner.IsChecked);
+                    Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
+                    corner.IsChecked = false;
+                    Assert.False(vm.Operator.CurrentRecipe.PreserveCorners);
                     corner.IsChecked = true;
                     Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
                     var curveAcceleration = Descendants(root).OfType<TextBox>().Single(box =>
@@ -981,21 +991,12 @@ public sealed class MainWindowRenderingTests
                 // The travel budget is on the page, so the operator sees the limit the press will honour.
                 Assert.Contains(Descendants(workspace).OfType<TextBlock>(), text => text.Text.Contains("点动最大步进"));
 
-                // The per-axis JOG direction mapping and its save live below the controls, so the state the operator
-                // must read before pressing never competes with the buttons for room.
-                var directions = Descendants(workspace).OfType<CheckBox>().ToArray();
-                Assert.Equal(
-                    ["X 轴 JOG+ 取反", "A 轴 JOG+ 取反", "B 轴 JOG+ 取反"],
-                    directions.Select(box => box.Content?.ToString() ?? ""));
-                Assert.All(directions, box => Assert.True(
-                    box.TransformToAncestor(workspace).Transform(new Point()).Y >= axisControlsBottom,
-                    "the jog direction controls must sit below the axis controls"));
-                var saveDirection = buttons.Single(button => button.Content?.ToString() == "保存点动方向");
-                Assert.True(
-                    saveDirection.TransformToAncestor(workspace).Transform(new Point()).Y >= axisControlsBottom,
-                    "the save of the jog direction must sit below the axis controls");
-                var directionCaption = Descendants(workspace).OfType<TextBlock>().Single(text => text.Text.Contains("点动方向（JOG+）"));
-                Assert.Contains("坐标增大", directionCaption.Text);
+                // 点动方向设置不再显示在页面上：勾选项、保存按钮与说明文字已撤下，
+                // 映射仍由 machine.json 配置并照常作用于按住点动。
+                Assert.DoesNotContain(Descendants(workspace).OfType<CheckBox>(),
+                    box => (box.Content?.ToString() ?? "").EndsWith("JOG+ 取反"));
+                Assert.DoesNotContain(buttons, button => button.Content?.ToString() == "保存点动方向");
+                Assert.DoesNotContain(Descendants(workspace).OfType<TextBlock>(), text => text.Text.Contains("点动方向（JOG+）"));
 
                 window.Close();
                 controller.DisposeAsync().AsTask().GetAwaiter().GetResult();
@@ -1101,12 +1102,10 @@ public sealed class MainWindowRenderingTests
                 var beforeY = xJog.TransformToAncestor(workspace).Transform(new Point()).Y;
                 var axisControlsBottom = axisControls.TransformToAncestor(workspace).TransformBounds(new Rect(axisControls.RenderSize)).Bottom;
 
-                // The direction mapping is editable on this page, which is the point of putting it here: ticking the
-                // box, saving, and the caption the operator reads next to the buttons must agree on the same axis.
-                var box = Descendants(workspace).OfType<CheckBox>().Single(item => item.Content?.ToString() == "X 轴 JOG+ 取反");
-                Assert.True(box.IsEnabled);
-                Assert.False(box.IsChecked);
-                box.IsChecked = true;
+                // 点动方向映射不再显示在页面上：直接修改配置草稿并保存，持久化结果与按住点动
+                // 实际执行的方向仍然一致（X 轴草稿即 Axes[0]，与原页面勾选项绑定一致）。
+                Assert.False(vm.ConfigurationEditor.Draft.Axes[0].JogDirectionInverted);
+                vm.ConfigurationEditor.Draft.Axes[0].JogDirectionInverted = true;
                 ((AsyncCommand)vm.ConfigurationEditor.SaveJogDirectionsCommand).ExecuteAsync(null).GetAwaiter().GetResult();
                 Assert.Contains("X 轴 取反（坐标减小）", vm.Engineer.JogDirectionText);
                 Assert.True(ZMotionOptions.Parse(store.Contents).Engineering!.X!.Jog!.InvertDirection);

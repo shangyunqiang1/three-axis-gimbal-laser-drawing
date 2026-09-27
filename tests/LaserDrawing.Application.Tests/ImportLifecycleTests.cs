@@ -87,7 +87,8 @@ public sealed class ImportLifecycleTests
     }
 
     private static MainWindowViewModel Create(JobCoordinator coordinator, IArtworkImporter importer) =>
-        new(coordinator, importer, new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
+        new(coordinator, importer, new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore());
     private static ArtworkDocument Document(string name) => new(name, [[new(new(0), new(0)), new(new(1), new(1))]], []);
 
     private sealed record Request(CancellationToken Token, TaskCompletionSource<ArtworkDocument> Result);

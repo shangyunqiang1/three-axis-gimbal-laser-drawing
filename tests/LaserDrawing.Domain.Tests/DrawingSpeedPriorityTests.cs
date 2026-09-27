@@ -79,8 +79,10 @@ public class DrawingSpeedPriorityTests
     public void X_limits_reduce_count_then_range_without_slowing_the_drawing(double xSpeed, double min, double max)
     {
         var planner = Planner();
-        var original = planner.Plan(Line, Setup, Recipe, Settings, Limits);
-        var selected = planner.Plan(Line, Setup, Recipe, Settings, Limits with { XSpeedMmPerSecond = xSpeed });
+        // Isolate X selection from independent A/B execution-acceleration restrictions.
+        var limits = Limits with { AAccelDegreesPerSecondSquared = 10000, BAccelDegreesPerSecondSquared = 10000 };
+        var original = planner.Plan(Line, Setup, Recipe, Settings, limits);
+        var selected = planner.Plan(Line, Setup, Recipe, Settings, limits with { XSpeedMmPerSecond = xSpeed });
         var info = Assert.IsType<DrawingSpeedPriorityInfo>(selected.DrawingSpeedPriority);
         Assert.Equal(1, info.ActualRoundTrips);
         Assert.Equal(min, info.ActualMinX);
@@ -103,20 +105,22 @@ public class DrawingSpeedPriorityTests
         Assert.Equal(0, info.ActualRoundTrips);
         Assert.Equal(75, info.ActualMinX);
         Assert.Equal(75, info.ActualMaxX);
-        Assert.InRange(info.SpeedScale, .01, .1);
+        Assert.Equal(1, info.SpeedScale);
+        Assert.True(plan.LocalDynamicSlowdown!.LimitedSegmentCount > 0);
         Assert.All(plan.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On),
             c => Assert.Equal(75, c.Target.X.Value, 7));
-        Assert.Contains("A/B", info.Reason);
-        Assert.Contains("降低", info.Reason);
+        Assert.Contains("动态超限", info.Reason);
+        Assert.All(plan.Blocks.SelectMany(b => b.Commands).Where(c => c.Laser == LaserGate.On),
+            c => Assert.InRange(c.SpeedProfile!.CruiseSpeed, 0, .101));
     }
 
     [Fact]
-    public void Priority_requires_all_axis_parameters_but_off_retains_legacy_x_only_behavior()
+    public void Dynamic_options_require_all_axis_parameters_but_both_off_ignore_them()
     {
         var limits = Limits with { AAccelDegreesPerSecondSquared = 0 };
         var planner = Planner();
         Assert.Throws<PlanningException>(() => planner.Plan(Line, Setup, Recipe, Settings, limits));
-        var plan = planner.Plan(Line, Setup, Recipe, Settings with { PrioritizeDrawingSpeed = false }, limits);
+        var plan = planner.Plan(Line, Setup, Recipe, Settings with { PrioritizeDrawingSpeed = false, LocalDynamicSlowdown = false }, limits);
         Assert.Null(plan.DrawingSpeedPriority);
         Assert.Equal(3, plan.XReciprocation!.RoundTrips);
     }
@@ -133,7 +137,9 @@ public class DrawingSpeedPriorityTests
         var info = Assert.IsType<DrawingSpeedPriorityInfo>(plan.DrawingSpeedPriority);
         Assert.Equal(0, info.ActualRoundTrips);
         Assert.Equal(info.ActualMinX, info.ActualMaxX);
-        Assert.InRange(info.SpeedScale, .01, .5);
+        Assert.Equal(1, info.SpeedScale);
+        Assert.True(plan.LocalDynamicSlowdown!.LimitedSegmentCount > 0);
+        Assert.Contains(plan.Blocks.SelectMany(b => b.Commands), c => c.Laser == LaserGate.On && c.SpeedProfile?.Acceleration < 1);
     }
 
     [Fact]
@@ -154,11 +160,11 @@ public class DrawingSpeedPriorityTests
         var fine = planner.Plan(star, setup, recipe with { MaxSegmentLengthMm = 1 }, settings, Limits);
         Assert.Equal(161, coarse.ExecutionPointCount);
         Assert.Equal(1281, fine.ExecutionPointCount);
-        Assert.Equal(coarse.DrawingSpeedPriority, fine.DrawingSpeedPriority);
+        Assert.Equal(coarse.DrawingSpeedPriority! with { Reason = "" }, fine.DrawingSpeedPriority! with { Reason = "" });
         // 控制器动力学估时按命令阶梯执行：细分的结点速度阶梯更贴近配方包络、估时略增，
         // 但只允许有界差异（同图 <10%），不允许密度改变选择结果或异常降速。
         Assert.InRange(fine.EffectiveDrawingSeconds / coarse.EffectiveDrawingSeconds, 1, 1.1);
-        Assert.InRange(fine.EffectiveDrawingSeconds, 4.8, 10);
+        Assert.InRange(fine.EffectiveDrawingSeconds, 4, 10);
         // 改变输入轮廓的共线采样也不应改变动态核验。
         var dense = new List<PaperPoint>();
         for (var i = 0; i < star.Count - 1; i++)
@@ -167,7 +173,7 @@ public class DrawingSpeedPriorityTests
                     new(star[i].V.Value + (star[i + 1].V.Value - star[i].V.Value) * step / 4)));
         dense.Add(star[^1]);
         var resampled = planner.Plan(dense, setup, recipe, settings, Limits);
-        Assert.Equal(coarse.DrawingSpeedPriority, resampled.DrawingSpeedPriority);
+        Assert.Equal(coarse.DrawingSpeedPriority! with { Reason = "" }, resampled.DrawingSpeedPriority! with { Reason = "" });
     }
 
     [Fact]

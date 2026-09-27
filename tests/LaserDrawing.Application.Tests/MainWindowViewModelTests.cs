@@ -93,7 +93,8 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)))
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore())
         { Operator = { Width = "400", Height = "400", CenterX = "0", SegmentTolerance = "0.2" } };
         WithFixedX(viewModel.Operator);
         var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid() + ".dxf");
@@ -122,7 +123,8 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         using var model = new BlockingModel();
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, model));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, model),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore());
         WithFixedX(viewModel.Operator);
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         try
@@ -176,7 +178,8 @@ public sealed class MainWindowViewModelTests
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore());
         WithFixedX(viewModel.Operator);
         viewModel.Operator.CenterX = "0"; // Inside the simulator's -73..73 safe travel.
         var notifications = 0;
@@ -209,7 +212,8 @@ public sealed class MainWindowViewModelTests
             new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
             SoftLimits.Default);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics))
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore())
         // Paper pinned: this test pins the subdivided execution trajectory for a known setup, not the shipped default.
         { Operator = { PaperDistance = "1000", Width = "210", Height = "297", CenterX = "0" } };
         WithFixedX(viewModel.Operator);
@@ -246,7 +250,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(7, viewModel.Engineer.EngineerTabs.Count);
         Assert.Contains("轴参数", viewModel.Engineer.EngineerTabs);
         Assert.DoesNotContain("轴设置", viewModel.Engineer.EngineerTabs);
-        Assert.Equal(3, viewModel.Operator.Recipes.Count);
+        Assert.Equal(1, viewModel.Operator.Recipes.Count);
         Assert.Equal(11, viewModel.Operator.Patterns[0].Points.Count);
         Assert.Equal(10, viewModel.Operator.Patterns[0].ContourVertexCount);
         Assert.True(viewModel.Operator.Patterns[0].IsClosed);
@@ -275,11 +279,11 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 
-        viewModel.Operator.SelectRecipeCommand.Execute("精细");
-        Assert.Equal("精细", viewModel.Operator.SelectedRecipeName);
-        Assert.Equal(80, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
-        Assert.Equal(.10, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
-        Assert.Equal(500, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
+        // 内置配方只有「演示」一种，其数值即当前现场设定。
+        Assert.Equal("演示", viewModel.Operator.SelectedRecipeName);
+        Assert.Equal(120, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
+        Assert.Equal(.20, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
+        Assert.Equal(700, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
         viewModel.Operator.DrawingSpeed = "95.50";
         Assert.Equal(95.5, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
 
@@ -1015,7 +1019,8 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         controller.BlockReads = true;
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore());
         WithFixedX(viewModel.Operator);
 
         var precheck = ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
@@ -1063,10 +1068,9 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(5, viewModel.Operator.Patterns.Count);
         Assert.All(viewModel.Operator.Patterns, pattern => Assert.Equal("演示", pattern.Recipe));
 
-        // Selecting any built-in pattern must land on the demo recipe, whatever was selected before.
+        // 内置图案都推荐「演示」，选择图案后当前配方即该推荐配方（本版本只有这一种配方）。
         foreach (var pattern in viewModel.Operator.Patterns)
         {
-            viewModel.Operator.SelectRecipeCommand.Execute("精细");
             viewModel.Operator.SelectPatternCommand.Execute(pattern);
             Assert.Equal("演示", viewModel.Operator.SelectedRecipeName);
         }
@@ -1083,7 +1087,7 @@ public sealed class MainWindowViewModelTests
         try
         {
             await File.WriteAllTextAsync(path, "0\nSECTION\n2\nENTITIES\n0\nCIRCLE\n10\n0\n20\n0\n40\n0.1\n0\nENDSEC\n0\nEOF\n");
-            var first = CreateOperator(coordinator, store);
+            var first = CreateOperator(coordinator, store, TestLimits.PlanningBaselineStore());
             await first.ImportCadAsync(path);
             var importedPoints = first.PreviewPoints.Count;
             Assert.True(first.CanSaveCustomPattern, first.Message);
@@ -1096,7 +1100,7 @@ public sealed class MainWindowViewModelTests
             // The source file is gone; only the stored DXF text can drive planning from here on.
             File.Delete(path);
 
-            var second = CreateOperator(coordinator, store);
+            var second = CreateOperator(coordinator, store, TestLimits.PlanningBaselineStore());
             WithFixedX(second);
             var restored = Assert.Single(second.CustomPatterns);
             second.SelectCustomPatternCommand.Execute(restored);
@@ -1104,9 +1108,8 @@ public sealed class MainWindowViewModelTests
             Assert.Equal(Path.GetFileName(path), second.DrawingName);
             Assert.Equal(importedPoints, second.PreviewPoints.Count);
 
-            // 精细 halves the budget, so the coarse first-pass tessellation has to be recomputed from
-            // the stored text: that only works when the text round-tripped byte for byte.
-            second.SelectRecipeCommand.Execute("精细");
+            // 容差减半后，粗分轮的细分必须从保存的文本重新计算：只有文本逐字节往返才成立。
+            second.SegmentTolerance = "0.10";
             second.Width = "400";
             second.Height = "400";
             second.CenterX = "0";
@@ -1132,10 +1135,10 @@ public sealed class MainWindowViewModelTests
             await viewModel.ImportCadAsync(path);
             await ((AsyncCommand)viewModel.SaveCustomPatternCommand).ExecuteAsync();
 
-            viewModel.SelectRecipeCommand.Execute("精细");
+            // 选择自定义图案不改配方：本版本只有「演示」一种，仍须保持当前使用配方不变。
             viewModel.SelectCustomPatternCommand.Execute(Assert.Single(viewModel.CustomPatterns));
 
-            Assert.Equal("精细", viewModel.SelectedRecipeName);
+            Assert.Equal("演示", viewModel.SelectedRecipeName);
         }
         finally { if (File.Exists(path)) File.Delete(path); }
     }
@@ -1487,6 +1490,9 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
         viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
 
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
@@ -1497,12 +1503,18 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("绘图及开关光等待预计", viewModel.Operator.Message);
 
         viewModel.Operator.XRoundTripModeIndex = 1;
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
         Assert.Contains("X 将在 50.00–100.00 mm 往返 1 次", viewModel.Operator.Message);
 
         viewModel.Operator.XReciprocationEnabled = false;
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
@@ -1517,6 +1529,9 @@ public sealed class MainWindowViewModelTests
         await coordinator.ConnectAsync(CancellationToken.None);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
         return viewModel.Operator;
     }
@@ -1536,6 +1551,9 @@ public sealed class MainWindowViewModelTests
         viewModel.Operator.XRoundTripModeIndex = 0; // 自动
         viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
 
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
@@ -1560,6 +1578,9 @@ public sealed class MainWindowViewModelTests
         viewModel.Operator.XRoundTripTargetPeriod = "3";
         viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[0]);
 
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
@@ -1567,6 +1588,9 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("目标周期 3 秒", viewModel.Operator.Message);
 
         viewModel.Operator.XRoundTripTargetPeriod = "0";
+        viewModel.CurrentRole = UserRoles.Engineer;
+        viewModel.Engineer.PrioritizeDrawingSpeed = false;
+        viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.False(viewModel.Operator.CanStart);
@@ -1687,7 +1711,8 @@ public sealed class MainWindowViewModelTests
             new KinematicCalibration("SET_AFTER_P0_CALIBRATION", SchemaVersion: 2, LaserOffsetZ: 55),
             TestLimits.Wide);
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
-            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics));
+            new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics),
+            recipeConfigurationStore: TestLimits.PlanningBaselineStore());
         var oper = viewModel.Operator;
         oper.XRoundTripModeIndex = 0; // 自动
         oper.XRoundTripTargetPeriod = "0";
@@ -1713,7 +1738,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary(), TestLimits.PlanningBaselineStore()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         var star = viewModel.Patterns[0];
         var spiral = viewModel.Patterns[2];
@@ -1771,7 +1796,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary(), TestLimits.PlanningBaselineStore()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
@@ -1805,7 +1830,7 @@ public sealed class MainWindowViewModelTests
         await using var controller = TestLimits.LegacySimulator();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
-        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary()));
+        var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary(), TestLimits.PlanningBaselineStore()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         viewModel.SelectPatternCommand.Execute(viewModel.Patterns[0]);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
@@ -1916,9 +1941,11 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
             paperSetupStore: paperSetupStore).Operator;
 
-    private static OperatorViewModel CreateOperatorWithBatch(JobCoordinator coordinator, IBatchPlaylistStore batchPlaylistStore) =>
+    private static OperatorViewModel CreateOperatorWithBatch(JobCoordinator coordinator, IBatchPlaylistStore batchPlaylistStore,
+        IRecipeConfigurationStore? recipeStore = null) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: recipeStore,
             batchPlaylistStore: batchPlaylistStore).Operator;
 
     private static IBatchPlaylistStore CreateBatchLibrary()
@@ -1927,9 +1954,11 @@ public sealed class MainWindowViewModelTests
         return new BatchPlaylistStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(BatchPlaylist.Default)));
     }
 
-    private static OperatorViewModel CreateOperator(JobCoordinator coordinator, ICustomPatternStore customPatternStore) =>
+    private static OperatorViewModel CreateOperator(JobCoordinator coordinator, ICustomPatternStore customPatternStore,
+        IRecipeConfigurationStore? recipeStore = null) =>
         new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, new DemoKinematicsModel(TestLimits.Wide)),
+            recipeConfigurationStore: recipeStore,
             customPatternStore: customPatternStore).Operator;
 
     /// <summary>A store over an in-memory library file; the absolute path is shared so the store's own

@@ -65,12 +65,13 @@ public sealed class RoleViewModelTests
             if (eventArgs.PropertyName == nameof(EngineerViewModel.EngineerDetailRows)) changes++;
         };
 
-        owner.Operator.SelectRecipeCommand.Execute("精细");
+        // 配方数值与纸面参数都会刷新工程详情行；本版本只有「演示」一种配方，改数值即改配方。
+        owner.Operator.DrawingSpeed = "95.50";
         owner.Operator.PaperDistance = "1200";
 
         Assert.True(changes >= 2);
         Assert.Contains(owner.Engineer.EngineerDetailRows, row => row.Label == "纸面" && row.Value.Contains("Dp 1200 mm"));
-        Assert.Equal("精细", owner.Operator.SelectedRecipeName);
+        Assert.Equal("演示", owner.Operator.SelectedRecipeName);
     }
 
     [Fact]
@@ -86,6 +87,34 @@ public sealed class RoleViewModelTests
 
         Assert.Equal("已确认停止：三轴静止，激光已关闭，缓冲空（占用 0 · 剩余容量 512）。剩余轨迹已丢弃，当前位置保留、未回待机点；重新启动需重新预检。", owner.Operator.Message);
         Assert.True(history.RecordAttempted);
+    }
+
+    [Fact]
+    public async Task Stop_demo_button_is_only_available_while_a_single_demo_runs()
+    {
+        // 用可停留的控制器替身：模拟器会在一次调用内跑完整个作业，看不到运行中的按钮状态。
+        var controller = new FlakyMotionController();
+        var coordinator = new JobCoordinator(controller, new PreflightService());
+        await coordinator.ConnectAsync(CancellationToken.None);
+        var owner = Create(coordinator, new DemoKinematicsModel(TestLimits.Wide), recipeStore: TestLimits.PlanningBaselineStore());
+        owner.Operator.XReciprocationEnabled = false; // 与既有单张演示测试一致：锁定固定 X 的规划路径。
+
+        // 空闲时按钮禁用并说明原因，操作员不会为没有执行的作业触发一次“已确认停止”。
+        Assert.False(owner.Operator.CanStopDemo);
+        Assert.Equal("当前没有正在执行的演示。", owner.Operator.StopDemoBlocker);
+
+        await ((AsyncCommand)owner.Operator.StartCommand).ExecuteAsync();
+
+        Assert.Equal(JobState.Running, coordinator.State);
+        Assert.True(owner.Operator.CanStopDemo);
+        Assert.Empty(owner.Operator.StopDemoBlocker);
+
+        await ((AsyncCommand)owner.Operator.StopCommand).ExecuteAsync();
+
+        Assert.Equal(JobState.Ready, coordinator.State);
+        Assert.Contains("已确认停止", owner.Operator.Message);
+        Assert.False(owner.Operator.CanStopDemo);
+        Assert.Equal("当前没有正在执行的演示。", owner.Operator.StopDemoBlocker);
     }
 
     [Fact]
@@ -136,13 +165,15 @@ public sealed class RoleViewModelTests
         JobCoordinator coordinator,
         IKinematicsModel? kinematics = null,
         MaintenanceService? maintenance = null,
-        MachineConfigurationSummary? configuration = null) =>
+        MachineConfigurationSummary? configuration = null,
+        IRecipeConfigurationStore? recipeStore = null) =>
         new(
             coordinator,
             new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, kinematics),
             maintenance,
-            configuration);
+            configuration,
+            recipeConfigurationStore: recipeStore);
 
     private sealed class RefreshFailingHistoryStore : IRunHistoryStore
     {

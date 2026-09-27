@@ -221,7 +221,7 @@ public class XRoundTripAutoSelectionTests
         var plan = planner.PlanContours([new PaperPoint[] { new(new(-200), new(0)), new(new(400), new(0)) }],
             Setup, Recipe, AutoSettings(), GenerousLimits);
 
-        Assert.Null(plan.AutoSelection);
+        Assert.Equal(plan.XReciprocation!.RoundTrips, plan.AutoSelection!.InitialCandidate);
         Assert.Equal(1, plan.XReciprocation!.RoundTrips);
         Assert.Equal(XRoundTripCountMode.Auto, plan.XReciprocation.Mode);
         // 有效绘图时长与固定 X 基准同源：总时长比它只多开关光等待（TimeSpan 毫秒取整允许亚毫秒负差）。
@@ -235,7 +235,7 @@ public class XRoundTripAutoSelectionTests
         var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), GenerousLimits);
 
         // 2850 mm → 基准约 28.5 秒 → 初选 2 次；宽松动态参数下无降速，选定初选值。
-        Assert.Null(plan.AutoSelection);
+        Assert.Equal(plan.XReciprocation!.RoundTrips, plan.AutoSelection!.InitialCandidate);
         Assert.Equal(2, plan.XReciprocation!.RoundTrips);
 
         // 最终计划真实包含对应数量的换向端点：p=k/4 全部显式存在。
@@ -253,18 +253,23 @@ public class XRoundTripAutoSelectionTests
         var limits = new AxisDynamicLimits(8, 5000, 180, 360, 180, 360);
         var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), limits);
 
-        Assert.Null(plan.AutoSelection);
+        Assert.Equal(plan.XReciprocation!.RoundTrips, plan.AutoSelection!.InitialCandidate);
         Assert.Equal(2, plan.XReciprocation!.RoundTrips);
         Assert.Equal(1.0, plan.XReciprocation.SpeedScale, 6);
     }
 
     [Fact]
-    public void Dynamic_limits_are_ignored_by_automatic_count_when_options_are_off()
+    public void Automatic_count_uses_estimated_baseline_without_dynamic_candidate_rejection()
     {
         var (planner, _) = CreatePlanner();
         var limits = new AxisDynamicLimits(575, 0.0001, 180, 360, 180, 360);
         var plan = planner.PlanContours([Serpentine()], Setup, Recipe, AutoSettings(), limits);
-        Assert.Equal(2, plan.XReciprocation!.RoundTrips);
+        var baseline = planner.PlanContours([Serpentine()], Setup, Recipe, null, limits);
+        var strategy = AutoSettings().AutoStrategy!;
+        var initial = (int)Math.Clamp(Math.Floor(baseline.EffectiveDrawingSeconds / strategy.TargetPeriodSeconds + .5),
+            strategy.MinRoundTrips, strategy.MaxRoundTrips);
+        Assert.Equal(initial, plan.XReciprocation!.RoundTrips);
+        Assert.Equal(1, plan.XReciprocation.SpeedScale);
     }
 
     [Fact]
@@ -362,8 +367,7 @@ public class XRoundTripAutoSelectionTests
         var densePlan = planner.PlanContours([dense], Setup, Recipe, AutoSettings(), GenerousLimits);
 
         Assert.Equal(sparse.XReciprocation!.RoundTrips, densePlan.XReciprocation!.RoundTrips);
-        Assert.Null(sparse.AutoSelection);
-        Assert.Null(densePlan.AutoSelection);
+        Assert.Equal(sparse.AutoSelection!.InitialCandidate, densePlan.AutoSelection!.InitialCandidate);
     }
 
     [Fact]
@@ -411,7 +415,7 @@ public class XRoundTripAutoSelectionTests
         // 仅策略版本不同：选定次数一致，但计划哈希与快照中的版本必须不同。
         Assert.Equal(first.XReciprocation!.RoundTrips, bumped.XReciprocation!.RoundTrips);
         Assert.NotEqual(first.Hash, bumped.Hash);
-        Assert.Null(first.AutoSelection);
-        Assert.Null(bumped.AutoSelection);
+        Assert.NotNull(first.AutoSelection);
+        Assert.NotNull(bumped.AutoSelection);
     }
 }

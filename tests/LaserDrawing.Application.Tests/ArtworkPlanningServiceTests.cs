@@ -169,7 +169,7 @@ public sealed class ArtworkPlanningServiceTests
     }
 
     [Fact]
-    public void Auto_count_mode_flows_through_import_planning_and_blocks_without_dynamic_limits()
+    public void Auto_count_mode_flows_through_import_planning_without_requiring_dynamic_options()
     {
         // 导入规划与内置图形共用同一规划输入：自动模式随 XReciprocationSettings 进入规划，
         // 选定候选计划被冻结返回；动态参数缺失时自动模式明确阻断。
@@ -190,9 +190,10 @@ public sealed class ArtworkPlanningServiceTests
         Assert.Equal(1, prepared.Plan.AutoSelection!.InitialCandidate);
         Assert.True(prepared.Plan.EffectiveDrawingSeconds > 0);
 
-        var blocked = Assert.Throws<PlanningException>(() =>
-            new ArtworkPlanningService().Prepare(artwork, setup, recipe, model, settings, null));
-        Assert.Contains("无法取得 X 轴动态参数", blocked.Message);
+        var withoutLimits = new ArtworkPlanningService().Prepare(artwork, setup, recipe, model, settings, null);
+        Assert.Equal(1, withoutLimits.Plan.XReciprocation!.RoundTrips);
+        Assert.Throws<PlanningException>(() => new ArtworkPlanningService().Prepare(artwork, setup, recipe, model,
+            settings with { LocalDynamicSlowdown = true }, null));
     }
 
     private static async Task<ArtworkDocument> Import(string text, ImportOptions? options = null)

@@ -21,6 +21,8 @@ public class DrawingSpeedPriorityIntegrationTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, model)) { CurrentRole = UserRoles.Engineer };
         vm.Operator.XReciprocationEnabled = false;
         vm.Operator.DrawingSpeed = "500";
+        // 内置配方默认已开启三项绘图选项，本用例要把“仅局部降速”与“X 往返调整”区分开，故显式关掉前者。
+        vm.Engineer.PrioritizeDrawingSpeed = false;
         vm.Engineer.LocalDynamicSlowdown = true;
 
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
@@ -35,7 +37,8 @@ public class DrawingSpeedPriorityIntegrationTests
     public void Legacy_priority_setting_enables_only_x_reciprocation_adjustment()
     {
         var path = System.IO.Path.GetFullPath("legacy-speed-priority-recipes-test.json");
-        var legacyJson = JsonSerializer.Serialize(RecipeConfiguration.Default with { PrioritizeDrawingSpeed = true })
+        // 旧文件没有 LocalDynamicSlowdown 字段：缺字段时按 false 载入，只把 X 往返调整当作已开启。
+        var legacyJson = JsonSerializer.Serialize(RecipeConfiguration.Default with { LocalDynamicSlowdown = false })
             .Replace(",\"LocalDynamicSlowdown\":false", "");
         var store = new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, legacyJson));
 
@@ -57,6 +60,10 @@ public class DrawingSpeedPriorityIntegrationTests
         var vm = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null)) { CurrentRole = UserRoles.Engineer };
         Assert.True(vm.Engineer.CanChangeDrawingSpeedPriority);
+        // 内置配方默认三项都开启，先把它们关掉，才能看出运动中的改动被忽略。
+        vm.Engineer.PrioritizeDrawingSpeed = false;
+        vm.Engineer.LocalDynamicSlowdown = false;
+        vm.Engineer.PreserveCorners = false;
         controller.Advance(axis, 1, moving: true);
         await coordinator.RefreshAsync(default);
         Assert.False(vm.Engineer.CanChangeDrawingSpeedPriority);
@@ -79,7 +86,14 @@ public class DrawingSpeedPriorityIntegrationTests
     public async Task Engineer_toggle_invalidates_precheck_flows_into_planning_and_persists_globally()
     {
         var path = System.IO.Path.GetFullPath("speed-priority-recipes-test.json");
-        var oldJson = JsonSerializer.Serialize(RecipeConfiguration.Default).Replace(",\"PrioritizeDrawingSpeed\":false", "");
+        // 旧文件没有这三个绘图选项字段：缺字段时都按 false 载入。
+        var oldJson = JsonSerializer.Serialize(RecipeConfiguration.Default with
+            {
+                PrioritizeDrawingSpeed = false, PreserveCorners = false, LocalDynamicSlowdown = false
+            })
+            .Replace(",\"PrioritizeDrawingSpeed\":false", "")
+            .Replace(",\"PreserveCorners\":false", "")
+            .Replace(",\"LocalDynamicSlowdown\":false", "");
         var files = new InMemoryTextFileStore(path, oldJson);
         var store = new RecipeConfigurationStore(path, files);
         Assert.False(store.Load().PrioritizeDrawingSpeed);
@@ -105,8 +119,8 @@ public class DrawingSpeedPriorityIntegrationTests
         Assert.False(vm.Operator.CanStart);
         Assert.Null(vm.Operator.ActualTrajectoryPointCount);
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
-        Assert.True(vm.Operator.CanStart, string.Join(" ", vm.Operator.Failures));
-        Assert.Contains("绘图速度优先", vm.Operator.Message);
+        Assert.False(vm.Operator.CanStart);
+        Assert.Contains("动态", string.Join(" ", vm.Operator.Failures));
         vm.Engineer.LocalDynamicSlowdown = true;
         Assert.False(vm.Operator.CanStart);
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();
@@ -114,7 +128,6 @@ public class DrawingSpeedPriorityIntegrationTests
         var manualCount = vm.Operator.XRoundTrips;
         var originalMin = vm.Operator.XMinPosition;
         var originalMax = vm.Operator.XMaxPosition;
-        vm.Operator.SelectedRecipeName = "精细";
         Assert.True(vm.Engineer.PrioritizeDrawingSpeed);
         vm.Operator.CornerAcceleration = "3000";
         vm.Operator.CurveCentripetalAcceleration = "10";
@@ -124,9 +137,9 @@ public class DrawingSpeedPriorityIntegrationTests
         await ((AsyncCommand)vm.ConfigurationEditor.SaveRecipesCommand).ExecuteAsync();
         Assert.True(store.Load().PrioritizeDrawingSpeed);
         Assert.True(store.Load().LocalDynamicSlowdown);
-        var savedFine = store.Load().Recipes.Single(recipe => recipe.Name == "精细");
-        Assert.Equal("3000", savedFine.CornerAcceleration);
-        Assert.Equal("10", savedFine.CurveCentripetalAcceleration);
+        var savedDemo = store.Load().Recipes.Single(recipe => recipe.Name == "演示");
+        Assert.Equal("3000", savedDemo.CornerAcceleration);
+        Assert.Equal("10", savedDemo.CurveCentripetalAcceleration);
         vm.Engineer.PreserveCorners = true;
         Assert.False(vm.Operator.CanStart);
         Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
@@ -145,8 +158,6 @@ public class DrawingSpeedPriorityIntegrationTests
         Assert.True(restored.Operator.PreserveCorners);
         Assert.Equal("3000", restored.Operator.CornerAcceleration);
         Assert.Equal("10", restored.Operator.CurveCentripetalAcceleration);
-        restored.Operator.SelectedRecipeName = "快速";
-        Assert.Equal(restored.Operator.CornerAcceleration, restored.Operator.CurveCentripetalAcceleration);
         vm.Engineer.PrioritizeDrawingSpeed = false;
         vm.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)vm.Operator.PrecheckCommand).ExecuteAsync();

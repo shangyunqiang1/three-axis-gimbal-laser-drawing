@@ -66,6 +66,7 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
         get
         {
             var currentGate = LaserGate.Off;
+            float? activeAcceleration = null;
             var count = 0;
             foreach (var command in Commands)
             {
@@ -75,11 +76,21 @@ public sealed record BufferBlock(int Index, IReadOnlyList<MotionCommand> Command
                     if (command.GateDelayMs > 0) count++;
                     currentGate = command.Laser;
                 }
-                // A locally constrained drawing segment queues ACCEL and DECEL before MOVE, then restores both
-                // controller registers afterwards.  The MOVE itself is counted below.
-                if (command.SpeedProfile?.Acceleration is not null) count += 4;
+                // Keep a local acceleration across adjacent moves that request the same value. Restore the
+                // controller profile before an ordinary move and at the end of each independently queued block.
+                var requestedAcceleration = command.SpeedProfile?.Acceleration is { } acceleration
+                    ? (float?)acceleration : null;
+                if (requestedAcceleration != activeAcceleration)
+                {
+                    count += 2; // queued ACCEL and DECEL changes (or their restoration)
+                    activeAcceleration = requestedAcceleration;
+                }
+                // FORCE_SPEED, STARTMOVE_SPEED and ENDMOVE_SPEED are carried into the motion queue
+                // with an SP move. Reserve slots for all three, not only the MOVEABS_SP itself.
+                if (command.SpeedProfile is not null) count += 3;
                 count++;
             }
+            if (activeAcceleration is not null) count += 2;
             return count;
         }
     }
@@ -477,9 +488,17 @@ public sealed partial class TrajectoryPlanner(IKinematicsModel kinematics)
         var initial = (int)Math.Clamp(Math.Floor(baseline.EffectiveDrawingSeconds / strategy.TargetPeriodSeconds + .5),
             strategy.MinRoundTrips, strategy.MaxRoundTrips);
         if (!settings.PrioritizeDrawingSpeed)
+        {
             // 两个动态选项关闭、或只有选项二时，都不让完整候选估时反向改变目标周期初选次数。
-            return PlanReciprocated(contours, setup, recipe, settings with { RoundTrips = initial }, dynamicLimits,
+            var selected = PlanReciprocated(contours, setup, recipe, settings with { RoundTrips = initial }, dynamicLimits,
                 cancellationToken, estimationLimits: dynamicLimits);
+            return selected with
+            {
+                AutoSelection = new(strategy, initial, baseline.EffectiveDrawingSeconds, selected.EffectiveDrawingSeconds,
+                    selected.EffectiveDrawingSeconds / baseline.EffectiveDrawingSeconds - 1, 1,
+                    $"按基准有效绘图 {baseline.EffectiveDrawingSeconds:F1} 秒与目标周期 {strategy.TargetPeriodSeconds:0.#} 秒选定 {initial} 次，保持初选次数。", [])
+            };
+        }
         var (plan, _) = XRoundTripAutoSelector.Select(baseline, strategy,
             (roundTrips, token) => PlanReciprocated(contours, setup, recipe, settings with { RoundTrips = roundTrips },
                 dynamicLimits, token, estimationLimits: dynamicLimits),

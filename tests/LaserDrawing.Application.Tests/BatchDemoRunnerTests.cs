@@ -229,7 +229,12 @@ public sealed class BatchDemoRunnerTests
         {
             if (!progress.Status.StartsWith("正在绘制：")) return;
             started = true;
-            _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
+        };
+        // Capacity accounting may split the drawing into multiple blocks. Complete each newly started block.
+        coordinator.StateChanged += (_, state) =>
+        {
+            if (state == JobState.Running)
+                _ = controller.CompleteCurrentBlockForTestAsync(CancellationToken.None);
         };
 
         var settings = new BatchDemoSettings(setup, Recipe, false, TimeSpan.Zero,

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using LaserDrawing.App;
 using LaserDrawing.Device.Simulator;
 using LaserDrawing.Domain;
 
@@ -20,5 +22,23 @@ internal static class TestLimits
         var controller = new SimulatedMotionController();
         controller.SoftLimits[Device.EngineeringAxis.X] = LegacyXTravel;
         return controller;
+    }
+
+    /// <summary>
+    /// 规划类用例的配方基线：内置配方现在是现场设定（最大线段 1 mm、待机速度 120 mm/s、三项绘图
+    /// 选项开启），轨迹点数与时长都会随之改变。需要锁定旧规划结果的用例传入这份配方存储，把参数
+    /// 固定回基线（最大线段 5 mm、待机 300 mm/s、三项关闭），让断言只反映规划本身。
+    /// </summary>
+    public static RecipeConfigurationStore PlanningBaselineStore()
+    {
+        var path = System.IO.Path.GetFullPath("planning-baseline-recipes.json");
+        var baseline = RecipeConfiguration.Default with
+        {
+            Recipes = [RecipeConfiguration.Default.Recipes[0] with { MaxSegmentLength = "5.00", StandbySpeed = "300.00" }],
+            PrioritizeDrawingSpeed = false,
+            PreserveCorners = false,
+            LocalDynamicSlowdown = false
+        };
+        return new RecipeConfigurationStore(path, new InMemoryTextFileStore(path, JsonSerializer.Serialize(baseline)));
     }
 }

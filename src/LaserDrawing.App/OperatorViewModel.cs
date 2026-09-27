@@ -421,6 +421,19 @@ public sealed class OperatorViewModel : ObservableViewModel
         _ => _coordinator.State.ToString()
     };
     public bool CanPause => _coordinator.State == JobState.Running && !_isStopInProgress;
+    /// <summary>“停止演示”按钮只在单张图演示运行中可点。停止命令本身保持随时可请求（空闲请求即确认
+    /// 停机状态），这里限制的是按钮：空闲时点击会为没有执行的作业写出“已确认停止”的运行记录。</summary>
+    public bool CanStopDemo => IsManualControlEnabled && _coordinator.State == JobState.Running && !_isStopInProgress;
+    /// <summary>“停止演示”不可点的原因；可点时为空，与 JOG/定位按钮一致地由禁用态提示承载。</summary>
+    public string StopDemoBlocker
+    {
+        get
+        {
+            if (CanStopDemo) return "";
+            if (IsBatchRunning) return "批量演示运行中：请使用页面底部的“停止批量演示”。";
+            return _isStopInProgress ? "正在停止，等待控制器读回确认。" : "当前没有正在执行的演示。";
+        }
+    }
     public string ExecutionProgressText => _coordinator.TotalBlockCount == 0 ? "尚无执行记录" :
         $"缓冲块 {_coordinator.CompletedBlockCount} / {_coordinator.TotalBlockCount} 已完成 · 已提交 {_coordinator.SubmittedBlockCount} 块"
         + (_stoppedByOperator ? " · 已停止（保留当前位置，未回待机点）" : "");
@@ -503,6 +516,13 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
         OnPropertyChanged(nameof(IsXRoundTripsInputEnabled));
         OnPropertyChanged(nameof(IsXRoundTripTargetPeriodInputEnabled));
+    }
+
+    /// <summary>“停止演示”的可用性与禁用原因同源，成对刷新避免按钮与提示说的不是一回事。</summary>
+    private void NotifyStopDemoAvailability()
+    {
+        OnPropertyChanged(nameof(CanStopDemo));
+        OnPropertyChanged(nameof(StopDemoBlocker));
     }
     public string SelectedRecipeName { get => _selectedRecipeName; set => ApplyRecipe(value); }
 
@@ -730,6 +750,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (!Set(ref _isBatchRunning, value)) return;
             OnPropertyChanged(nameof(IsManualControlEnabled));
+            NotifyStopDemoAvailability();
             NotifyXReciprocationInputAvailability();
             NotifyCommandState();
         }
@@ -751,6 +772,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (!Set(ref _isStopInProgress, value)) return;
             OnPropertyChanged(nameof(StartBatchBlocker));
             OnPropertyChanged(nameof(CanPause));
+            NotifyStopDemoAvailability();
             NotifyCommandState();
         }
     }
@@ -1539,7 +1561,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             Message = $"暂停未确认：{ex.Message}";
             await RecordAsync("PauseFailed", Message);
         }
-        finally { NotifyDeviceProperties(); OnPropertyChanged(nameof(CanPause)); }
+        finally { NotifyDeviceProperties(); OnPropertyChanged(nameof(CanPause)); NotifyStopDemoAvailability(); }
     }
 
     internal void ReportMessage(string message) => Message = message;
@@ -2034,6 +2056,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(AAxisInputs));
         OnPropertyChanged(nameof(BAxisInputs));
         OnPropertyChanged(nameof(CanPause));
+        NotifyStopDemoAvailability();
         OnPropertyChanged(nameof(EffectiveBufferCapacity));
         OnPropertyChanged(nameof(CurrentRecipe));
         NotifyCommandState();
@@ -2048,6 +2071,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         OnPropertyChanged(nameof(ManualActionButtonBlocker));
         if (StartCommand is AsyncCommand start) start.NotifyCanExecuteChanged();
         if (PauseCommand is AsyncCommand pause) pause.NotifyCanExecuteChanged();
+        if (StopCommand is AsyncCommand stop) stop.NotifyCanExecuteChanged();
         if (SaveCustomPatternCommand is AsyncCommand save) save.NotifyCanExecuteChanged();
         if (DeleteCustomPatternCommand is AsyncCommand delete) delete.NotifyCanExecuteChanged();
         if (StartBatchCommand is AsyncCommand batchStart) batchStart.NotifyCanExecuteChanged();

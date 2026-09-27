@@ -116,31 +116,39 @@ public class RapidAndCurveSpeedTests
     }
 
     [Fact]
-    public void Drawing_speed_priority_scales_curve_rapid_and_standby_speeds_together()
+    public void Local_dynamic_slowdown_preserves_travel_speed_and_limits_curve_segments_individually()
     {
         var planner = Planner();
         var recipe = new Recipe("rapid-curve", 200, .2, CornerAccelerationMmPerSecondSquared: 3000, MaxSegmentLengthMm: 2)
         { PreserveCorners = true, CurveSpeedMmPerSecond = 40, RapidSpeedMmPerSecond = 300, StandbySpeedMmPerSecond = 150,
             CurveCentripetalAccelerationMmPerSecondSquared = 1e4 };
-        var settings = new XReciprocationSettings(true, new(50), new(100), 3) { PrioritizeDrawingSpeed = true };
+        var settings = new XReciprocationSettings(true, new(50), new(100), 3)
+            { PrioritizeDrawingSpeed = true, LocalDynamicSlowdown = true };
         // 很紧的 A 轴速度上限迫使速度优先在零行程候选之后进入降速搜索。
         var limits = new AxisDynamicLimits(1e6, 1e8, 1, 1e8, 1e6, 1e8);
         var plan = planner.Plan(Circle, Setup, recipe, settings, limits);
-        var scale = plan.DrawingSpeedPriority!.SpeedScale;
-        Assert.InRange(scale, 0.01, 0.999);
+        Assert.Equal(1, plan.DrawingSpeedPriority!.SpeedScale);
+        Assert.NotNull(plan.LocalDynamicSlowdown);
 
         var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
-        Assert.Equal(150 * scale, commands[0].SpeedProfile!.CruiseSpeed, 5);
+        Assert.Equal(150, commands[0].SpeedProfile!.CruiseSpeed, 5);
         var contour = Assert.Single(plan.ExecutionContours);
         var index = 0;
+        var paperSpeeds = new List<double>();
         for (var i = 1; i < commands.Length; i++)
         {
             if (commands[i].Laser != LaserGate.On) continue;
             var paperSpeed = commands[i].SpeedProfile!.CruiseSpeed * PaperLength(contour[index], contour[++index]) /
                 AxisLength(commands[i - 1].Target, commands[i].Target);
-            Assert.Equal(40 * scale, paperSpeed, 4);
+            Assert.InRange(paperSpeed, .00001, 40.00001);
+            paperSpeeds.Add(paperSpeed);
+            var axisLength = AxisLength(commands[i - 1].Target, commands[i].Target);
+            var aSpeed = commands[i].SpeedProfile!.CruiseSpeed * Math.Abs(commands[i].Target.A.Value - commands[i - 1].Target.A.Value) / axisLength;
+            Assert.InRange(aSpeed, 0, 1.000001);
         }
         Assert.Equal(contour.Count - 1, index);
+        Assert.Contains(paperSpeeds, speed => speed < 39);
+        Assert.True(paperSpeeds.Max() > paperSpeeds.Min() * 1.1);
     }
 
     [Fact]
@@ -228,10 +236,10 @@ public class RapidAndCurveSpeedTests
         IReadOnlyList<IReadOnlyList<PaperPoint>> contours =
             [[new(new(0), new(0)), new(new(10), new(0))], [new(new(15), new(0)), new(new(20), new(0))]];
         var setup = Setup with { CenterX = new(0) };
-        var recipe = new Recipe("short", 100, .2, EffectiveBufferCapacity: 7, MaxSegmentLengthMm: 100)
+        var recipe = new Recipe("short", 100, .2, EffectiveBufferCapacity: 16, MaxSegmentLengthMm: 100)
             { RapidSpeedMmPerSecond = rapid, RapidApproachDistanceMm = distance, LaserOnDelayMs = 1, LaserOffDelayMs = 1 };
         var plan = planner.PlanContours(contours, setup, recipe);
-        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(7)));
+        Assert.All(plan.Blocks, block => Assert.True(block.IsValid(16)));
         var travel = Assert.Single(plan.Blocks.SelectMany(block => block.Commands),
             command => command.Laser == LaserGate.Off && command.SpeedProfile is not null && command.Target.X.Value == 2.25);
         Assert.Equal(Math.Min(100, rapid) * .15, travel.SpeedProfile!.CruiseSpeed, 6);
@@ -240,11 +248,11 @@ public class RapidAndCurveSpeedTests
     [Fact]
     public void Long_approach_can_split_across_small_buffers_without_changing_drawing_geometry()
     {
-        var recipe = new Recipe("small", 100, .2, EffectiveBufferCapacity: 7, MaxSegmentLengthMm: 2,
+        var recipe = new Recipe("small", 100, .2, EffectiveBufferCapacity: 16, MaxSegmentLengthMm: 2,
             LaserOnDelayMs: 1, LaserOffDelayMs: 1) { RapidSpeedMmPerSecond = 300 };
         var enabled = Planner().PlanContours([Line, Circle], Setup, recipe);
         var disabled = Planner().PlanContours([Line, Circle], Setup, recipe with { RapidApproachDistanceMm = 0 });
-        Assert.All(enabled.Blocks, block => Assert.True(block.IsValid(7)));
+        Assert.All(enabled.Blocks, block => Assert.True(block.IsValid(16)));
         Assert.NotEqual(enabled.Hash, disabled.Hash);
         Assert.Equal(disabled.ExecutionContours.SelectMany(c => c), enabled.ExecutionContours.SelectMany(c => c));
         Assert.Equal(disabled.EffectiveDrawingSeconds, enabled.EffectiveDrawingSeconds);

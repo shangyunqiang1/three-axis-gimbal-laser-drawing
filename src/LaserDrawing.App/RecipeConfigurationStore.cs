@@ -8,14 +8,21 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
     bool PreserveCorners = false,
     bool LocalDynamicSlowdown = false)
 {
+    /// <summary>
+    /// 内置配方：现场只使用「演示」一种，其数值即当前实测设定（速度 120/120/300、待机 120、
+    /// 加减速 700、向心上限 700、容差 0.20、过渡 5、最大线段 1），三个绘图选项默认开启。
+    /// </summary>
     public static RecipeConfiguration Default { get; } = new(
         1,
         "演示",
         [
-            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00", CurveSpeed: "120.00", RapidSpeed: "300.00", StandbySpeed: "300.00", RapidApproachDistance: "5.00"),
-            new RecipeCard("精细", "precision-v1", "80.00", "0.10", "500.00", CurveSpeed: "80.00", RapidSpeed: "200.00", StandbySpeed: "200.00", RapidApproachDistance: "5.00"),
-            new RecipeCard("快速", "fast-v1", "180.00", "0.35", "1000.00", CurveSpeed: "180.00", RapidSpeed: "400.00", StandbySpeed: "400.00", RapidApproachDistance: "5.00")
-        ]);
+            new RecipeCard("演示", "demo-v1", "120.00", "0.20", "700.00",
+                MaxSegmentLength: "1", CurveCentripetalAcceleration: "700.00",
+                CurveSpeed: "120.00", RapidSpeed: "300.00", StandbySpeed: "120.00", RapidApproachDistance: "5.00")
+        ],
+        PrioritizeDrawingSpeed: true,
+        PreserveCorners: true,
+        LocalDynamicSlowdown: true);
 }
 
 public interface IRecipeConfigurationStore
@@ -39,10 +46,33 @@ public sealed class RecipeConfigurationStore(string path, ITextFileStore textFil
             return RecipeConfiguration.Default;
         }
 
-        var configuration = JsonSerializer.Deserialize<RecipeConfiguration>(textFileStore.ReadAllText(Path), JsonOptions)
-            ?? throw new InvalidOperationException("配方配置文件为空或无效。");
+        // 内置配方集合是唯一的：旧版本写下的「演示/精细/快速」文件在本版本无法使用。
+        // 这里按内置配方重写而不是抛错，否则现场升级后程序一启动就失败，只能手动删文件才能打开。
+        // 文件损坏同样按内置配方重写，语义与首次运行一致。
+        RecipeConfiguration? configuration = null;
+        try
+        {
+            configuration = JsonSerializer.Deserialize<RecipeConfiguration>(textFileStore.ReadAllText(Path), JsonOptions);
+        }
+        catch (JsonException)
+        {
+            // 落到下面的重写分支。
+        }
+
+        if (configuration is null || IsOutdated(configuration))
+        {
+            Save(RecipeConfiguration.Default);
+            return RecipeConfiguration.Default;
+        }
+
         return Validate(configuration);
     }
+
+    /// <summary>旧文件的判断依据是配方集合与内置不一致（含旧版三配方文件与损坏文件）。</summary>
+    private static bool IsOutdated(RecipeConfiguration configuration) =>
+        configuration.SchemaVersion != RecipeConfiguration.Default.SchemaVersion ||
+        (configuration.Recipes ?? []).Select(recipe => recipe.Name)
+            .SequenceEqual(RecipeConfiguration.Default.Recipes.Select(recipe => recipe.Name)) is false;
 
     public void Save(RecipeConfiguration configuration)
     {
@@ -56,7 +86,7 @@ public sealed class RecipeConfigurationStore(string path, ITextFileStore textFil
         var recipes = configuration.Recipes ?? [];
         var expected = RecipeConfiguration.Default.Recipes.Select(recipe => recipe.Name).ToArray();
         if (recipes.Count != expected.Length || recipes.Select(recipe => recipe.Name).OrderBy(name => name).SequenceEqual(expected.OrderBy(name => name)) is false)
-            throw new InvalidOperationException("配方配置必须包含演示、精细和快速三种配方。");
+            throw new InvalidOperationException($"配方配置必须与内置配方一致：{string.Join("、", expected)}。");
         if (recipes.Any(recipe => string.IsNullOrWhiteSpace(recipe.Version)))
             throw new InvalidOperationException("每种配方都需要版本号。");
         return configuration with { Recipes = recipes.ToArray() };

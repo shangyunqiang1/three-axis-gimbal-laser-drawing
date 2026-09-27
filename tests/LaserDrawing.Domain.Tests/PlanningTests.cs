@@ -247,9 +247,9 @@ public class PlanningTests
             var x = (left.X.Value + right.X.Value) / 2;
             Assert.InRange(Math.Abs((left.A.Value + right.A.Value) / 2 - x * x), 0, .1);
         }
-        var streamed = planner.Plan(points, Setup, new("test", 10, .001, 5));
+        var streamed = planner.Plan(points, Setup, new("test", 10, .001, 16));
         Assert.True(streamed.Blocks.Count > 1);
-        Assert.All(streamed.Blocks, block => Assert.True(block.IsValid(5)));
+        Assert.All(streamed.Blocks, block => Assert.True(block.IsValid(16)));
     }
 
     private sealed class CurvedModel : IKinematicsModel
@@ -589,18 +589,23 @@ public class PlanningTests
         };
         var plan = planner.PlanContours(contours, Setup, new Recipe("test", 10, .2, LaserOnDelayMs: 10, LaserOffDelayMs: 20));
 
-        Assert.Single(plan.Blocks);
         Assert.Equal(new LaserGateTiming(10, 20), plan.LaserTiming);
-        var commands = plan.Blocks[0].Commands;
+        var commands = plan.Blocks.SelectMany(block => block.Commands).ToArray();
         // 每个轮廓恰好一次开光转换（开光等待 10 ms）与一次关光转换（关光等待 20 ms）。
         Assert.Equal(2, commands.Count(command => command.Laser == LaserGate.On && command.GateDelayMs == 10));
         Assert.Equal(2, commands.Count(command => command.Laser == LaserGate.Off && command.GateDelayMs == 20));
         Assert.All(commands.Where(command => command.GateDelayMs != 0), command =>
             Assert.True((command.Laser == LaserGate.On && command.GateDelayMs == 10) ||
                         (command.Laser == LaserGate.Off && command.GateDelayMs == 20)));
-        // 携带等待的命令必须紧跟在门控转换之后：缓冲计数与之一致（move + op + delay）。
-        var expectedInstructions = commands.Count + commands.Count(command => command.GateDelayMs > 0) + 4;
-        Assert.Equal(expectedInstructions, plan.Blocks[0].ControllerInstructionCount);
+        // SP 参数随运动进入缓冲，逐块计入 MOVE、门控、等待和三个速度参数。
+        foreach (var block in plan.Blocks)
+        {
+            var transitions = block.Commands.Zip(block.Commands.Skip(1)).Count(pair => pair.First.Laser != pair.Second.Laser);
+            var expectedInstructions = block.Commands.Count + transitions +
+                block.Commands.Count(command => command.GateDelayMs > 0) +
+                3 * block.Commands.Count(command => command.SpeedProfile is not null);
+            Assert.Equal(expectedInstructions, block.ControllerInstructionCount);
+        }
         // 等待期间不是运动指令：所有延迟命令本身仍是真实轨迹点。
         Assert.All(commands.Where(command => command.GateDelayMs > 0), command => Assert.True(double.IsFinite(command.Target.X.Value)));
     }
