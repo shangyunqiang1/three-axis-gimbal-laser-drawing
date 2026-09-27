@@ -298,8 +298,6 @@ if (-not $SkipInstaller) {
         if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 退出码 $LASTEXITCODE。" }
         $msiPath = Join-Path $stageRoot "$stageName.msi"
         if (-not (Test-Path $msiPath)) { throw "MSI 未生成：$msiPath" }
-        "安装包：$([System.IO.Path]::GetFileName($msiPath))（按用户安装，无需管理员；默认目录 %LocalAppData%\Programs\LaserDrawing，附开始菜单与桌面快捷方式）" |
-            Add-Content -Path (Join-Path $stage 'build-info.txt') -Encoding UTF8
     }
     catch {
         Write-Warning "安装包未生成：$($_.Exception.Message)"

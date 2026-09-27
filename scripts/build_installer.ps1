@@ -218,7 +218,12 @@ if (-not (Test-Path $OutputPath)) { throw "MSI 未生成：$OutputPath" }
 $msiBytes = (Get-Item $OutputPath).Length
 Write-Host ("    $OutputPath（{0:N1} MB）" -f ($msiBytes / 1MB)) -ForegroundColor Green
 
-if (-not $KeepWorkDir) { Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue }
+if (-not $KeepWorkDir) {
+    # WiX 会在 MSI 旁边放一份调试数据库（.wixpdb）；它不是交付物，留着只会让现场多一个文件。
+    $wixPdb = [System.IO.Path]::ChangeExtension($OutputPath, '.wixpdb')
+    if (Test-Path $wixPdb) { Remove-Item -Force $wixPdb }
+    Remove-Item -Recurse -Force $work -ErrorAction SilentlyContinue
+}
 
 Write-Host ''
 Write-Host '安装包已生成。' -ForegroundColor Green
