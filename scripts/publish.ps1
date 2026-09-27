@@ -28,6 +28,10 @@
 .PARAMETER SkipTools
   不发布两个诊断工具，只发布主程序。
 
+.PARAMETER SkipInstaller
+  不生成安装包（MSI）。默认会调 scripts\build_installer.ps1 生成，需要 WiX v5：
+  dotnet tool install --global wix --version 5.*。
+
 .PARAMETER OutputRoot
   输出根目录（相对仓库根），默认 dist。
 
@@ -48,6 +52,7 @@ param(
     [switch]$SkipTests,
     [switch]$NoZip,
     [switch]$SkipTools,
+    [switch]$SkipInstaller,
     [string]$OutputRoot = 'dist',
     [string]$Version
 )
@@ -282,10 +287,31 @@ if (-not $NoZip) {
     Write-Host ("    $zipPath（{0:N1} MB）" -f ($zipBytes / 1MB)) -ForegroundColor Green
 }
 
+# 安装包（MSI）与 zip 同源，都用这份发布目录。缺 WiX 工具链时只告警、不中断：
+# 先把 zip 交出去，安装包按提示补装工具后重跑本脚本即可。
+$msiPath = $null
+if (-not $SkipInstaller) {
+    Write-Step '生成安装包（MSI）'
+    $installerScript = Join-Path $repoRoot 'scripts\build_installer.ps1'
+    try {
+        & powershell -ExecutionPolicy Bypass -File $installerScript -PayloadDir $stage -Version $Version
+        if ($LASTEXITCODE -ne 0) { throw "build_installer.ps1 退出码 $LASTEXITCODE。" }
+        $msiPath = Join-Path $stageRoot "$stageName.msi"
+        if (-not (Test-Path $msiPath)) { throw "MSI 未生成：$msiPath" }
+        "安装包：$([System.IO.Path]::GetFileName($msiPath))（按用户安装，无需管理员；默认目录 %LocalAppData%\Programs\LaserDrawing，附开始菜单与桌面快捷方式）" |
+            Add-Content -Path (Join-Path $stage 'build-info.txt') -Encoding UTF8
+    }
+    catch {
+        Write-Warning "安装包未生成：$($_.Exception.Message)"
+        Write-Warning '安装 WiX 后重跑：dotnet tool install --global wix --version 5.*；或加 -SkipInstaller 明确跳过。'
+    }
+}
+
 Write-Host ''
 Write-Host '发布完成。' -ForegroundColor Green
 Write-Host "  发布目录：$stage"
 if ($zipPath) { Write-Host "  压缩包：  $zipPath" }
+if ($msiPath) { Write-Host "  安装包：  $msiPath" }
 if ($FrameworkDependent) {
     Write-Host '  注意：框架依赖发布，目标机需预装 .NET 8 Desktop Runtime（x64）。' -ForegroundColor Yellow
 }
