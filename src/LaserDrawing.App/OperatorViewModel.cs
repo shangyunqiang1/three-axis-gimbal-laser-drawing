@@ -55,9 +55,13 @@ internal static class ArtworkPreview
         var maxX = artwork.Max(point => point.U.Value);
         var minY = artwork.Min(point => point.V.Value);
         var maxY = artwork.Max(point => point.V.Value);
-        var width = Math.Max(maxX - minX, 1);
-        var height = Math.Max(maxY - minY, 1);
-        var scale = Math.Min((canvasWidth - 2 * padding) / width, (canvasHeight - 2 * padding) / height);
+        var width = maxX - minX;
+        var height = maxY - minY;
+        // A CAD source can be smaller than 1 mm and still fill the paper after layout.
+        // Only a truly zero-sized dimension should be ignored when fitting the preview.
+        var scale = width == 0 && height == 0 ? 1 : Math.Min(
+            width == 0 ? double.PositiveInfinity : (canvasWidth - 2 * padding) / width,
+            height == 0 ? double.PositiveInfinity : (canvasHeight - 2 * padding) / height);
         var offsetX = (canvasWidth - width * scale) / 2;
         var offsetY = (canvasHeight - height * scale) / 2;
         Point Transform(PaperPoint point) => new(offsetX + (point.U.Value - minX) * scale, canvasHeight - offsetY - (point.V.Value - minY) * scale);
