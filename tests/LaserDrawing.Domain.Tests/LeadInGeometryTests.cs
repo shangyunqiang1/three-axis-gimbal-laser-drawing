@@ -229,6 +229,103 @@ public sealed class LeadInGeometryTests
         Assert.Equal(3, CompositeSimpsonLength(shape, expectedParameter, 0, 100_000), 6);
     }
 
+    /// <summary>一次样条的二阶齐次导数为零；多项式与有理情形仍须能按真实弧长反向延长。</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Degree_one_spline_extends_by_arc_length(bool rational)
+    {
+        var shape = new SplineShape(
+            rational ? [new(0, 0, 1), new(20, 0, 2)] : [new(0, 0, 1), new(10, 0, 1)],
+            [0, 0, 1, 1], 1);
+        var curve = new SplineCurve(shape, "degree-one");
+        var stroke = new[] { OnCurvePoint(curve, 0), OnCurvePoint(curve, .05), OnCurvePoint(curve, .1) };
+
+        var path = LeadInBuilder.Build(stroke, 2, .02);
+
+        Assert.True(path.IsCurve);
+        Assert.Equal(-2, path.TransitionPoint.U.Value, 6);
+        Assert.Equal(0, path.TransitionPoint.V.Value, 9);
+        Assert.Equal(2, path.LengthMm, 6);
+        Assert.True(curve.TryBackwardParameter(0, 1, 2, out var extended, out var parameterError), parameterError);
+        Assert.Equal(rational ? -1.0 / 11 : -.2, extended, 8);
+        Assert.True(curve.TryEvaluate(extended, out var evaluated, out var evaluateError), evaluateError);
+        Assert.Equal(path.TransitionPoint.U.Value, evaluated.U, 8);
+        Assert.True(curve.TryArcLengthBetween(extended, 0, out var length, out var lengthError), lengthError);
+        Assert.Equal(2, length, 6);
+    }
+
+    [Fact]
+    public void Spline_with_zero_start_slope_uses_analytic_extension_arc_length()
+    {
+        var shape = new SplineShape(
+            [new(0, 0, 1), new(0, 0, 1), new(10, 0, 1), new(20, 0, 1)],
+            [0, 0, 0, 0, 1, 1, 1, 1], 3);
+        var curve = new SplineCurve(shape, "stationary-start");
+
+        Assert.True(curve.TryBackwardParameter(0, 1, 2, out var extended, out var error), error);
+        Assert.True(curve.TryArcLengthBetween(extended, 0, out var length, out error), error);
+        Assert.Equal(2, length, 6);
+        Assert.True(curve.TryEvaluate(extended, out var point, out error), error);
+        Assert.True(double.IsFinite(point.U));
+    }
+
+    [Fact]
+    public void Spline_parameter_search_finds_points_in_short_knot_spans()
+    {
+        var shape = new SplineShape(
+            [new(0, 0, 1), new(10, 0, 1), new(10, 10, 1), new(0, 0, 1),
+                new(0, 0, 1), new(100, 0, 1), new(100, 100, 1), new(0, 100, 1)],
+            [0, 0, 0, 0, .0001, .0001, .0001, .0001, 1, 1, 1, 1], 3);
+        Assert.True(shape.TryEvaluate(.00005, out var point, out var error), error);
+
+        Assert.True(shape.TryParameterAt(point, 1e-6, out var parameter, out error), error);
+        Assert.Equal(.00005, parameter, 8);
+    }
+
+    [Theory]
+    [InlineData(.001)]
+    [InlineData(.999)]
+    public void Spline_parameter_search_refines_near_span_endpoints(double expected)
+    {
+        var shape = new SplineShape(
+            [new(0, 0, 1), new(10.0 / 3, 0, 1), new(20.0 / 3, 0, 1), new(10, 0, 1)],
+            [0, 0, 0, 0, 1, 1, 1, 1], 3);
+        Assert.True(shape.TryEvaluate(expected, out var point, out var error), error);
+
+        Assert.True(shape.TryParameterAt(point, 1e-6, out var parameter, out error), error);
+        Assert.Equal(expected, parameter, 8);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Spline_lead_in_uses_the_drawn_side_of_an_internal_knot(bool forward)
+    {
+        var shape = new SplineShape(
+            [new(0, 0, 1), new(10, 0, 1), new(10, 0, 1), new(10, 20, 1)],
+            [0, 0, .5, .5, 1, 1], 1);
+        var curve = new SplineCurve(shape, "knot");
+        var stroke = new[] { OnCurvePoint(curve, .5), OnCurvePoint(curve, forward ? .55 : .45) };
+
+        var path = LeadInBuilder.Build(stroke, 2, .02);
+
+        Assert.Equal(forward ? 10 : 12, path.TransitionPoint.U.Value, 6);
+        Assert.Equal(forward ? -2 : 0, path.TransitionPoint.V.Value, 6);
+        Assert.Equal(2, path.LengthMm, 6);
+    }
+
+    [Fact]
+    public void Spline_arc_length_between_two_parameters_outside_the_domain_is_local()
+    {
+        var shape = new SplineShape([new(0, 0, 1), new(10, 0, 1)], [0, 0, 1, 1], 1);
+
+        Assert.True(shape.TryArcLengthBetween(-.4, -.2, out var head, out var error), error);
+        Assert.Equal(2, head, 8);
+        Assert.True(shape.TryArcLengthBetween(1.2, 1.4, out var tail, out error), error);
+        Assert.Equal(2, tail, 8);
+    }
+
     /// <summary>有理样条解析延续进入分母过零区间时明确拒绝该笔划的引入。</summary>
     [Fact]
     public void Rational_spline_with_a_pole_is_rejected()

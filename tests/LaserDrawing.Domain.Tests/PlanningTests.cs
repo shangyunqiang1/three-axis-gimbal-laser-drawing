@@ -4,6 +4,25 @@ namespace LaserDrawing.Domain.Tests;
 
 public class PlanningTests
 {
+    [Theory]
+    [InlineData(2e-9)]
+    [InlineData(1e-7)]
+    [InlineData(5e-6)]
+    public void Structural_inverse_resolves_nonzero_submicron_moves(double distance)
+    {
+        var model = new CalibratedKinematicsModel(new("micro", SchemaVersion: 2, LaserOffsetZ: 55), SoftLimits.Default);
+        var setup = new PaperSetup(new(1000), new(65), new(180), new(240), new(0), new(0), "micro");
+        var start = model.Inverse(new(new(20), new(30)), setup, null);
+        Assert.True(start.IsSuccess, start.Error);
+        var target = new PaperPoint(new(20 + distance), new(30));
+        var end = model.Inverse(target, setup, start.Value);
+        Assert.True(end.IsSuccess, end.Error);
+        Assert.NotEqual(start.Value, end.Value);
+        var projected = model.Forward(end.Value!, setup);
+        Assert.True(projected.IsSuccess, projected.Error);
+        Assert.InRange(Math.Abs(projected.Value!.U.Value - target.U.Value), 0, distance / 10);
+    }
+
     private static PaperSetup Setup => new(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
 
     [Fact]

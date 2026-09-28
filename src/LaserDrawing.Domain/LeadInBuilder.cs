@@ -76,6 +76,7 @@ public static class LeadInBuilder
 
         var curve = ResolveCurve(start, next, from, to, out var parameter, out var direction);
         if (curve is null) return LinePath(start, from, to, distanceMm);
+        if (curve is SplineCurve spline) curve = spline.ForLeadIn(parameter, direction);
 
         // 反向延长用真实弧长求根；随后核对求得的弧长，不把求解误差带进运动规划。
         if (!curve.TryBackwardParameter(parameter, direction, distanceMm, out var extension, out var extensionError))
@@ -126,7 +127,8 @@ public static class LeadInBuilder
             if (candidate.IsPeriodicParameter && Math.Abs(delta) > Math.PI)
                 delta -= Math.Sign(delta) * 2 * Math.PI;
             if (!double.IsFinite(delta) || Math.Abs(delta) <= 1e-12) continue;
-            if (Math.Abs(delta) > AmbiguousDirectionRadians) continue;
+            // 圆/椭圆用弧度，样条节点参数可以任意缩放，不能拿弧度阈值拒绝合法样条。
+            if (candidate.IsPeriodicParameter && Math.Abs(delta) > AmbiguousDirectionRadians) continue;
             parameter = fromParameter;
             direction = Math.Sign(delta);
             return candidate;

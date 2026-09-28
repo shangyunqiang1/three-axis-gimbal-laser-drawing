@@ -314,7 +314,9 @@ public sealed class CalibratedKinematicsModel(KinematicCalibration calibration, 
                 if (!projected.IsSuccess) return KinematicsResult<AxisPoint>.Failure(projected.Error!);
                 var eu = projected.Value!.U.Value - point.U.Value;
                 var ev = projected.Value.V.Value - point.V.Value;
-                if (Math.Sqrt(eu * eu + ev * ev) <= 1e-5)
+                // 规划器保留 >1e-9 mm 的纸面段；逆解必须比该阈值更精确，否则以上一点
+                // 为初值时会吞掉微短段，随后产生纸面有长度、三轴位移却为零的插补命令。
+                if (Math.Sqrt(eu * eu + ev * ev) <= 1e-10)
                 {
                     var limits = Limits;
                     return limits.Contains(currentAxes)

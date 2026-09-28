@@ -20,7 +20,7 @@ public readonly record struct PlanePoint(double U, double V)
 public abstract record SourceCurve
 {
     /// <summary>曲线延长算法版本：进入计划哈希，求解方式改变即使几何相同也必须让旧预检失效。</summary>
-    public const int AlgorithmVersion = 1;
+    public const int AlgorithmVersion = 2;
 
     public abstract string Kind { get; }
 
@@ -283,6 +283,17 @@ public sealed record SplineShape(
         Degree >= 1 && ControlPoints.Count > Degree && Knots.Count == ControlPoints.Count + Degree + 1 &&
         LastSpan >= FirstSpan;
 
+    /// <summary>固定引入起点所在的 Bézier 跨度，使域外延长、离散与弧长核对始终使用同一多项式。</summary>
+    internal SplineShape LeadInSpan(double parameter, int direction)
+    {
+        // 取正式首段前进侧的跨度，再把该跨度自身反向解析延长。
+        var span = SpanAt(parameter, backwards: direction < 0);
+        var controls = ControlPoints.Skip(span - Degree).Take(Degree + 1).ToArray();
+        var knots = Enumerable.Repeat(Knots[span], Degree + 1)
+            .Concat(Enumerable.Repeat(Knots[span + 1], Degree + 1)).ToArray();
+        return new SplineShape(controls, knots, Degree);
+    }
+
     /// <summary>求参数处的纸面点；参数超出有效域时同样按边界跨度的多项式解析求值。</summary>
     public bool TryEvaluate(double parameter, out PlanePoint point, out string? error)
     {
@@ -307,15 +318,13 @@ public sealed record SplineShape(
         if (!double.IsFinite(parameter)) { error = "样条参数无效。"; return false; }
 
         var backwards = direction > 0;
-        var span = SpanAt(parameter, backwards);
+        var span = SpanAt(parameter, backwards: direction < 0);
         var tau0 = LocalParameter(span, parameter);
         var slope = SlopeAt(span, tau0);
-        if (slope is not { } speed || !double.IsFinite(speed) || speed <= 1e-12)
-        {
-            error = "样条首端导数退化，无法确定延长方向上的弧长关系。";
-            return false;
-        }
-        var delta = lengthMm / speed;
+        // 起点可以是合法的驻点（例如首两个控制点重合）。此时一阶估计为零，
+        // 仍可从有限的局部参数步长扩张区间，并按真实弧长求根。
+        var delta = slope is { } speed && double.IsFinite(speed) && speed > 1e-12
+            ? lengthMm / speed : 1.0 / 16;
         if (!double.IsFinite(delta)) { error = "样条延长距离超出有效数值范围。"; return false; }
         // 弧长是参数的单调函数；先按一阶估计扩张到覆盖 L，再二分。
         var reached = LengthInSpan(span, tau0, tau0 + (backwards ? -delta : delta));
@@ -382,34 +391,43 @@ public sealed record SplineShape(
             error = "样条有效参数域无效。";
             return false;
         }
-        const int samples = 512;
+        const int samplesPerSpan = 32;
         var best = start;
         var bestDistance = double.PositiveInfinity;
-        for (var index = 0; index <= samples; index++)
+        // 全域均匀采样会完全跳过短节点跨度；逐跨度寻找局部极小值并保留端点。
+        for (var span = FirstSpan; span <= LastSpan; span++)
         {
-            var candidate = start + (end - start) * index / samples;
-            if (!TryEvaluate(candidate, out var evaluated, out _)) continue;
-            var distance = evaluated.DistanceTo(point);
-            if (distance >= bestDistance) continue;
-            bestDistance = distance;
-            best = candidate;
+            var lower = Knots[span];
+            var upper = Knots[span + 1];
+            if (!(upper > lower)) continue;
+            var distances = new double[samplesPerSpan + 1];
+            for (var index = 0; index <= samplesPerSpan; index++)
+            {
+                var candidate = lower + (upper - lower) * index / samplesPerSpan;
+                distances[index] = DistanceInSpan(candidate);
+                Consider(candidate, distances[index]);
+            }
+            for (var index = 0; index <= samplesPerSpan; index++)
+            {
+                if (index > 0 && distances[index] > distances[index - 1] ||
+                    index < samplesPerSpan && distances[index] > distances[index + 1]) continue;
+                var low = lower + (upper - lower) * Math.Max(0, index - 1) / samplesPerSpan;
+                var high = lower + (upper - lower) * Math.Min(samplesPerSpan, index + 1) / samplesPerSpan;
+                for (var iteration = 0; iteration < 96; iteration++)
+                {
+                    var left = low + (high - low) * 0.382;
+                    var right = low + (high - low) * 0.618;
+                    if (DistanceInSpan(left) <= DistanceInSpan(right)) high = right;
+                    else low = left;
+                    if (high - low <= 1e-14 * (1 + Math.Abs(high))) break;
+                }
+                var candidate = (low + high) / 2;
+                Consider(candidate, DistanceInSpan(candidate));
+            }
+            double DistanceInSpan(double candidate) =>
+                TryEvaluateSpan(span, LocalParameter(span, candidate), out var evaluated, out _)
+                    ? evaluated.DistanceTo(point) : double.PositiveInfinity;
         }
-        // 采样区间内再做黄金分割细化；最近点问题在局部是单峰的。
-        var step = (end - start) / samples;
-        var low = Math.Max(start, best - step);
-        var high = Math.Min(end, best + step);
-        for (var iteration = 0; iteration < 96; iteration++)
-        {
-            var left = low + (high - low) * 0.382;
-            var right = low + (high - low) * 0.618;
-            var leftDistance = DistanceAt(left);
-            var rightDistance = DistanceAt(right);
-            if (leftDistance <= rightDistance) high = right;
-            else low = left;
-            if (high - low <= 1e-14 * (1 + Math.Abs(high))) break;
-        }
-        best = (low + high) / 2;
-        bestDistance = DistanceAt(best);
         if (!double.IsFinite(bestDistance) || bestDistance > toleranceMm)
         {
             error = $"点 {point} 不在该样条上（偏差 {bestDistance:F6} mm）。";
@@ -418,8 +436,12 @@ public sealed record SplineShape(
         parameter = best;
         return true;
 
-        double DistanceAt(double candidate) => TryEvaluate(candidate, out var evaluated, out _)
-            ? evaluated.DistanceTo(point) : double.PositiveInfinity;
+        void Consider(double candidate, double distance)
+        {
+            if (distance >= bestDistance) return;
+            bestDistance = distance;
+            best = candidate;
+        }
     }
 
     public double? CurvatureRadius(double parameter)
@@ -455,24 +477,28 @@ public sealed record SplineShape(
         var total = 0.0;
         if (low < domainStart)
         {
-            if (LengthInSpan(FirstSpan, LocalParameter(FirstSpan, low), 0) is not { } head)
+            var headEnd = Math.Min(high, domainStart);
+            if (LengthInSpan(FirstSpan, LocalParameter(FirstSpan, low),
+                    LocalParameter(FirstSpan, headEnd)) is not { } head)
             {
                 error = "样条弧长积分产生无效数值。";
                 return false;
             }
             total += Math.Abs(head);
-            low = domainStart;
         }
         if (high > domainEnd)
         {
-            if (LengthInSpan(LastSpan, 1, LocalParameter(LastSpan, high)) is not { } tail)
+            var tailStart = Math.Max(low, domainEnd);
+            if (LengthInSpan(LastSpan, LocalParameter(LastSpan, tailStart),
+                    LocalParameter(LastSpan, high)) is not { } tail)
             {
                 error = "样条弧长积分产生无效数值。";
                 return false;
             }
             total += Math.Abs(tail);
-            high = domainEnd;
         }
+        low = Math.Max(low, domainStart);
+        high = Math.Min(high, domainEnd);
         for (var span = FirstSpan; span <= LastSpan && low < high; span++)
         {
             var lower = Knots[span];
@@ -593,11 +619,13 @@ public sealed record SplineShape(
         var x1 = Differences(x);
         var y1 = Differences(y);
         var w1 = Differences(w);
-        var x2 = Differences(x1);
-        var y2 = Differences(y1);
-        var w2 = Differences(w1);
         if (!TryBezierAt(x1, y1, w1, tau, out var n1x, out var n1y, out var n1w, out error)) return false;
-        if (!TryBezierAt(x2, y2, w2, tau, out var n2x, out var n2y, out var n2w, out error)) return false;
+        // 一次 Bézier 的齐次二阶导数恒为零，但有理曲线按商法则求得的二阶导数仍可能非零。
+        var n2x = 0.0;
+        var n2y = 0.0;
+        var n2w = 0.0;
+        if (Degree > 1 && !TryBezierAt(Differences(x1), Differences(y1), Differences(w1), tau,
+                out n2x, out n2y, out n2w, out error)) return false;
         first = new((n1x - u * n1w) / nw, (n1y - v * n1w) / nw);
         second = new((n2x - 2 * first.U * n1w - u * n2w) / nw, (n2y - 2 * first.V * n1w - v * n2w) / nw);
         if (!double.IsFinite(first.U) || !double.IsFinite(first.V) ||
@@ -672,6 +700,8 @@ public sealed record SplineShape(
 /// <summary>样条笔划首段的几何来源：形状（可在所有采样点之间共享）加上来源说明。</summary>
 public sealed record SplineCurve(SplineShape Shape, string Origin) : SourceCurve
 {
+    internal SplineCurve ForLeadIn(double parameter, int direction) =>
+        new(Shape.LeadInSpan(parameter, direction), Origin);
     public override string Kind => "spline";
     public override string Describe() => $"样条 {Origin}";
 
