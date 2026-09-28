@@ -133,8 +133,28 @@ public sealed class PreflightService
                     $"允许范围 X {limits.XMin.Value:F2}~{limits.XMax.Value:F2} mm、" +
                     $"A {limits.AMin.Value:F2}~{limits.AMax.Value:F2}°、B {limits.BMin.Value:F2}~{limits.BMax.Value:F2}°。");
         }
+        // 补给密度守卫：流式绘图要求上位机在绘制全程持续补满控制器缓冲。扣除预装与缓冲容量的指令数
+        // 除以绘制时长，得出必须持续维持的下发速率；超过预算的图纸会在中途耗尽缓冲并触发
+        // 「流式补给耗尽」中止，必须在预检阶段就拦下并提示可调的密度旋钮。
+        if (plan is { } feedPlan && feedPlan.EffectiveDrawingSeconds > 0)
+        {
+            var totalInstructions = feedPlan.Blocks.Sum(block => block.ControllerInstructionCount);
+            var sustainedInstructions = Math.Max(0, totalInstructions - recipe.EffectiveBufferCapacity);
+            var requiredRate = sustainedInstructions / feedPlan.EffectiveDrawingSeconds;
+            if (requiredRate > SustainedFeedInstructionBudgetPerSecond)
+                failures.Add($"轨迹补给密度超限：本图需要以上位机持续下发 {requiredRate:F0} 条控制器指令/秒，" +
+                    $"超出可保障的 {SustainedFeedInstructionBudgetPerSecond} 条/秒，绘制中途缓冲将耗尽。" +
+                    "请增大配方「最大线段长度」、减少 X 往返次数，或关闭「超限处局部降速」后重新预检。");
+        }
         return failures.Count == 0 ? PreflightResult.Success : new(false, failures);
     }
+
+    /// <summary>
+    /// 批量上传（一次 DirectCommand 事务携带整段 MOVEABS/参数串）下单次事务只占一次往返：
+    /// 128 条指令的块在 2 ms 级往返下约需十余次事务/秒即可喂满，再叠加快照与门控查询的开销，
+    /// 2500 条指令/秒的预算留有约一个数量级的余量（现场断流复现图的最高密度约 1130 条/秒）。
+    /// </summary>
+    public const int SustainedFeedInstructionBudgetPerSecond = 2500;
 
     private static int EffectiveControllerBufferCapacity(DeviceSnapshot snapshot, int? identifiedControllerBufferCapacity)
     {

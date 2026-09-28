@@ -48,6 +48,15 @@ public sealed record ZMotionOptions
     /// </summary>
     public int DrainedLineSlotHold { get; init; } = 1;
     public int CancelMode { get; init; } = 2;
+    /// <summary>
+    /// 流式缓冲块批量下发（默认开启）：把块内 MOVEABS/MOVEABSSP 与 SP 速度参数拼成多行 RTBasic
+    /// 字符串，用一次 ZAux_DirectCommand 事务代替逐指令一次往返，消除高密度轨迹的补给吞吐瓶颈。
+    /// 连接后的首次预装会用「两行 MERGE 写 + 读回核验」探测控制器的多行解析能力，探测失败自动
+    /// 整会话回退到逐指令单发。现场若需回退老行为，把本字段改为 false。
+    /// </summary>
+    public bool StreamingBulkUploadEnabled { get; init; } = true;
+    /// <summary>单条批量串的字节预算（含行分隔符）。官方示例拼接守卫为 1000 字符，默认 768 留出余量。</summary>
+    public int StreamingBulkChunkBytes { get; init; } = 768;
     public KinematicCalibration? Kinematics { get; init; }
     public EngineeringConfiguration? Engineering { get; init; }
     public bool IsConnectionConfigured => System.Net.IPAddress.TryParse(ControllerIp, out _);
@@ -114,6 +123,8 @@ public sealed record ZMotionOptions
             throw new InvalidOperationException("drainedLineSlotHold 必须在 0 到 64 之间。");
         if (DrainedLineSlotHold >= BufferCapacity)
             throw new InvalidOperationException("drainedLineSlotHold 必须小于 bufferCapacity。");
+        if (StreamingBulkChunkBytes is < 128 or > 1000)
+            throw new InvalidOperationException("streamingBulkChunkBytes 必须在 128 到 1000 之间。");
         if (XAxis == AAxis || XAxis == BAxis || AAxis == BAxis)
             throw new InvalidOperationException("X、A、B 必须映射到三个不同的物理轴，不能重复配置轴号。");
     }

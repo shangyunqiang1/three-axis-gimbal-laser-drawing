@@ -5,7 +5,7 @@ namespace LaserDrawing.Application.Tests;
 
 /// <summary>
 /// 内置配方是唯一的「演示」配方，其数值即当前现场设定（画直线 200、画曲线 100、空走 500、待机 200、
-/// 加减速 500、向心上限 500、容差 0.20、空走过渡 10、最大线段 1、尖角保真最小直线 8）；
+/// 加减速 500、向心上限 500、容差 0.20、空走过渡 10、最大线段 3、尖角保真最小直线 8）；
 /// 绘图选项按现场勾选状态：尖角保真与局部降速开启，X 往返自动调整关闭。
 /// </summary>
 public class RecipeConfigurationStoreTests
@@ -19,7 +19,7 @@ public class RecipeConfigurationStoreTests
         Assert.Equal("200.00", recipe.DrawingSpeed);
         Assert.Equal("0.20", recipe.SegmentTolerance);
         Assert.Equal("500.00", recipe.CornerAcceleration);
-        Assert.Equal("1", recipe.MaxSegmentLength);
+        Assert.Equal("3", recipe.MaxSegmentLength);
         Assert.Equal("500.00", recipe.CurveCentripetalAcceleration);
         Assert.Equal("100.00", recipe.CurveSpeed);
         Assert.Equal("500.00", recipe.RapidSpeed);

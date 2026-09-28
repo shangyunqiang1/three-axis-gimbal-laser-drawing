@@ -546,6 +546,106 @@ public sealed class ZMotionControllerTests
         [new(new(new(0), new(0), new(0)), LaserGate.Off), new(new(new(1), new(1), new(1)), LaserGate.Off, true)], "test");
 
     [Fact]
+    public async Task Bulk_upload_is_probed_once_and_batches_moves_and_parameters()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(0,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            ..Enumerable.Range(1, 12).Select(i => new MotionCommand(
+                new(new(i), new(i * .5), new(-i * 2)), LaserGate.Off,
+                SpeedProfile: new(25, 0, 0, Acceleration: 120))),
+            new(new(new(12), new(6), new(-24)), LaserGate.Off, true),
+        ], "bulk-batching");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        // 探测恰好一次：两行 MERGE 写 + 一次读回，且发生在任何轨迹批量之前。
+        var probe = Assert.Single(native.DirectCommands, command => command.StartsWith("MERGE(", StringComparison.Ordinal));
+        Assert.Equal($"MERGE(0)=0\nMERGE(0)=1", probe);
+        Assert.Equal(1, native.DirectCommands.Count(command => command == "?MERGE(0)"));
+        // 全部 12 条 SP 亮光空移进入批量串：BASE 开头、参数行在 MOVEABSSP 之前。
+        var bulk = native.DirectCommands.Where(command => command.Contains("MOVEABSSP(", StringComparison.Ordinal)).ToList();
+        Assert.Equal(12, native.MoveAbsSpCalls);
+        Assert.All(bulk, command => Assert.StartsWith("BASE(0,1,2)\n", command));
+        Assert.All(bulk, command => Assert.True(command.Length <= 768, $"chunk too large: {command.Length}"));
+        Assert.Contains(bulk, command => command.Contains("FORCE_SPEED(0)=25", StringComparison.Ordinal));
+        Assert.Contains(bulk, command => command.Contains("MOVE_PARA(ACCEL,0,120) axis(0)", StringComparison.Ordinal));
+        // 门控转换不走批量：块内只有首尾关光，没有 MOVE_OP（无亮光段）。
+        Assert.Empty(native.MoveOpValues);
+    }
+
+    [Fact]
+    public async Task Bulk_upload_probe_failure_falls_back_to_single_command_upload_for_the_connection()
+    {
+        var native = new FakeZMotionNative { FailDirectCommandWhenContains = "MERGE(" };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+
+        Assert.Equal(2, native.MoveAbsCalls); // 回退后与单发路径完全一致
+        Assert.DoesNotContain(native.DirectCommands, command => command.Contains("MOVEABS(", StringComparison.Ordinal) && command.Contains('\n'));
+    }
+
+    [Fact]
+    public async Task Bulk_upload_disabled_by_option_skips_probe_and_batches()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with { StreamingBulkUploadEnabled = false }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+        await controller.PreloadAsync(SmallBlock(0), CancellationToken.None);
+
+        Assert.Equal(2, native.MoveAbsCalls);
+        Assert.DoesNotContain(native.DirectCommands, command => command.StartsWith("MERGE(", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Bulk_upload_respects_the_configured_byte_budget_per_transaction()
+    {
+        var native = new FakeZMotionNative();
+        await using var controller = new ZMotionController(VerifiedOptions() with { StreamingBulkChunkBytes = 128 }, native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(0,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            ..Enumerable.Range(1, 20).Select(i => new MotionCommand(new(new(i), new(i * .5), new(-i * 2)), LaserGate.Off, true)),
+        ], "bulk-budget");
+
+        await controller.PreloadAsync(block, CancellationToken.None);
+
+        var bulk = native.DirectCommands.Where(command => command.Contains("MOVEABS(", StringComparison.Ordinal)).ToList();
+        Assert.True(bulk.Count > 1, "小字节预算必须切成多个事务");
+        Assert.All(bulk, command => Assert.True(command.Length <= 128, $"chunk too large: {command.Length}"));
+        Assert.All(bulk, command => Assert.StartsWith("BASE(0,1,2)\n", command));
+        Assert.Equal(21, native.MoveAbsCalls); // 引入空移 + 20 条轮廓段
+    }
+
+    [Fact]
+    public async Task Bulk_upload_failure_mid_chunk_aborts_the_streaming_session()
+    {
+        var native = new FakeZMotionNative { FailMoveAt = 3 };
+        await using var controller = new ZMotionController(VerifiedOptions(), native);
+        await controller.ConnectAsync(CancellationToken.None);
+        var block = new BufferBlock(0,
+        [
+            new(new(new(0), new(0), new(0)), LaserGate.Off),
+            ..Enumerable.Range(1, 8).Select(i => new MotionCommand(new(new(i), new(i * .5), new(-i * 2)), LaserGate.Off, true)),
+        ], "bulk-failure");
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.PreloadAsync(block, CancellationToken.None));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => controller.TryAppendAsync(SmallBlock(1), CancellationToken.None));
+    }
+
+    [Fact]
+    public void Bulk_chunk_byte_budget_is_validated()
+    {
+        Assert.Throws<InvalidOperationException>(() => (VerifiedOptions() with { StreamingBulkChunkBytes = 100 }).ValidateForConnection());
+        Assert.Throws<InvalidOperationException>(() => (VerifiedOptions() with { StreamingBulkChunkBytes = 1001 }).ValidateForConnection());
+    }
+
+    [Fact]
     public async Task Preload_streams_move_delay_after_each_gate_transition()
     {
         var native = new FakeZMotionNative();
@@ -1269,7 +1369,16 @@ public sealed class ZMotionControllerTests
         await using var controller = new ZMotionController(VerifiedOptions(), native);
         await controller.ConnectAsync(CancellationToken.None);
         await controller.PreloadAsync(block, CancellationToken.None);
-        Assert.Equal(expected.Select(p => ((float)p.CruiseSpeed, (float)p.StartSpeed, (float)p.EndSpeed)), native.SpProfiles);
+        // 批量路径的速度参数经 %f 六位小数字符串往返（与 zauxdll 的真实下发一致），逐项按 1e-4 容差比较。
+        var expectedProfiles = expected.Select(p => ((float)p.CruiseSpeed, (float)p.StartSpeed, (float)p.EndSpeed)).ToArray();
+        Assert.Equal(expectedProfiles.Length, native.SpProfiles.Count);
+        Assert.All(expectedProfiles.Zip(native.SpProfiles), pair =>
+        {
+            var (want, got) = pair;
+            Assert.True(MathF.Abs(want.Item1 - got.Item1) <= 1e-4, $"cruise {want.Item1:R} vs {got.Item1:R}");
+            Assert.True(MathF.Abs(want.Item2 - got.Item2) <= 1e-4, $"start {want.Item2:R} vs {got.Item2:R}");
+            Assert.True(MathF.Abs(want.Item3 - got.Item3) <= 1e-4, $"end {want.Item3:R} vs {got.Item3:R}");
+        });
         var cornerAcceleration = block.Commands.First(c => c.Laser == LaserGate.On).SpeedProfile!.Acceleration;
         Assert.NotNull(cornerAcceleration);
         Assert.Contains(native.MoveParaWrites, write =>
@@ -1905,7 +2014,58 @@ public sealed class ZMotionControllerTests
         public int DirectCommand(IntPtr handle, string command, StringBuilder response, int responseCapacity)
         {
             DirectCommands.Add(command);
-            if (FailDirectCommand) return 1;
+            if (FailDirectCommand || (FailDirectCommandWhenContains is { } needle && command.Contains(needle, StringComparison.Ordinal))) return 1;
+            // 批量下发：控制器按 \n 逐行解析；这里把批量行折算进与 ZAux_Direct 单发相同的计数与顺序，
+            // 使批量与单发两条路径在断言上等价。
+            foreach (var rawLine in command.Split('\n'))
+            {
+                var line = rawLine.Trim();
+                if (line.Length == 0 || line.StartsWith("BASE(", StringComparison.Ordinal)) continue;
+                if (line.StartsWith("?MERGE(", StringComparison.Ordinal))
+                {
+                    response.Append(MergeState.ToString(CultureInfo.InvariantCulture));
+                    return 0;
+                }
+                if (line.StartsWith("MERGE(", StringComparison.Ordinal))
+                {
+                    MergeState = int.Parse(line[(line.IndexOf('=') + 1)..], CultureInfo.InvariantCulture);
+                    continue;
+                }
+                if (line.StartsWith("MOVE_PARA(", StringComparison.Ordinal))
+                {
+                    // 行格式：MOVE_PARA(<参数名>,<轴>,<值>) axis(<基准轴>)
+                    var open = line.IndexOf('(');
+                    var close = line.IndexOf(')');
+                    var parts = line[(open + 1)..close].Split(',');
+                    var parameter = parts[0];
+                    var axis = uint.Parse(parts[1], CultureInfo.InvariantCulture);
+                    var value = float.Parse(parts[2], CultureInfo.InvariantCulture);
+                    var baseAxis = uint.Parse(line[(line.LastIndexOf('(') + 1)..].TrimEnd(')'), CultureInfo.InvariantCulture);
+                    QueueCleared = false;
+                    MoveParaWrites.Add((baseAxis, parameter, axis, value));
+                    StreamingCallOrder.Add($"para:{parameter}:{value.ToString("R", CultureInfo.InvariantCulture)}");
+                    if (MoveParaResult != 0) return MoveParaResult;
+                    continue;
+                }
+                var assigned = AssignSpeedParameter(line);
+                if (assigned) continue;
+                if (line.StartsWith("MOVEABSSP(", StringComparison.Ordinal))
+                {
+                    QueueCleared = false;
+                    MoveAbsSpCalls++;
+                    StreamingCallOrder.Add("move");
+                    SpProfiles.Add((_forceSpeed, _startMoveSpeed, _endMoveSpeed));
+                    continue;
+                }
+                if (line.StartsWith("MOVEABS(", StringComparison.Ordinal))
+                {
+                    QueueCleared = false;
+                    MoveAbsCalls++;
+                    StreamingCallOrder.Add("move");
+                    if (MoveAbsCalls == FailMoveAt) return 1;
+                    continue;
+                }
+            }
             if (command.StartsWith("?FS_LIMIT(", StringComparison.Ordinal) || command.StartsWith("?RS_LIMIT(", StringComparison.Ordinal))
             {
                 var forward = command.StartsWith("?FS_LIMIT(", StringComparison.Ordinal);
@@ -1928,6 +2088,21 @@ public sealed class ZMotionControllerTests
 
         /// <summary>Simulates a controller that does not answer the limit query at all.</summary>
         public bool FailDirectCommand { get; set; }
+        /// <summary>包含该子串的 DirectCommand 一律失败：用于模拟多行探测失败或批量块下发失败。</summary>
+        public string? FailDirectCommandWhenContains { get; set; }
+        public int MergeState { get; private set; }
+        /// <summary>按 \n 分隔的多行批量命令（含探测命令）。</summary>
+        public List<string> BulkCommands { get; } = [];
+        private bool AssignSpeedParameter(string line)
+        {
+            var separator = line.IndexOf('=');
+            if (separator <= 0) return false;
+            var value = float.Parse(line[(separator + 1)..], CultureInfo.InvariantCulture);
+            if (line.StartsWith("FORCE_SPEED(", StringComparison.Ordinal)) { _forceSpeed = value; SpParameterWrites++; return true; }
+            if (line.StartsWith("STARTMOVE_SPEED(", StringComparison.Ordinal)) { _startMoveSpeed = value; SpParameterWrites++; return true; }
+            if (line.StartsWith("ENDMOVE_SPEED(", StringComparison.Ordinal)) { _endMoveSpeed = value; SpParameterWrites++; return true; }
+            return false;
+        }
         public int SingleDatum(IntPtr handle, int axis, int mode) { SingleDatumRequest = (axis, mode); return 0; }
         public int SetDatumOffpos(IntPtr handle, uint axis, float offset) { DatumOffsetWrite = (axis, offset); _datumOffset = offset; BusHomingCalls.Add("set-offset"); return 0; }
         public int GetDatumOffpos(IntPtr handle, uint axis, ref float offset) { offset = _datumOffset; BusHomingCalls.Add("get-offset"); return 0; }

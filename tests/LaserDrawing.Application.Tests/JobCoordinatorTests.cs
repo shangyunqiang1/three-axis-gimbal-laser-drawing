@@ -94,6 +94,35 @@ public class JobCoordinatorTests
     }
 
     [Fact]
+    public async Task Preflight_rejects_plans_whose_sustained_feed_rate_exceeds_the_budget()
+    {
+        await using var controller = TestLimits.LegacySimulator();
+        await controller.ConnectAsync(CancellationToken.None);
+        var snapshot = await controller.ReadSnapshotAsync(CancellationToken.None);
+        var setup = new PaperSetup(new(1000), new(1000), new(800), new(600), new(0), new(0), "dh-v1");
+        var recipe = new Recipe("test", 120, .2) { RapidApproachDistanceMm = 0 };
+        // 40 块 × 100 条指令、1 秒绘完：扣除缓冲容量后约 3500 条/秒，超出 2500 条/秒的保障预算。
+        var dense = new PlanSnapshot("dense", "hash",
+            Enumerable.Range(0, 40).Select(index => new BufferBlock(index,
+                Enumerable.Range(0, 100).Select(point => new MotionCommand(
+                    new AxisPoint(new(40 + point), new(0), new(0)), LaserGate.Off,
+                    IsContourBoundary: point == 99)).ToArray(), "dense-hash")).ToArray(),
+            TimeSpan.Zero) { EffectiveDrawingSeconds = 1 };
+
+        var rejected = new PreflightService().Validate(snapshot, setup, recipe, dense);
+
+        Assert.False(rejected.Passed);
+        Assert.Contains(rejected.Failures, failure => failure.Contains("轨迹补给密度超限") && failure.Contains("最大线段长度"));
+
+        // 低密度计划不受影响：同样的输入只有两块指令时正常通过。
+        var sparse = Plan(new BufferBlock(0,
+            [new(AxisPoint.Standby, LaserGate.Off), new(new AxisPoint(new(40), new(0), new(0)), LaserGate.Off, true)], "hash"));
+        var passed = new PreflightService().Validate(snapshot, setup, recipe, sparse);
+        Assert.True(passed.Passed, string.Join(" ", passed.Failures));
+        Assert.DoesNotContain(passed.Failures, failure => failure.Contains("补给密度"));
+    }
+
+    [Fact]
     public async Task Start_requires_connection_and_then_preloads_a_valid_block()
     {
         await using var controller = TestLimits.LegacySimulator();

@@ -42,6 +42,10 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
     private DateTimeOffset? _lastDynamicReadAttemptedAt;
     private bool? _lastDynamicReadSucceeded;
     private readonly HashSet<EngineeringAxis> _confirmedDriveHoming = [];
+    /// <summary>多行批量下发能力按连接探测一次：true 表示本连接已确认控制器按序解析多行命令。</summary>
+    private bool _bulkUploadProbeDone;
+    /// <summary>探测失败或配置关闭时整连接回退到逐指令单发，行为与批量上传引入前完全一致。</summary>
+    private bool _bulkUploadAvailable;
 
     /// <summary>
     /// TABLE(90..92) 记录 X/A/B 的回零确认。TABLE 是控制器掉电即失的易失区：软件重启后标记仍在（控制器
@@ -309,6 +313,7 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             ValidateStreamingBlock(block);
             await PauseAndVerifyBeforeBufferedWriteAsync(cancellationToken);
             SetLaserImmediately(false);
+            EnsureBulkUploadProbedUnsafe();
             if (ReadFreeLineSlots() < block.ControllerInstructionCount + StreamingReserveLineSlots)
                 throw new InvalidOperationException("控制器剩余直线缓冲不足以安全预装首块并保留保护余量。");
             UploadStreamingBlock(block, cancellationToken);
@@ -658,11 +663,54 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             Check("ZAux_Direct_SetMerge", _native.SetMerge(_handle, axes[0], 1));
             var currentGate = LaserGate.Off;
             float? activeAcceleration = null;
+            // 批量缓冲：把连续的 MOVEABS/MOVEABSSP 与 SP 速度参数拼成多行 RTBasic 一次下发；
+            // 门控与局部加速度指令在块内只有寥寥几条，保持 ZAux_Direct 单发并强制先冲刷批量。
+            var batch = new System.Text.StringBuilder();
+            var batchLines = 0;
+            var batchHasBase = false;
+            var bulk = _bulkUploadAvailable;
+
+            void AppendBulkLine(string line)
+            {
+                if (batchLines > 0 && (batchLines >= StreamingBlockEncoding.MaxChunkLines ||
+                        StreamingBlockEncoding.ExceedsChunk(batch, line, _options.StreamingBulkChunkBytes)))
+                    FlushBulk();
+                if (!batchHasBase)
+                {
+                    batch.Append(StreamingBlockEncoding.BaseLine(axes)).Append(StreamingBlockEncoding.LineSeparator);
+                    batchHasBase = true;
+                }
+                batch.Append(line).Append(StreamingBlockEncoding.LineSeparator);
+                batchLines++;
+            }
+
+            void FlushBulk()
+            {
+                if (batchLines == 0) return;
+                var response = new System.Text.StringBuilder(256);
+                Check("ZAux_DirectCommand", _native.DirectCommand(_handle, batch.ToString(), response, response.Capacity));
+                batch.Clear();
+                batchLines = 0;
+                batchHasBase = false;
+            }
+
+            // MOVE_PARA 在两种路径下顺序与语义一致：批量时拼行，回退时单发。
+            void AppendMovePara(string parameter, float value)
+            {
+                if (!bulk)
+                {
+                    Check($"ZAux_Direct_MovePara({parameter})", _native.MovePara(_handle, (uint)axes[0], parameter, (uint)axes[0], value));
+                    return;
+                }
+                AppendBulkLine(StreamingBlockEncoding.MoveParaLine((uint)axes[0], parameter, (uint)axes[0], value));
+            }
+
             foreach (var command in block.Commands)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (command.Laser != currentGate)
                 {
+                    FlushBulk();
                     Check("ZAux_Direct_MoveOp", _native.MoveOp(_handle, _options.BufferAnchorAxis, _options.LaserOutput, ToNativeOutput(command.Laser == LaserGate.On)));
                     // 门控转换后的缓冲等待与 MOVE_OP、后续插补进入同一运动队列；值为 0 不下发。
                     if (command.GateDelayMs > 0)
@@ -680,34 +728,49 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
                     {
                         CaptureAccelerationBaselineUnsafe();
                         _accelerationRestorePending = true;
-                        Check("ZAux_Direct_MovePara(ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], limitedAcceleration));
-                        Check("ZAux_Direct_MovePara(DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], limitedAcceleration));
+                        AppendMovePara("ACCEL", limitedAcceleration);
+                        AppendMovePara("DECEL", limitedAcceleration);
                     }
                     else
                     {
                         var baseline = _streamingAccelerationBaseline!.Value;
-                        Check("ZAux_Direct_MovePara(restore ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], baseline.Accel));
-                        Check("ZAux_Direct_MovePara(restore DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], baseline.Decel));
+                        AppendMovePara("ACCEL", baseline.Accel);
+                        AppendMovePara("DECEL", baseline.Decel);
                     }
                     activeAcceleration = requestedAcceleration;
                 }
                 if (command.SpeedProfile is { } speed)
                 {
-                    Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
-                    Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
-                    Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
-                    Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
+                    if (bulk)
+                    {
+                        AppendBulkLine(StreamingBlockEncoding.ForceSpeedLine(axes[0], (float)speed.CruiseSpeed));
+                        AppendBulkLine(StreamingBlockEncoding.StartMoveSpeedLine(axes[0], (float)speed.StartSpeed));
+                        AppendBulkLine(StreamingBlockEncoding.EndMoveSpeedLine(axes[0], (float)speed.EndSpeed));
+                        AppendBulkLine(StreamingBlockEncoding.MoveLine(speedProfile: true, positions));
+                    }
+                    else
+                    {
+                        Check("ZAux_Direct_SetForceSpeed", _native.SetForceSpeed(_handle, axes[0], (float)speed.CruiseSpeed));
+                        Check("ZAux_Direct_SetStartMoveSpeed", _native.SetStartMoveSpeed(_handle, axes[0], (float)speed.StartSpeed));
+                        Check("ZAux_Direct_SetEndMoveSpeed", _native.SetEndMoveSpeed(_handle, axes[0], (float)speed.EndSpeed));
+                        Check("ZAux_Direct_MoveAbsSp", _native.MoveAbsSp(_handle, axes.Length, axes, positions));
+                    }
+                }
+                else if (bulk)
+                {
+                    AppendBulkLine(StreamingBlockEncoding.MoveLine(speedProfile: false, positions));
                 }
                 else
                 {
                     Check("ZAux_Direct_MoveAbs", _native.MoveAbs(_handle, axes.Length, axes, positions));
                 }
             }
+            FlushBulk();
             if (activeAcceleration is not null)
             {
                 var baseline = _streamingAccelerationBaseline!.Value;
-                Check("ZAux_Direct_MovePara(restore ACCEL)", _native.MovePara(_handle, (uint)axes[0], "ACCEL", (uint)axes[0], baseline.Accel));
-                Check("ZAux_Direct_MovePara(restore DECEL)", _native.MovePara(_handle, (uint)axes[0], "DECEL", (uint)axes[0], baseline.Decel));
+                AppendMovePara("ACCEL", baseline.Accel);
+                AppendMovePara("DECEL", baseline.Decel);
             }
         }
         catch
@@ -716,6 +779,24 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
             AbortStreamingUnsafe();
             throw;
         }
+    }
+
+    /// <summary>
+    /// 连接后的首次预装时探测控制器的多行命令解析能力：一个事务里写 MERGE 0 再写 1，读回必须为 1。
+    /// 控制器按序逐行解析时两条都生效；只认单条命令的固件只会留下第一行（MERGE=0），读回为 0 即回退。
+    /// 探测点位于缓冲已暂停、轴静止的安全窗口，MERGE 只影响后续混合插补且块上传本身就会重写为 1。
+    /// </summary>
+    private void EnsureBulkUploadProbedUnsafe()
+    {
+        if (_bulkUploadProbeDone || !_options.StreamingBulkUploadEnabled) return;
+        _bulkUploadProbeDone = true;
+        var axis = _options.BufferAnchorAxis;
+        var probe = $"MERGE({axis})=0{StreamingBlockEncoding.LineSeparator}MERGE({axis})=1";
+        var response = new System.Text.StringBuilder(64);
+        _bulkUploadAvailable =
+            _native.DirectCommand(_handle, probe, response, response.Capacity) == 0 &&
+            TryQueryAxisValue($"?MERGE({axis})", out var merged) &&
+            merged >= 0.5;
     }
 
     private void AbortStreamingUnsafe()
@@ -1126,6 +1207,9 @@ public sealed class ZMotionController : IMotionController, IStreamingMotionContr
         }
 
         _connected = true;
+        // 每次连接重新探测多行批量下发能力：不同固件/型号的支持情况可能不同。
+        _bulkUploadProbeDone = false;
+        _bulkUploadAvailable = true;
         try
         {
             SetLaserImmediately(false);

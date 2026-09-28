@@ -9,10 +9,13 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
     bool LocalDynamicSlowdown = false)
 {
     /// <summary>
-    /// 内置配方：现场只使用「演示」一种，其数值即现场调试运行的当前设定（2026-09-27 复核）
+    /// 内置配方：现场只使用「演示」一种，其数值即现场调试运行的当前设定（2026-09-28 复核）
     /// （画直线 200、画曲线 100、空走 500、待机 200、加减速 500、向心上限 500、容差 0.20、空走过渡 10、
-    /// 最大线段 1、尖角保真最小直线 8）。只用于首次运行与旧文件自愈：现场每次保存都会覆盖 recipes.json，
+    /// 最大线段 3、尖角保真最小直线 8）。只用于首次运行与旧文件自愈：现场每次保存都会覆盖 recipes.json，
     /// 此后开机取的都是文件里的值。
+    /// 最大线段长度由 1 mm 调到 3 mm（2026-09-28）：1 mm 的指令密度超出上位机流式补给吞吐，实机演示
+    /// 莲花/五角星时控制器缓冲耗尽，触发「流式补给耗尽」中止；3 mm 只放松长直线段上限，曲线仍按
+    /// 0.20 mm 容差细分，画质无可辨差异。
     /// 绘图选项按现场当前勾选状态随包：尖角保真与超限处局部降速开启，「轴动态限制优化（自动调整 X 往返）」关闭。
     /// 尖角保真最小直线长度现场由 5 mm 调到 8 mm：只有转角两侧的直线都长于该值才零速停车，
     /// 导入折线与离散样条弦的微段都短于它、不再逐点停车；内置图案的真实直边（五角星最短约 46 mm）
@@ -23,7 +26,7 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
         "演示",
         [
             new RecipeCard("演示", "demo-v1", "200.00", "0.20", "500.00",
-                MaxSegmentLength: "1", CurveCentripetalAcceleration: "500.00",
+                MaxSegmentLength: "3", CurveCentripetalAcceleration: "500.00",
                 CurveSpeed: "100.00", RapidSpeed: "500.00", StandbySpeed: "200.00", RapidApproachDistance: "10.00",
                 CornerFidelityMinLineLength: "8.00")
         ],

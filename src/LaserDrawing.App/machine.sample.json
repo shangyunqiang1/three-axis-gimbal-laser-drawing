@@ -21,6 +21,8 @@
   "bufferedMoveAbsRequiresResume": true,
   "drainedLineSlotHold": 1,
   "cancelMode": 2,
+  "streamingBulkUploadEnabled": true,
+  "streamingBulkChunkBytes": 768,
   "kinematics": {
     "version": "SHANG",
     "schemaVersion": 2,
