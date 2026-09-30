@@ -180,6 +180,8 @@ GLOBAL SUB ECAT_Init()
             WA(10)
             DRIVE_CONTROLWORD(0) = 15 '伺服fault reset
             WA(10)
+			
+			'BACKLASH(1,0.2)
 
             '方向
             BASE(1)
@@ -193,6 +195,8 @@ GLOBAL SUB ECAT_Init()
             WA(10)
             DRIVE_CONTROLWORD(1) = 15 '伺服fault reset
             WA(10)
+			
+			'BACKLASH(1,0.1)
 
             '方向
             BASE(2)
@@ -211,6 +215,7 @@ GLOBAL SUB ECAT_Init()
             '? "控制器报警清除完成"
             DATUM(0) '清除所有轴的错误状态
             WA(1000)
+			'BACKLASH(1,0.1)
 
             '?"开始伺服使能"
             WDOG = 1
