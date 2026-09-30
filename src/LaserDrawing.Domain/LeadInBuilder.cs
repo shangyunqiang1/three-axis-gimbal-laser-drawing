@@ -76,7 +76,9 @@ public static class LeadInBuilder
 
         var curve = ResolveCurve(start, next, from, to, out var parameter, out var direction);
         if (curve is null) return LinePath(start, from, to, distanceMm);
-        if (curve is SplineCurve spline) curve = spline.ForLeadIn(parameter, direction);
+        // 样条按起笔位置选择引入几何：节点起笔且解析延续可达时归约为绘制侧跨度（切向与首段一致），
+        // 其余情形保持完整曲线、域内沿真实曲线跨跨度延长（闭合轮廓被旋转到曲线中部时依赖这一点）。
+        if (curve is SplineCurve spline) curve = spline.ForLeadIn(parameter, direction, distanceMm);
 
         // 反向延长用真实弧长求根；随后核对求得的弧长，不把求解误差带进运动规划。
         if (!curve.TryBackwardParameter(parameter, direction, distanceMm, out var extension, out var extensionError))

@@ -267,7 +267,7 @@ public readonly record struct HomogeneousControlPoint(double X, double Y, double
 
 /// <summary>
 /// B 样条的齐次表示：每个非零节点区间都提升为独立的 Bézier 段，因此段内求值就是该段的 Bézier 多项式。
-/// 反向延长按方案约定延续首端节点跨度自身的多项式（解析延续），不拼接相邻跨度的另一条多项式。
+/// 反向延长在有效域内沿真实曲线逐跨度累加；只有跨出参数域的部分才沿用边界跨度自身的多项式解析延续。
 /// </summary>
 public sealed record SplineShape(
     IReadOnlyList<HomogeneousControlPoint> ControlPoints, IReadOnlyList<double> Knots, int Degree)
@@ -294,6 +294,26 @@ public sealed record SplineShape(
         return new SplineShape(controls, knots, Degree);
     }
 
+    /// <summary>
+    /// 起点是否正好落在延长方向的节点上（含有效域两端）。是则延长可沿用绘制侧跨度的解析延续，
+    /// 使到达起点时的切向与首段一致；否则起点在某一跨度内部，延长沿真实曲线走（可能跨过节点）。
+    /// </summary>
+    internal bool StartsAtExtensionKnot(double parameter, int direction)
+    {
+        var drawnSpan = SpanAt(parameter, backwards: direction < 0);
+        var exit = direction > 0 ? Knots[drawnSpan] : Knots[drawnSpan + 1];
+        return Math.Abs(parameter - exit) <= 1e-12 * (1 + Math.Abs(parameter));
+    }
+
+    /// <summary>
+    /// 节点起笔时绘制侧跨度的解析延续能否独立延长 lengthMm。可行则引入按该单跨度归约处理
+    /// （离散与弧长核对都在这条多项式上），否则改为沿真实曲线跨跨度延长。
+    /// </summary>
+    internal bool CanExtendAnalytically(double parameter, int direction, double lengthMm) =>
+        SpanLength(SpanAt(parameter, backwards: direction < 0)) > 0 &&
+        TryExtendAnalytically(SpanAt(parameter, backwards: direction < 0), parameter, lengthMm,
+            downwards: direction > 0, out _, out _);
+
     /// <summary>求参数处的纸面点；参数超出有效域时同样按边界跨度的多项式解析求值。</summary>
     public bool TryEvaluate(double parameter, out PlanePoint point, out string? error)
     {
@@ -306,7 +326,9 @@ public sealed record SplineShape(
 
     /// <summary>
     /// 从 parameter 出发沿 direction（+1 = 首段沿参数增大方向绘制）反向走 lengthMm 纸面弧长。
-    /// 参数跨出有效域后继续沿用该跨度的多项式；分母过零、导数退化或求解不收敛都明确失败。
+    /// 起点恰在节点上（含有效域两端）时优先沿用绘制侧跨度的解析延续，保证到达起点时切向与首段一致；
+    /// 该解析延续不可达（内部节点处的多项式延长受限）或起点在跨度内部时，改为沿真实曲线在有效域内
+    /// 跨跨度延长。两条路径都不可达、导数退化、延长回折或求解不收敛时明确失败。
     /// </summary>
     public bool TryBackwardParameter(double parameter, int direction, double lengthMm,
         out double extended, out string? error)
@@ -317,26 +339,95 @@ public sealed record SplineShape(
         if (!double.IsFinite(lengthMm) || lengthMm < 0) { error = "样条延长距离无效。"; return false; }
         if (!double.IsFinite(parameter)) { error = "样条参数无效。"; return false; }
 
-        var backwards = direction > 0;
-        var span = SpanAt(parameter, backwards: direction < 0);
-        var tau0 = LocalParameter(span, parameter);
+        // 绘制沿参数增大方向（direction > 0）时，延长朝参数减小方向走，反之亦然。
+        var downwards = direction > 0;
+        var atKnot = StartsAtExtensionKnot(parameter, direction);
+        if (atKnot)
+        {
+            var drawnSpan = SpanAt(parameter, backwards: direction < 0);
+            if (SpanLength(drawnSpan) > 0 &&
+                TryExtendAnalytically(drawnSpan, parameter, lengthMm, downwards, out extended, out _))
+                return true;
+        }
+
+        // 沿真实曲线在有效域内跨跨度延长：逐跨度累加纸面弧长，目标落在哪个跨度就在其中二分求根。
+        var remaining = lengthMm;
+        var current = parameter;
+        while (downwards ? current > Knots[FirstSpan] + 1e-12 : current < Knots[LastSpan + 1] - 1e-12)
+        {
+            var span = SpanAt(current, backwards: downwards);
+            if (SpanLength(span) <= 0) { error = "样条几何描述无效。"; return false; }
+            var tauFrom = LocalParameter(span, current);
+            var tauExit = downwards ? 0.0 : 1.0;
+            var toExit = LengthInSpan(span, tauFrom, tauExit);
+            if (toExit is null) { error = "样条弧长积分产生无效数值。"; return false; }
+            if (toExit.Value >= remaining)
+            {
+                // 目标落在当前跨度内：在起点与该跨度边界之间二分求剩余弧长对应的参数。
+                if (!SolveWithinSpan(span, tauFrom, tauExit, remaining, out var tau, out error)) return false;
+                extended = Knots[span] + tau * SpanLength(span);
+                return double.IsFinite(extended) ? true : Fail(out error, "样条延长点参数无效。");
+            }
+            remaining -= toExit.Value;
+            current = downwards ? Knots[span] : Knots[span + 1];
+        }
+
+        // 域内走完仍不足（开放曲线走到端点）：剩余长度由边界跨度解析延续。
+        var continuationSpan = downwards ? FirstSpan : LastSpan;
+        if (!TryExtendAnalytically(continuationSpan, current, remaining, downwards, out extended, out error))
+        {
+            error = "样条延长超出可求解范围，拒绝该笔划的关光引入。";
+            return false;
+        }
+        return true;
+
+        bool SolveWithinSpan(int span, double tauFrom, double tauExit, double target, out double tau, out string? solveError)
+        {
+            tau = tauFrom;
+            solveError = null;
+            // 域内积分沿真实曲线，弧长随参数位移单调递增，直接二分即可。
+            var low = 0.0;
+            var high = Math.Abs(tauExit - tauFrom);
+            for (var iteration = 0; iteration < 200; iteration++)
+            {
+                var middle = (low + high) / 2;
+                var value = LengthInSpan(span, tauFrom, tauFrom + (tauExit >= tauFrom ? middle : -middle));
+                if (value is not { } length) { solveError = "样条弧长积分产生无效数值。"; return false; }
+                if (length < target) low = middle;
+                else high = middle;
+                if (high - low <= 1e-14 * (1 + high)) break;
+            }
+            tau = tauFrom + (tauExit >= tauFrom ? 1 : -1) * (low + high) / 2;
+            return double.IsFinite(tau);
+        }
+    }
+
+    /// <summary>
+    /// 把指定跨度自身的多项式解析延续 length 弧长，返回延长后的全局参数；失败时给出原因。
+    /// 起点可以是合法的驻点（例如首两个控制点重合），此时一阶估计为零，改从有限的局部参数步长扩张区间。
+    /// </summary>
+    private bool TryExtendAnalytically(int span, double fromParameter, double length, bool downwards,
+        out double result, out string? reason)
+    {
+        result = fromParameter;
+        reason = null;
+        if (SpanLength(span) <= 0) return false;
+        var tau0 = LocalParameter(span, fromParameter);
         var slope = SlopeAt(span, tau0);
-        // 起点可以是合法的驻点（例如首两个控制点重合）。此时一阶估计为零，
-        // 仍可从有限的局部参数步长扩张区间，并按真实弧长求根。
         var delta = slope is { } speed && double.IsFinite(speed) && speed > 1e-12
-            ? lengthMm / speed : 1.0 / 16;
-        if (!double.IsFinite(delta)) { error = "样条延长距离超出有效数值范围。"; return false; }
-        // 弧长是参数的单调函数；先按一阶估计扩张到覆盖 L，再二分。
-        var reached = LengthInSpan(span, tau0, tau0 + (backwards ? -delta : delta));
-        for (var expansion = 0; expansion < 64 && reached is { } value && value < lengthMm; expansion++)
+            ? length / speed : 1.0 / 16;
+        if (!double.IsFinite(delta)) { reason = "样条延长距离超出有效数值范围。"; return false; }
+        // 弧长是参数的单调函数；先按一阶估计扩张到覆盖剩余长度，再二分。
+        var reached = LengthInSpan(span, tau0, tau0 + (downwards ? -delta : delta));
+        for (var expansion = 0; expansion < 64 && reached is { } value && value < length; expansion++)
         {
             delta *= 2;
             if (!double.IsFinite(delta)) break;
-            reached = LengthInSpan(span, tau0, tau0 + (backwards ? -delta : delta));
+            reached = LengthInSpan(span, tau0, tau0 + (downwards ? -delta : delta));
         }
-        if (reached is not { } total || !double.IsFinite(total) || total < lengthMm)
+        if (reached is not { } total || !double.IsFinite(total) || total < length)
         {
-            error = "样条延长超出可求解范围，拒绝该笔划的关光引入。";
+            reason = "样条延长超出可求解范围，拒绝该笔划的关光引入。";
             return false;
         }
         var low = 0.0;
@@ -344,38 +435,39 @@ public sealed record SplineShape(
         for (var iteration = 0; iteration < 200; iteration++)
         {
             var middle = (low + high) / 2;
-            var value = LengthInSpan(span, tau0, tau0 + (backwards ? -middle : middle));
-            if (value is not { } length) { error = "样条弧长积分产生无效数值。"; return false; }
-            if (length < lengthMm) low = middle;
+            var value = LengthInSpan(span, tau0, tau0 + (downwards ? -middle : middle));
+            if (value is not { } probe) { reason = "样条弧长积分产生无效数值。"; return false; }
+            if (probe < length) low = middle;
             else high = middle;
             if (high - low <= 1e-14 * (1 + high)) break;
         }
         var solved = (low + high) / 2;
-        var actual = LengthInSpan(span, tau0, tau0 + (backwards ? -solved : solved));
-        if (actual is not { } achieved || Math.Abs(achieved - lengthMm) > Math.Min(1e-6, Math.Max(1e-9, lengthMm * 1e-6)))        {
-            error = $"样条弧长求解未收敛（要求 {lengthMm:F6} mm，实得 {actual?.ToString("F6", CultureInfo.InvariantCulture) ?? "无效"} mm）。";
+        var actual = LengthInSpan(span, tau0, tau0 + (downwards ? -solved : solved));
+        if (actual is not { } achieved || Math.Abs(achieved - length) > Math.Min(1e-6, Math.Max(1e-9, length * 1e-6)))
+        {
+            reason = $"样条弧长求解未收敛（要求 {length:F6} mm，实得 {actual?.ToString("F6", CultureInfo.InvariantCulture) ?? "无效"} mm）。";
             return false;
         }
-        // 解析延续一旦出现回折，弧长与端点距离会明显脱节，此时按数值不稳定拒绝。
-        var tau = tau0 + (backwards ? -solved : solved);
-        if (!TryEvaluateSpan(span, tau, out var point, out var evaluateError))
+        var tauExtended = tau0 + (downwards ? -solved : solved);
+        if (!TryEvaluateSpan(span, tauExtended, out var point, out var evaluateError))
         {
-            error = evaluateError;
+            reason = evaluateError;
             return false;
         }
         if (!TryEvaluateSpan(span, tau0, out var origin, out var originError))
         {
-            error = originError;
+            reason = originError;
             return false;
         }
+        // 解析延续一旦出现回折，弧长与端点距离会明显脱节，此时按数值不稳定拒绝。
         var chord = point.DistanceTo(origin);
-        if (!double.IsFinite(chord) || chord < lengthMm * 0.25)
+        if (!double.IsFinite(chord) || chord < length * 0.25)
         {
-            error = $"样条延长出现回折或数值不稳定（弧长 {lengthMm:F6} mm，端点距离 {chord:F6} mm）。";
+            reason = $"样条延长出现回折或数值不稳定（弧长 {length:F6} mm，端点距离 {chord:F6} mm）。";
             return false;
         }
-        extended = parameter + (backwards ? -solved : solved) * SpanLength(span);
-        return double.IsFinite(extended) ? true : Fail(out error, "样条延长点参数无效。");
+        result = Knots[span] + tauExtended * SpanLength(span);
+        return double.IsFinite(result);
     }
 
     /// <summary>用有界最近点搜索反求参数：样条没有解析反函数，但首段两端点的参数差决定延长方向。</summary>
@@ -700,8 +792,16 @@ public sealed record SplineShape(
 /// <summary>样条笔划首段的几何来源：形状（可在所有采样点之间共享）加上来源说明。</summary>
 public sealed record SplineCurve(SplineShape Shape, string Origin) : SourceCurve
 {
-    internal SplineCurve ForLeadIn(double parameter, int direction) =>
-        new(Shape.LeadInSpan(parameter, direction), Origin);
+    /// <summary>
+    /// 取首段的引入几何：起点正好落在延长方向的节点上、且绘制侧跨度的解析延续足以独立延长
+    /// distanceMm 时，归约为该单跨度多项式——域外延长、离散与弧长核对因此使用同一条曲线，
+    /// 到达起点时的切向与首段一致。其余情形（跨度内部起笔，或内部节点处的多项式延长受限）
+    /// 保持完整形状，延长沿真实曲线在有效域内跨跨度行走。
+    /// </summary>
+    internal SplineCurve ForLeadIn(double parameter, int direction, double distanceMm) =>
+        Shape.StartsAtExtensionKnot(parameter, direction) && Shape.CanExtendAnalytically(parameter, direction, distanceMm)
+            ? new(Shape.LeadInSpan(parameter, direction), Origin) : this;
+
     public override string Kind => "spline";
     public override string Describe() => $"样条 {Origin}";
 

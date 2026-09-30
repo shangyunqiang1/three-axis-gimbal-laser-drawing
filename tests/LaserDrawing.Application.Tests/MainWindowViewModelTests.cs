@@ -230,8 +230,10 @@ public sealed class MainWindowViewModelTests
         Assert.Contains("实际轨迹点 161", viewModel.Operator.DrawingSize);
         // 160 个绘制段加上开场定位到过渡点、收尾回待机两条空移腿，再加上五角星首段的关光引入段；
         // 关光引入不计入亮光点数，实际轨迹点仍是 161。引入段自身按最大线段长度（基线配方 5.00 mm）细分，
-        // 随包空走过渡距离 10 mm 因此是 2 段（5 mm 时为 1 段，0 时为 0 段），前瞻段数为 164。
-        Assert.Contains("SP 前瞻 164 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
+        // 随包空走过渡距离 10 mm 因此为 5 mm + 2.5 mm + 2.5 mm 三段：五角星按从左往右分区规则
+        // 自最左顶点起笔，引入方向随之改为向上，第二段 5 mm 落在上限的浮点边界外被再分一次，
+        // 前瞻段数因此为 165（自上方顶点起笔的旧顺序为 5 + 5 两段、164 段）。
+        Assert.Contains("SP 前瞻 165 段 · 实际轨迹点 161", viewModel.Operator.MotionPlanText);
 
         viewModel.Operator.Width = "700";
 

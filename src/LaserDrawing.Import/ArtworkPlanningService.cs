@@ -38,7 +38,10 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
             {
                 var projectionTolerance = recipe.SegmentToleranceMm - cadError;
                 cancellationToken.ThrowIfCancellationRequested();
-                var plan = new TrajectoryPlanner(kinematics).PlanContours(layout.Contours, setup,
+                // 布局之后、去重与规划之前按“从左往右分区”排序定向：去重保持轮廓间相对顺序，
+                // 区域次序因此得以保持（doc/软件设计/从左往右分区绘制_规则与验收_2026-09-30.md）。
+                var orderedContours = ContourRegionOrdering.Order(layout.Contours, cancellationToken);
+                var plan = new TrajectoryPlanner(kinematics).PlanContours(orderedContours, setup,
                     recipe with { SegmentToleranceMm = projectionTolerance },
                     xReciprocation, dynamicLimits, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
@@ -46,7 +49,8 @@ public sealed class ArtworkPlanningService(IArtworkRetessellator? retessellator 
                     cadError, projectionTolerance, recipe.SegmentToleranceMm);
                 var hash = Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(new
                     { PlanHash = plan.Hash, Recipe = recipe, Provenance = provenance })));
-                return new(current, layout, plan with { Hash = hash, ArtworkProvenance = provenance });
+                // 布局结果随排序一并返回：预览与执行点列因此展示同一份绘制顺序。
+                return new(current, layout with { Contours = orderedContours }, plan with { Hash = hash, ArtworkProvenance = provenance });
             }
             var options = current.TessellationOptions! with { CurveChordToleranceMm = cadBudget / layout.Scale / 2 };
             var refined = _retessellator.Retessellate(current, options, cancellationToken);

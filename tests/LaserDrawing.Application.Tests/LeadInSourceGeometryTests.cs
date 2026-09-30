@@ -82,13 +82,29 @@ public sealed class LeadInSourceGeometryTests
             if (point.OutgoingSourceCurve is ArcCurve same && same.Radius == arc.Radius)
                 Assert.Equal(arc.Radius, PointDistance(point, arc.Center.U, arc.Center.V), 4);
 
-        // 引入段的过渡点仍落在同一条缩放后的圆上。
+        // 引入段的过渡点仍落在同一条缩放后的圆上。绘制顺序按“从左往右分区”重排后，全场第一条
+        // 引入不一定属于这个圆，因此按各组引入段末端的绘制起点定位该圆，再取其自己的过渡点；
+        // 缓冲分块会把长笔划重新开光，亮光运行数不与笔划一一对应，所以不能按运行序号取。
         var commands = prepared.Plan.Blocks.SelectMany(block => block.Commands).ToArray();
         var model = new CalibratedKinematicsModel(Calibration, TestLimits.Wide);
-        var leadInStart = commands.Select((command, index) => (command, index))
-            .First(item => item.command.IsLeadIn).index;
-        var transition = model.Forward(commands[leadInStart - 1].Target, Setup).Value!;
-        Assert.Equal(arc.Radius, PointDistance(transition, arc.Center.U, arc.Center.V), 3);
+        PaperPoint? transition = null;
+        var groupStart = -1;
+        for (var index = 0; index <= commands.Length; index++)
+        {
+            if (index < commands.Length && commands[index].IsLeadIn)
+            {
+                if (groupStart < 0) groupStart = index;
+                continue;
+            }
+            if (groupStart < 0) continue;
+            // 一组引入段的最后一个命令以绘制起点 P0 收尾，它前面的那条命令终止于过渡点 Q。
+            var drawingStart = model.Forward(commands[index - 1].Target, Setup).Value!;
+            if (groupStart > 0 && Math.Abs(PointDistance(drawingStart, arc.Center.U, arc.Center.V) - arc.Radius) < 1e-3)
+                transition = model.Forward(commands[groupStart - 1].Target, Setup).Value!;
+            groupStart = -1;
+        }
+        Assert.NotNull(transition);
+        Assert.Equal(arc.Radius, PointDistance(transition!, arc.Center.U, arc.Center.V), 3);
         Assert.Equal(5, prepared.Plan.LeadIn!.DistanceMm, 6);
     }
 
