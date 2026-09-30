@@ -5,8 +5,8 @@ namespace LaserDrawing.Application.Tests;
 
 /// <summary>
 /// 内置配方是唯一的「演示」配方，其数值即当前现场设定（画直线 200、画曲线 100、空走 500、待机 200、
-/// 加减速 500、向心上限 500、容差 0.20、空走过渡 10、最大线段 3、尖角保真最小直线 8）；
-/// 绘图选项按现场勾选状态：尖角保真与局部降速开启，X 往返自动调整关闭。
+/// 加减速 1000、向心上限 1000、容差 0.20、空走过渡 10、最大线段 1、尖角保真最小直线 0、两直线转角 20～180°）；
+/// 绘图选项按现场勾选状态：尖角保真、曲线保真、直线／曲线切换零速与局部降速开启，X 往返自动调整关闭。
 /// </summary>
 public class RecipeConfigurationStoreTests
 {
@@ -18,16 +18,22 @@ public class RecipeConfigurationStoreTests
         Assert.Equal("演示", recipe.Name);
         Assert.Equal("200.00", recipe.DrawingSpeed);
         Assert.Equal("0.20", recipe.SegmentTolerance);
-        Assert.Equal("500.00", recipe.CornerAcceleration);
-        Assert.Equal("3", recipe.MaxSegmentLength);
-        Assert.Equal("500.00", recipe.CurveCentripetalAcceleration);
+        Assert.Equal("1000.00", recipe.CornerAcceleration);
+        Assert.Equal("1", recipe.MaxSegmentLength);
+        Assert.Equal("1000.00", recipe.CurveCentripetalAcceleration);
         Assert.Equal("100.00", recipe.CurveSpeed);
         Assert.Equal("500.00", recipe.RapidSpeed);
         Assert.Equal("200.00", recipe.StandbySpeed);
         Assert.Equal("10.00", recipe.RapidApproachDistance);
-        Assert.Equal("8.00", recipe.CornerFidelityMinLineLength);
+        Assert.Equal("0.00", recipe.CornerFidelityMinLineLength);
+        Assert.Equal("20.00", recipe.CornerStopMinAngle);
+        Assert.Equal("180.00", recipe.CornerStopMaxAngle);
+        Assert.Equal("5.00", recipe.CurveJoinStopMinAngle);
+        Assert.Equal("180.00", recipe.CurveJoinStopMaxAngle);
         Assert.False(RecipeConfiguration.Default.PrioritizeDrawingSpeed);
         Assert.True(RecipeConfiguration.Default.PreserveCorners);
+        Assert.True(RecipeConfiguration.Default.PreserveCurves);
+        Assert.True(RecipeConfiguration.Default.StopAtLineCurveTransition);
         Assert.True(RecipeConfiguration.Default.LocalDynamicSlowdown);
     }
 

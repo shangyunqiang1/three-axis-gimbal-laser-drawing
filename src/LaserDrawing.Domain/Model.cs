@@ -164,12 +164,13 @@ public sealed record XReciprocationSettings(
 
     /// <summary>
     /// X 位置分配的采样容差（mm）：控制器按段内直线插补 X，与余弦分配的最大偏差超过该值时细分采样。
-    /// 默认 0.50 mm 的依据：约为默认纸面段容差（0.20 mm）的 2.5 倍，在默认 50～100 mm 行程上每半个
-    /// 余弦拱约产生 14 个采样，既保证换向端点明显、又能限制段间 X 速度跳变；第一版不作为操作员可编辑项。
+    /// 默认 0.50 mm 的依据：约为默认纸面段容差（0.20 mm）的 2.5 倍，在默认 60～90 mm 行程上每半个
+    /// 余弦拱约产生 8 个采样，既保证换向端点明显、又能限制段间 X 速度跳变；第一版不作为操作员可编辑项。
     /// </summary>
     public const double DefaultSamplingToleranceMm = 0.5;
 
-    public static XReciprocationSettings Default { get; } = new(true, new(50), new(100), 1);
+    /// <summary>随包默认范围 = 现场当前设定（2026-09-30 复核：60～90 mm、开启、手动 1 次）。</summary>
+    public static XReciprocationSettings Default { get; } = new(true, new(60), new(90), 1);
 
     /// <summary>
     /// 绘图时 X 轴不动作的往返设置：X 固定在纸面中心 Xc，范围／次数／模式一律成为休眠值（不读原值，

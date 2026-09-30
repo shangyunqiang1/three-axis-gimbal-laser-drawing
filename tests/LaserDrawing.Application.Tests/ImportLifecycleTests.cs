@@ -63,7 +63,8 @@ public sealed class ImportLifecycleTests
         var vm = Create(new JobCoordinator(controller, new PreflightService()), importer);
         var import = vm.Operator.ImportCadAsync("old.dxf");
         var pending = await importer.WaitFor("old.dxf");
-        vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns[3]);
+        // 按 Id 选择内置图案：本测试的导入器不是内置 CAD 来源，图案列表比生产环境少 Logo 一张。
+        vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns.Single(pattern => pattern.Id == "heart"));
         Assert.True(pending.Token.IsCancellationRequested);
         pending.Result.SetResult(Document("old.dxf"));
         await import;

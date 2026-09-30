@@ -16,8 +16,8 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
     public bool? PreserveCurves { get; init; }
 
     /// <summary>
-    /// 「直线／曲线切换零速」开关。旧配置缺字段与新安装都默认 false，避免升级后意外增加停点；
-    /// 该选项独立于另外两个保真开关，任意组合下可单独开启。
+    /// 「直线／曲线切换零速」开关。旧配置缺字段时按 false 处理（升级不悄悄增加停点）；
+    /// 新安装随包默认开启（2026-09-30 现场设定，见 <see cref="Default"/>）。该选项独立于两个保真开关。
     /// </summary>
     public bool StopAtLineCurveTransition { get; init; }
 
@@ -25,30 +25,30 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
     public bool EffectivePreserveCurves => PreserveCurves ?? PreserveCorners;
 
     /// <summary>
-    /// 内置配方：现场只使用「演示」一种，其数值即现场调试运行的当前设定（2026-09-28 复核）
-    /// （画直线 200、画曲线 100、空走 500、待机 200、加减速 500、向心上限 500、容差 0.20、空走过渡 10、
-    /// 最大线段 3、尖角保真最小直线 8）。只用于首次运行与旧文件自愈：现场每次保存都会覆盖 recipes.json，
-    /// 此后开机取的都是文件里的值。
-    /// 最大线段长度由 1 mm 调到 3 mm（2026-09-28）：1 mm 的指令密度超出上位机流式补给吞吐，实机演示
-    /// 莲花/五角星时控制器缓冲耗尽，触发「流式补给耗尽」中止；3 mm 只放松长直线段上限，曲线仍按
-    /// 0.20 mm 容差细分，画质无可辨差异。
-    /// 绘图选项按现场当前勾选状态随包：尖角保真与超限处局部降速开启，「轴动态限制优化（自动调整 X 往返）」关闭。
-    /// 尖角保真最小直线长度现场由 5 mm 调到 8 mm：只有转角两侧的直线都长于该值才零速停车，
-    /// 导入折线与离散样条弦的微段都短于它、不再逐点停车；内置图案的真实直边（五角星最短约 46 mm）
-    /// 仍远长于它，长直线转角保持零速保真。
-    /// 曲线保真（2026-09-30 新增）与尖角保真同为显式开启；「直线／曲线切换零速」默认关闭，
-    /// 避免升级后凭空增加直线与曲线的交界停点。
-    /// 两直线转角范围默认 10～180°、两曲线接缝切向转角范围默认 5～180°，均为未实测的本项目初始调试建议。
+    /// 内置配方：现场只使用「演示」一种，其数值即现场调试运行的当前设定（2026-09-30 复核）
+    /// （画直线 200、画曲线 100、空走 500、待机 200、加减速 1000、向心上限 1000、容差 0.20、空走过渡 10、
+    /// 最大线段 1、尖角保真最小直线 0、两直线转角 20～180°、两曲线接缝 5～180°）。只用于首次运行与旧文件自愈：
+    /// 现场每次保存都会覆盖 recipes.json，此后开机取的都是文件里的值。
+    /// 最大线段长度回到 1 mm（2026-09-30）：0.2.2 起流式补给批量下发一次事务携带多行指令，
+    /// 1 mm 的指令密度可保障吞吐；预检另有补给密度守卫，超限图案会在预检阶段提示增大该值。
+    /// 直线加减速与曲线向心上限由 500 提到 1000 mm/s²：现场实机验收选定，保真停车后的起停更跟手，
+    /// 曲线段仍受向心上限约束。
+    /// 绘图选项按现场当前勾选状态随包：尖角保真、曲线保真、直线／曲线切换零速与超限处局部降速开启，
+    /// 「轴动态限制优化（自动调整 X 往返）」关闭。
+    /// 尖角保真最小直线长度现场改为 0（不设下限）：所有真实转角都零速停车保真；
+    /// 导入折线与离散样条弦的微段按共线细分段累计的整条直线计算，不受影响。
+    /// 两直线转角范围默认 20～180°（2026-09-30 现场设定）、两曲线接缝切向转角范围默认 5～180°，
+    /// 均为本项目初始调试建议。
     /// </summary>
     public static RecipeConfiguration Default { get; } = new(
         1,
         "演示",
         [
-            new RecipeCard("演示", "demo-v1", "200.00", "0.20", "500.00",
-                MaxSegmentLength: "3", CurveCentripetalAcceleration: "500.00",
+            new RecipeCard("演示", "demo-v1", "200.00", "0.20", "1000.00",
+                MaxSegmentLength: "1", CurveCentripetalAcceleration: "1000.00",
                 CurveSpeed: "100.00", RapidSpeed: "500.00", StandbySpeed: "200.00", RapidApproachDistance: "10.00",
-                CornerFidelityMinLineLength: "8.00",
-                CornerStopMinAngle: "10.00", CornerStopMaxAngle: "180.00",
+                CornerFidelityMinLineLength: "0.00",
+                CornerStopMinAngle: "20.00", CornerStopMaxAngle: "180.00",
                 CurveJoinStopMinAngle: "5.00", CurveJoinStopMaxAngle: "180.00")
         ],
         PrioritizeDrawingSpeed: false,
@@ -56,7 +56,7 @@ public sealed record RecipeConfiguration(int SchemaVersion, string SelectedRecip
         LocalDynamicSlowdown: true)
     {
         PreserveCurves = true,
-        StopAtLineCurveTransition = false
+        StopAtLineCurveTransition = true
     };
 }
 

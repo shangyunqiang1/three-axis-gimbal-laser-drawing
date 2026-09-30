@@ -113,9 +113,9 @@ public sealed class OperatorViewModel : ObservableViewModel
     private readonly SynchronizationContext? _uiContext;
     private string _paperDistance, _width, _height, _centerX, _verticalOffset;
     private bool _xReciprocationEnabled = XReciprocationSettings.Default.Enabled;
-    private string _xMinPosition = "50.00", _xMaxPosition = "100.00", _xRoundTrips = "1";
+    private string _xMinPosition = "60.00", _xMaxPosition = "90.00", _xRoundTrips = "1";
     private bool _xRoundTripAuto;
-    private string _xRoundTripTargetPeriod = "15";
+    private string _xRoundTripTargetPeriod = "20";
     private double _paperDistanceCorrectionMm;
     private string _selectedRecipeName = "演示", _drawingSpeed = "120.00", _segmentTolerance = "0.20", _cornerAcceleration = "700.00",
         _curveCentripetalAcceleration = "700.00", _curveSpeed = "120.00", _rapidSpeed = "300.00", _standbySpeed = "300.00",
@@ -211,11 +211,11 @@ public sealed class OperatorViewModel : ObservableViewModel
         _centerX = paperSetupLoad.Configuration.CenterX;
         _verticalOffset = paperSetupLoad.Configuration.VerticalOffset;
         _xReciprocationEnabled = paperSetupLoad.Configuration.XReciprocationEnabled ?? XReciprocationSettings.Default.Enabled;
-        _xMinPosition = paperSetupLoad.Configuration.XMinPosition ?? "50.00";
-        _xMaxPosition = paperSetupLoad.Configuration.XMaxPosition ?? "100.00";
+        _xMinPosition = paperSetupLoad.Configuration.XMinPosition ?? "60.00";
+        _xMaxPosition = paperSetupLoad.Configuration.XMaxPosition ?? "90.00";
         _xRoundTrips = paperSetupLoad.Configuration.XRoundTrips ?? "1";
         _xRoundTripAuto = paperSetupLoad.Configuration.XRoundTripCountAuto ?? paperSetupLoad.Configuration.XRoundTrips is null;
-        _xRoundTripTargetPeriod = paperSetupLoad.Configuration.XRoundTripTargetPeriod ?? "15";
+        _xRoundTripTargetPeriod = paperSetupLoad.Configuration.XRoundTripTargetPeriod ?? "20";
         if (paperSetupLoad.Error is not null) Message = paperSetupLoad.Error;
         _paperDistanceCorrectionMm = machineOptions?.Kinematics?.PaperDistanceCorrectionMm ?? 0;
         _uiContext = SynchronizationContext.Current;

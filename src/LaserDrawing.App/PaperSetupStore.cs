@@ -31,17 +31,18 @@ public sealed record PaperSetupConfiguration(
     public const double MaxTargetPeriodSeconds = 3600;
 
     /// <summary>
-    /// 随包默认目标周期（秒）：现场当前节奏偏好（2026-09-27 调试设定），只用于首次运行。
+    /// 随包默认目标周期（秒）：现场当前节奏偏好（2026-09-30 调试设定），只用于首次运行。
     /// 领域侧 <see cref="XRoundTripAutoStrategy.Default"/>（15 秒）是自动次数选择的策略基线，也是旧文件缺少
     /// 该字段时的回落值；两者用途不同，这里跟现场设定走。
     /// </summary>
-    public const double ShippedTargetPeriodSeconds = 10;
+    public const double ShippedTargetPeriodSeconds = 20;
 
     /// <summary>
-    /// 随包默认值 = 现场当前设定（2026-09-27 复核）：Dp 1000.00 mm、W 180.00 × H 230.00 mm、
-    /// Xc 75.00 mm、ΔZ −100.00 mm，X 往返开启（50～100 mm、自动次数、目标周期 10 秒）。这些值只用于首次运行
+    /// 随包默认值 = 现场当前设定（2026-09-30 复核）：Dp 1000.00 mm、W 180.00 × H 230.00 mm、
+    /// Xc 75.00 mm、ΔZ −100.00 mm，X 往返开启（60～90 mm、手动 1 次、目标周期 20 秒）。这些值只用于首次运行
     /// （文件不存在或损坏）；操作员每次有效改动都会覆盖该文件，此后开机取的都是文件里的值。
-    /// 新安装默认自动次数模式：操作员无需为每张图输入次数；手动次数框保留随包值作为休眠的手动默认。
+    /// 新安装默认手动次数模式（现场 2026-09-30 设定）：往返次数固定 1 次；需要按目标周期自动配次数时
+    /// 操作员可随时切回自动模式。
     /// </summary>
     public static PaperSetupConfiguration Default { get; } = new(
         CurrentSchemaVersion, "1000.00", "180.00", "230.00", "75.00", "-100.00",
@@ -49,7 +50,7 @@ public sealed record PaperSetupConfiguration(
         XMinPosition: XReciprocationSettings.Default.MinX.Value.ToString("0.00", CultureInfo.InvariantCulture),
         XMaxPosition: XReciprocationSettings.Default.MaxX.Value.ToString("0.00", CultureInfo.InvariantCulture),
         XRoundTrips: XReciprocationSettings.Default.RoundTrips.ToString(CultureInfo.InvariantCulture),
-        XRoundTripCountAuto: true,
+        XRoundTripCountAuto: false,
         XRoundTripTargetPeriod: ShippedTargetPeriodSeconds.ToString("0.#", CultureInfo.InvariantCulture));
 
     /// <summary>
@@ -115,8 +116,8 @@ public sealed record PaperSetupConfiguration(
             reciprocation = new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1);
             return true;
         }
-        var minX = configuration.XMinPosition ?? "50.00";
-        var maxX = configuration.XMaxPosition ?? "100.00";
+        var minX = configuration.XMinPosition ?? "60.00";
+        var maxX = configuration.XMaxPosition ?? "90.00";
         if (!TryParseField(minX, out var minXValue) || !TryParseField(maxX, out var maxXValue))
             return false;
         var roundTripsText = configuration.XRoundTrips ?? "1";

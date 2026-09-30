@@ -8,7 +8,7 @@ namespace LaserDrawing.Application.Tests;
 
 public sealed class PaperSetupStoreTests
 {
-    /// <summary>随包默认目标周期（10 秒）对应的自动策略；领域策略基线 15 秒只用于缺少该字段的回落。</summary>
+    /// <summary>随包默认目标周期（20 秒）对应的自动策略；领域策略基线 15 秒只用于缺少该字段的回落。</summary>
     private static XRoundTripAutoStrategy ShippedDefaultStrategy =>
         XRoundTripAutoStrategy.Default with { TargetPeriodSeconds = PaperSetupConfiguration.ShippedTargetPeriodSeconds };
 
@@ -39,41 +39,41 @@ public sealed class PaperSetupStoreTests
         Assert.Equal(230, setup.Height.Value);
         Assert.Equal(75, setup.CenterX.Value);
         Assert.Equal(-100, setup.VerticalOffsetZ.Value);
-        // 随包默认：往返开启，范围 50～100 mm，新安装默认自动次数模式（手动次数保留为休眠默认值）。
+        // 随包默认：往返开启，范围 60～90 mm，新安装默认手动次数模式（1 次）；目标周期 20 秒在自动模式生效。
         Assert.True(reciprocation.Enabled);
-        Assert.Equal(50, reciprocation.MinX.Value);
-        Assert.Equal(100, reciprocation.MaxX.Value);
+        Assert.Equal(60, reciprocation.MinX.Value);
+        Assert.Equal(90, reciprocation.MaxX.Value);
         Assert.Equal(1, reciprocation.RoundTrips);
-        Assert.Equal(XRoundTripCountMode.Auto, reciprocation.CountMode);
-        // 随包界面默认周期（10 秒）与领域策略基线（15 秒，旧文件缺少该字段时的回落值）是两件事。
-        Assert.Equal(ShippedDefaultStrategy, reciprocation.AutoStrategy);
+        Assert.Equal(XRoundTripCountMode.Manual, reciprocation.CountMode);
+        // 手动模式下自动策略为空；操作员切到自动模式时才按随包目标周期（20 秒）选择次数。
+        Assert.Null(reciprocation.AutoStrategy);
     }
 
     [Fact]
-    public void Default_seeds_automatic_count_mode_while_keeping_a_dormant_manual_count()
+    public void Default_seeds_manual_count_mode_and_keeps_the_auto_target_period()
     {
-        Assert.True(PaperSetupConfiguration.Default.XRoundTripCountAuto);
+        Assert.False(PaperSetupConfiguration.Default.XRoundTripCountAuto);
         Assert.Equal("1", PaperSetupConfiguration.Default.XRoundTrips);
-        // 目标周期是自动模式的节奏偏好，随包默认 10 秒（2026-09-27 现场设定），操作员页可改并持久化。
-        Assert.Equal("10", PaperSetupConfiguration.Default.XRoundTripTargetPeriod);
+        // 目标周期是自动模式的节奏偏好，随包默认 20 秒（2026-09-30 现场设定），操作员页可改并持久化。
+        Assert.Equal("20", PaperSetupConfiguration.Default.XRoundTripTargetPeriod);
     }
 
     [Fact]
     public void Target_period_is_parsed_into_the_auto_strategy()
     {
-        var configuration = PaperSetupConfiguration.Default with { XRoundTripTargetPeriod = "7.5" };
+        var configuration = PaperSetupConfiguration.Default with { XRoundTripCountAuto = true, XRoundTripTargetPeriod = "7.5" };
         Assert.True(PaperSetupConfiguration.TryParse(configuration, out _, out var reciprocation));
         Assert.Equal(7.5, reciprocation.AutoStrategy!.TargetPeriodSeconds, 6);
 
         // 手动模式下周期是休眠数值：越界不阻断；自动模式下必须可用，否则整份配置被拒绝。
-        var manual = PaperSetupConfiguration.Default with { XRoundTripCountAuto = false, XRoundTripTargetPeriod = "0" };
+        var manual = PaperSetupConfiguration.Default with { XRoundTripTargetPeriod = "0" };
         Assert.True(PaperSetupConfiguration.TryParse(manual, out _, out var manualReciprocation));
         Assert.Equal(XRoundTripCountMode.Manual, manualReciprocation.CountMode);
         Assert.Null(manualReciprocation.AutoStrategy);
 
         foreach (var invalid in new[] { "0", "abc", "3601", "-1" })
         {
-            var auto = PaperSetupConfiguration.Default with { XRoundTripTargetPeriod = invalid };
+            var auto = PaperSetupConfiguration.Default with { XRoundTripCountAuto = true, XRoundTripTargetPeriod = invalid };
             Assert.False(PaperSetupConfiguration.TryParse(auto, out _, out _), invalid);
         }
     }
@@ -121,8 +121,8 @@ public sealed class PaperSetupStoreTests
         Assert.Equal("80.00", load.Configuration.CenterX);
         Assert.Equal("5.50", load.Configuration.VerticalOffset);
         Assert.True(load.Configuration.XReciprocationEnabled);
-        Assert.Equal("50.00", load.Configuration.XMinPosition);
-        Assert.Equal("100.00", load.Configuration.XMaxPosition);
+        Assert.Equal("60.00", load.Configuration.XMinPosition);
+        Assert.Equal("90.00", load.Configuration.XMaxPosition);
         Assert.Equal("1", load.Configuration.XRoundTrips);
         Assert.True(PaperSetupConfiguration.TryParse(load.Configuration, out _, out _));
     }
@@ -138,7 +138,7 @@ public sealed class PaperSetupStoreTests
 
         Assert.Null(load.Error);
         Assert.Equal("30", load.Configuration.XMinPosition);
-        Assert.Equal("100.00", load.Configuration.XMaxPosition);
+        Assert.Equal("90.00", load.Configuration.XMaxPosition);
         Assert.Equal("1", load.Configuration.XRoundTrips);
         Assert.True(load.Configuration.XReciprocationEnabled);
     }
@@ -177,7 +177,7 @@ public sealed class PaperSetupStoreTests
         Assert.Equal("1", load.Configuration.XRoundTrips);
         Assert.True(PaperSetupConfiguration.TryParse(load.Configuration, out _, out var reciprocation));
         Assert.Equal(XRoundTripCountMode.Auto, reciprocation.CountMode);
-        // 缺少目标周期的旧文件补随包默认周期（10 秒），不是领域策略基线。
+        // 缺少目标周期的旧文件补随包默认周期（20 秒），不是领域策略基线。
         Assert.Equal(ShippedDefaultStrategy, reciprocation.AutoStrategy);
     }
 

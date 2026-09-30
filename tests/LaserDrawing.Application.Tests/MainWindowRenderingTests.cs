@@ -51,9 +51,14 @@ public sealed class MainWindowRenderingTests
                 {
                     var pattern = Assert.IsType<PatternCard>(thumbnail.DataContext);
                     Assert.Same(pattern.ThumbnailGeometry, thumbnail.Data);
-                    var figure = Assert.Single(((PathGeometry)thumbnail.Data).Figures);
-                    var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figure.Segments));
-                    Assert.Equal(pattern.Points.Count - 1, segment.Points.Count);
+                    // 每条轮廓一个 Figure：多轮廓图案（如 16 条 CAD 折线的 Logo）不能在缩略图里被连成一条。
+                    var figures = ((PathGeometry)thumbnail.Data).Figures.ToArray();
+                    Assert.Equal(pattern.Contours.Count, figures.Length);
+                    for (var index = 0; index < figures.Length; index++)
+                    {
+                        var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figures[index].Segments));
+                        Assert.Equal(pattern.Contours[index].Count - 1, segment.Points.Count);
+                    }
                 }
 
                 foreach (var pattern in vm.Operator.Patterns)
@@ -63,22 +68,26 @@ public sealed class MainWindowRenderingTests
                     Assert.Equal(pattern.Name, vm.Operator.DrawingName);
                     Assert.Equal(pattern.Points.Count, vm.Operator.PreviewPoints.Count);
                     Assert.Same(vm.Operator.PreviewGeometry, preview.Data);
-                    var figure = Assert.Single(((PathGeometry)preview.Data).Figures);
-                    var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figure.Segments));
-                    Assert.Equal(pattern.Points.Count - 1, segment.Points.Count);
+                    var figures = ((PathGeometry)preview.Data).Figures.ToArray();
+                    Assert.Equal(pattern.Contours.Count, figures.Length);
+                    for (var index = 0; index < figures.Length; index++)
+                    {
+                        var segment = Assert.IsType<PolyLineSegment>(Assert.Single(figures[index].Segments));
+                        Assert.Equal(pattern.Contours[index].Count - 1, segment.Points.Count);
+                    }
                 }
 
                 var directory = Environment.GetEnvironmentVariable("LASER_DRAWING_UI_QA_DIR");
                 if (!string.IsNullOrWhiteSpace(directory))
                 {
-                    vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns.Single(pattern => pattern.Id == "lotus"));
+                    vm.Operator.SelectPatternCommand.Execute(vm.Operator.Patterns.Single(pattern => pattern.Id == "snowflake"));
                     root.UpdateLayout();
                     Directory.CreateDirectory(directory);
                     var bitmap = new RenderTargetBitmap(1440, 920, 96, 96, PixelFormats.Pbgra32);
                     bitmap.Render(root);
                     var encoder = new PngBitmapEncoder();
                     encoder.Frames.Add(BitmapFrame.Create(bitmap));
-                    using var stream = File.Create(Path.Combine(directory, "内置图案-莲花.png"));
+                    using var stream = File.Create(Path.Combine(directory, "内置图案-雪花.png"));
                     encoder.Save(stream);
                 }
 
@@ -294,7 +303,8 @@ public sealed class MainWindowRenderingTests
                 Assert.Equal("绘图时 X 往返", AutomationProperties.GetName(toggle));
                 var toggleBinding = BindingOperations.GetBindingExpression(toggle, CheckBox.IsCheckedProperty);
                 Assert.NotNull(toggleBinding);
-                Assert.Equal("Operator.XReciprocationEnabled", toggleBinding.ParentBinding.Path?.Path);
+                // 复选框绑定的是「生效值」：固定 X 图案（内置 Logo）会把它压成关闭，但操作员保存的偏好不被改写。
+                Assert.Equal("Operator.IsXReciprocationEffective", toggleBinding.ParentBinding.Path?.Path);
 
                 // 次数模式选择器：自动/手动两项，绑定模式索引；手动次数仅在手动模式可编辑。
                 var modeSelector = Descendants(root).OfType<ComboBox>().Single(box =>
@@ -964,10 +974,10 @@ public sealed class MainWindowRenderingTests
                     Assert.False(vm.Operator.CurrentRecipe.PreserveCorners);
                     corner.IsChecked = true;
                     Assert.True(vm.Operator.CurrentRecipe.PreserveCorners);
-                    // 尖角保真的最小直线长度就在开关下方，按名称可寻址且与操作员 VM 双向绑定（随包 8 mm）。
+                    // 尖角保真的最小直线长度就在开关下方，按名称可寻址且与操作员 VM 双向绑定（随包 0，不设下限）。
                     var minLineLength = Descendants(root).OfType<TextBox>().Single(box =>
                         AutomationProperties.GetName(box) == "配方尖角保真最小直线长度");
-                    Assert.Equal("8.00", vm.Operator.CornerFidelityMinLineLength);
+                    Assert.Equal("0.00", vm.Operator.CornerFidelityMinLineLength);
                     Assert.Equal(vm.Operator.CornerFidelityMinLineLength, minLineLength.Text);
                     minLineLength.Text = "3.50";
                     Assert.Equal(3.5, vm.Operator.CurrentRecipe.CornerFidelityMinLineLengthMm);

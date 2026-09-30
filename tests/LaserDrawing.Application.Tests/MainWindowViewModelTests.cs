@@ -250,7 +250,8 @@ public sealed class MainWindowViewModelTests
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
 
         Assert.True(viewModel.IsOperator);
-        Assert.Equal(5, viewModel.Operator.Patterns.Count);
+        // 内置图案集合：五角星／爱心／雪花（程序内生成）＋ 甲方 Logo（随程序集的内置 CAD 图纸），共 4 张。
+        Assert.Equal(4, viewModel.Operator.Patterns.Count);
         // 页签顺序与界面 TabControl 一致：第一项是「控制器连接」，也是打开工程页的落点。
         Assert.Equal(8, viewModel.Engineer.EngineerTabs.Count);
         Assert.Equal("控制器连接", viewModel.Engineer.EngineerTabs[0]);
@@ -265,7 +266,8 @@ public sealed class MainWindowViewModelTests
         Assert.Equal(viewModel.Operator.Patterns[0].Points.Max(point => point.V.Value), viewModel.Operator.Patterns[0].Points[0].V.Value);
         Assert.Contains("理论绘制时长", viewModel.Operator.TheoreticalDrawingDuration);
 
-        viewModel.Operator.SelectPatternCommand.Execute(viewModel.Operator.Patterns[3]);
+        viewModel.Operator.SelectPatternCommand.Execute(
+            viewModel.Operator.Patterns.Single(pattern => pattern.Id == "heart"));
         Assert.Equal("爱心", viewModel.Operator.SelectedPattern?.Name);
         Assert.Equal("内置图案", viewModel.Operator.PatternSource);
         Assert.NotEmpty(viewModel.Operator.PreviewPoints);
@@ -293,7 +295,7 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("演示", viewModel.Operator.SelectedRecipeName);
         Assert.Equal(200, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
         Assert.Equal(.20, viewModel.Operator.CurrentRecipe.SegmentToleranceMm);
-        Assert.Equal(500, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
+        Assert.Equal(1000, viewModel.Operator.CurrentRecipe.CornerAccelerationMmPerSecondSquared);
         viewModel.Operator.DrawingSpeed = "95.50";
         Assert.Equal(95.5, viewModel.Operator.CurrentRecipe.DrawingSpeedMmPerSecond);
 
@@ -967,24 +969,22 @@ public sealed class MainWindowViewModelTests
     }
 
     [Fact]
-    public async Task Lotus_builtin_pattern_is_a_closed_multi_petal_contour()
+    public async Task Logo_builtin_pattern_keeps_its_cad_contours_and_fixed_x()
     {
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
-        var lotus = Assert.Single(viewModel.Operator.Patterns, pattern => pattern.Id == "lotus");
+        var logo = Assert.Single(viewModel.Operator.Patterns, pattern => pattern.Id == "logo");
 
-        Assert.True(lotus.Points.Count >= 90);
-        Assert.Equal(lotus.Points[0], lotus.Points[^1]);
-
-        var radii = lotus.Points.Take(lotus.Points.Count - 1)
-            .Select(point => Math.Sqrt(point.U.Value * point.U.Value + point.V.Value * point.V.Value))
-            .ToArray();
-        var petalTips = Enumerable.Range(0, radii.Length)
-            .Count(index => radii[index] > radii[(index + radii.Length - 1) % radii.Length] &&
-                            radii[index] > radii[(index + 1) % radii.Length]);
-        Assert.Equal(6, petalTips);
+        // 甲方标识由内置 DXF 解析而来：多条独立折线轮廓（原图 16 条），不是一条连起来的线。
+        Assert.Equal("Logo", logo.Name);
+        Assert.Equal(16, logo.Contours.Count);
+        Assert.All(logo.Contours, contour => Assert.True(contour.Count >= 2));
+        Assert.Equal(logo.Contours.Sum(contour => contour.Count), logo.Points.Count);
+        // 固定 X 是这张图本身的性质：往返设置对它不生效，界面据此显示约束说明。
+        Assert.False(logo.AllowsXAxisMotion);
+        Assert.True(logo.IsXAxisFixed);
     }
 
     [Fact]
@@ -1101,7 +1101,7 @@ public sealed class MainWindowViewModelTests
         var viewModel = new MainWindowViewModel(coordinator, new ArtworkImportService(),
             new JobPreparationService(new ArtworkPlanningService(), coordinator, null));
 
-        Assert.Equal(5, viewModel.Operator.Patterns.Count);
+        Assert.Equal(4, viewModel.Operator.Patterns.Count);
         Assert.All(viewModel.Operator.Patterns, pattern => Assert.Equal("演示", pattern.Recipe));
 
         // 内置图案都推荐「演示」，选择图案后当前配方即该推荐配方（本版本只有这一种配方）。
@@ -1416,12 +1416,12 @@ public sealed class MainWindowViewModelTests
         Assert.Equal("230.00", first.Height);
         Assert.Equal("75.00", first.CenterX);
         Assert.Equal("-100.00", first.VerticalOffset);
-        // 随包默认：往返开启，范围 50～100 mm，每张图 1 次往返（自动次数），目标周期 10 秒。
+        // 随包默认：往返开启，范围 60～90 mm，每张图 1 次往返（手动次数），目标周期 20 秒。
         Assert.True(first.XReciprocationEnabled);
-        Assert.Equal("50.00", first.XMinPosition);
-        Assert.Equal("100.00", first.XMaxPosition);
+        Assert.Equal("60.00", first.XMinPosition);
+        Assert.Equal("90.00", first.XMaxPosition);
         Assert.Equal("1", first.XRoundTrips);
-        Assert.Equal("10", first.XRoundTripTargetPeriod);
+        Assert.Equal("20", first.XRoundTripTargetPeriod);
         Assert.True(first.IsXReciprocationInputEnabled);
 
         first.PaperDistance = "1200";
@@ -1463,13 +1463,13 @@ public sealed class MainWindowViewModelTests
         first.Width = "1,2";
         first.Width = "400"; // 恢复有效值后才能继续保存。
         first.CenterX = "80";
-        first.XMaxPosition = "40"; // 范围倒置（最小 50 > 最大 40）：不覆盖最后一次有效保存值。
+        first.XMaxPosition = "40"; // 范围倒置（最小 60 > 最大 40）：不覆盖最后一次有效保存值。
         first.XRoundTrips = "12";
 
         var second = CreateOperatorWithPaper(coordinator, store);
         Assert.Equal("400", second.Width);
         Assert.Equal("80", second.CenterX);
-        Assert.Equal("100.00", second.XMaxPosition);
+        Assert.Equal("90.00", second.XMaxPosition);
         Assert.Equal("1", second.XRoundTrips);
     }
 
@@ -1489,8 +1489,8 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Shipped_default_plans_the_reciprocated_range_on_the_new_travel_and_the_legacy_travel_blocks_it()
     {
-        // 新随包机器：X 软限位 0～150（裕量后 2～148）、Xc=75、绘图范围 50～100、往返开启。
-        // 结构模型按指定 X 求逆解，默认设置应当通过预检，且计划确实把绘制 X 分配到 50～100。
+        // 新随包机器：X 软限位 0～150（裕量后 2～148）、Xc=75、绘图范围 60～90、往返开启。
+        // 结构模型按指定 X 求逆解，默认设置应当通过预检，且计划确实把绘制 X 分配到 60～90。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -1515,8 +1515,8 @@ public sealed class MainWindowViewModelTests
     [Fact]
     public async Task Precheck_summary_reports_the_planned_x_range_round_trips_and_duration()
     {
-        // 新安装默认自动模式：预检摘要给出自动确定的次数、选择原因与时长区分；切换到手动后给出
-        // 设定次数；关闭往返时明确说明 X 固定为 Xc。
+        // 新安装默认手动次数模式（现场 2026-09-30 设定）：预检摘要给出手动次数与时长区分；
+        // 切换到自动后给出自动确定的次数与选择原因；关闭往返时明确说明 X 固定为 Xc。
         await using var controller = new SimulatedMotionController();
         var coordinator = new JobCoordinator(controller, new PreflightService());
         await coordinator.ConnectAsync(CancellationToken.None);
@@ -1533,20 +1533,20 @@ public sealed class MainWindowViewModelTests
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
-        Assert.True(viewModel.Operator.IsXRoundTripAuto, "新安装默认自动次数模式");
-        Assert.Contains("本图自动往返", viewModel.Operator.Message);
-        Assert.Contains("X 将在 50.00–100.00 mm 往返", viewModel.Operator.Message);
+        Assert.False(viewModel.Operator.IsXRoundTripAuto, "新安装默认手动次数模式");
+        Assert.Contains("X 将在 60.00–90.00 mm 往返 1 次", viewModel.Operator.Message);
         Assert.Contains("有效绘图预计", viewModel.Operator.Message);
         Assert.Contains("绘图及开关光等待预计", viewModel.Operator.Message);
 
-        viewModel.Operator.XRoundTripModeIndex = 1;
+        viewModel.Operator.XRoundTripModeIndex = 0; // 自动
         viewModel.CurrentRole = UserRoles.Engineer;
         viewModel.Engineer.PrioritizeDrawingSpeed = false;
         viewModel.Engineer.LocalDynamicSlowdown = false;
         await ((AsyncCommand)viewModel.Operator.PrecheckCommand).ExecuteAsync();
 
         Assert.True(viewModel.Operator.CanStart, string.Join(" ", viewModel.Operator.Failures));
-        Assert.Contains("X 将在 50.00–100.00 mm 往返 1 次", viewModel.Operator.Message);
+        Assert.True(viewModel.Operator.IsXRoundTripAuto);
+        Assert.Contains("本图自动往返", viewModel.Operator.Message);
 
         viewModel.Operator.XReciprocationEnabled = false;
         viewModel.CurrentRole = UserRoles.Engineer;
@@ -1743,10 +1743,10 @@ public sealed class MainWindowViewModelTests
         await running;
 
         Assert.False(oper.IsBatchRunning);
-        // 新装默认自动模式：批量结束后目标周期恢复可编辑。
+        // 新装默认手动次数模式：批量结束后手动次数恢复可编辑，目标周期在手动模式下保持休眠禁用。
         Assert.True(oper.IsXReciprocationInputEnabled);
-        Assert.True(oper.IsXRoundTripTargetPeriodInputEnabled);
-        Assert.False(oper.IsXRoundTripsInputEnabled);
+        Assert.False(oper.IsXRoundTripTargetPeriodInputEnabled);
+        Assert.True(oper.IsXRoundTripsInputEnabled);
     }
 
     [Fact]
@@ -1790,10 +1790,10 @@ public sealed class MainWindowViewModelTests
         var viewModel = WithFixedX(CreateOperatorWithBatch(coordinator, CreateBatchLibrary(), TestLimits.PlanningBaselineStore()));
         viewModel.CenterX = "0"; // Match the simulator's centered X travel.
         var star = viewModel.Patterns[0];
-        var spiral = viewModel.Patterns[2];
+        var snowflake = viewModel.Patterns[2];
         viewModel.SelectPatternCommand.Execute(star);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
-        viewModel.SelectPatternCommand.Execute(spiral);
+        viewModel.SelectPatternCommand.Execute(snowflake);
         viewModel.AddCurrentArtworkToBatchCommand.Execute(null);
 
         await using var advances = new JobExecutionRunner(coordinator, TimeSpan.FromMilliseconds(5));
@@ -1804,7 +1804,7 @@ public sealed class MainWindowViewModelTests
         {
             if (changed.PropertyName != nameof(OperatorViewModel.BatchProgressText)) return;
             if (viewModel.BatchProgressText.StartsWith($"正在绘制：{star.Name}")) firstStarted.TrySetResult();
-            if (viewModel.BatchProgressText.StartsWith($"正在绘制：{spiral.Name}")) secondStarted.TrySetResult();
+            if (viewModel.BatchProgressText.StartsWith($"正在绘制：{snowflake.Name}")) secondStarted.TrySetResult();
         };
 
         var running = ((AsyncCommand)viewModel.StartBatchCommand).ExecuteAsync();
@@ -1827,16 +1827,16 @@ public sealed class MainWindowViewModelTests
         deadline = DateTime.UtcNow.AddSeconds(5);
         while (viewModel.SelectedBatchItem?.Position != 2 && DateTime.UtcNow < deadline) await Task.Delay(10);
         Assert.Equal(2, viewModel.SelectedBatchItem!.Position);
-        Assert.Equal(spiral.Name, viewModel.DrawingName);
-        Assert.Equal(spiral.Points.Count, viewModel.PreviewPoints.Count);
+        Assert.Equal(snowflake.Name, viewModel.DrawingName);
+        Assert.Equal(snowflake.Points.Count, viewModel.PreviewPoints.Count);
 
         await ((AsyncCommand)viewModel.StopBatchCommand).ExecuteAsync();
         await running;
 
-        // 批次结束后中部预览与名称恢复为操作员正在编辑的图案（最后一次选中是旋涡）。
+        // 批次结束后中部预览与名称恢复为操作员正在编辑的图案（最后一次选中是雪花）。
         Assert.False(viewModel.IsBatchRunning);
-        Assert.Equal(spiral.Name, viewModel.DrawingName);
-        Assert.Equal(spiral.Points.Count, viewModel.PreviewPoints.Count);
+        Assert.Equal(snowflake.Name, viewModel.DrawingName);
+        Assert.Equal(snowflake.Points.Count, viewModel.PreviewPoints.Count);
     }
 
     [Fact]
