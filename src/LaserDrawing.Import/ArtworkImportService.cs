@@ -5,8 +5,11 @@ using LaserDrawing.Domain;
 namespace LaserDrawing.Import;
 
 /// <summary>Imports the open ASCII DXF entity subset required for the first production drawing workflow.</summary>
-public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellator
+public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellator, IBuiltinArtworkSource
 {
+    /// <summary>内置图案随本程序集发布，因此「谁来解析内置图纸」与「谁来解析操作员文件」是同一个实现。</summary>
+    public IReadOnlyList<BuiltinArtwork> LoadBuiltinArtwork() => BuiltinArtworkLibrary.Load();
+
     public async Task<ArtworkDocument> ImportAsync(string path, CancellationToken cancellationToken = default, ImportOptions? options = null)
     {
         cancellationToken.ThrowIfCancellationRequested();
@@ -60,6 +63,20 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         {
             return new(Path.GetFileName(path), [], [new("ART-DWG-PARSE", $"DWG 解析失败：{ex.Message}")]);
         }
+    }
+
+    /// <summary>
+    /// Parses an already-read DXF text snapshot. The built-in artwork ships inside the application assembly and
+    /// has no file to import from, so it enters the same parser, entity whitelist, planarity and chord-tolerance
+    /// rules as an operator import instead of getting a second, weaker reading of its own.
+    /// </summary>
+    public ArtworkDocument Parse(DxfSourceSnapshot source, ImportOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        options ??= new ImportOptions();
+        return options.IsValid
+            ? ParseSnapshot(source, options, CancellationToken.None)
+            : new(source.Name, [], [new("ART-OPTIONS", "曲线弦高容差必须为正的有限毫米值，且每条曲线至少允许两个点。")]);
     }
 
     public ArtworkDocument Retessellate(ArtworkDocument artwork, ImportOptions options, CancellationToken cancellationToken = default)
@@ -351,9 +368,10 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
         }
 
         var sampled = new List<PaperPoint>(count + 1);
-        // 半轴向量按 DXF 的椭圆参数方程给出：p(t) = 圆心 + 长轴向量·cos t + 长轴垂直向量·短长轴比·sin t。
+        // 半轴向量按 DXF 的椭圆参数方程给出：p(t) = 圆心 + 长轴向量·cos t + 长轴向量垂直方向·短长轴比·sin t。
         var curve = new EllipseCurve(new(centerX, centerY), new(majorX, majorY),
             new(-majorY * ratio, majorX * ratio));
+        var increases = end >= start;
         for (var index = 0; index <= count; index++)
         {
             if ((index & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -368,9 +386,15 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
             sampled.Add(point with
             {
                 IsCurveSample = index > 0 && index < count,
-                IncomingCurveRadiusMm = index > 0 ? majorRadius * ratio * ratio : null,
+                // 半径来源取该参数处的真实曲率半径（不再是全域保守值）：曲线保真的曲率上界另按参数区间
+                // 求解，这里的半径只服务于旧行为与诊断，取真值不会削弱任何保守判据。
+                IncomingCurveRadiusMm = index > 0 ? CurveRadiusAt(curve, parameter) : null,
                 OutgoingSourceCurve = index < count ? curve : null,
-                IncomingSourceCurve = index > 0 ? curve : null
+                IncomingSourceCurve = index > 0 ? curve : null,
+                OutgoingSourceParameter = index < count ? parameter : null,
+                IncomingSourceParameter = index > 0 ? parameter : null,
+                OutgoingParameterIncreases = increases,
+                IncomingParameterIncreases = increases
             });
         }
         foreach (var point in sampled)
@@ -416,11 +440,23 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 if (contour.Count < 2) continue;
                 var points = new List<PaperPoint>(contour.Count);
                 for (var index = 0; index < contour.Count; index++)
+                {
+                    // 离散参数必须随采样点保留：曲线保真据此在源几何上求该执行段的曲率上界与接缝切线；
+                    // 丢弃参数就只能退回采样弦角，角度会随最大线段长度改变。
+                    var parameter = contour[index].Parameter;
+                    var radius = curve.CurvatureRadius(parameter);
                     points.Add(contour[index].Point with
                     {
+                        IsCurveSample = index > 0 && index < contour.Count - 1,
+                        IncomingCurveRadiusMm = index > 0 && radius is { } value && double.IsFinite(value) && value > 0 ? value : null,
                         OutgoingSourceCurve = index < contour.Count - 1 ? curve : null,
-                        IncomingSourceCurve = index > 0 ? curve : null
+                        IncomingSourceCurve = index > 0 ? curve : null,
+                        OutgoingSourceParameter = index < contour.Count - 1 ? parameter : null,
+                        IncomingSourceParameter = index > 0 ? parameter : null,
+                        OutgoingParameterIncreases = index + 1 < contour.Count && contour[index + 1].Parameter >= parameter,
+                        IncomingParameterIncreases = index > 0 && parameter >= contour[index - 1].Parameter
                     });
+                }
                 contours.Add(points);
             }
         }
@@ -524,6 +560,10 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
             points[^1] = points[^1] with { OutgoingSourceCurve = curve };
 
         var sampled = new List<PaperPoint>(count);
+        var increases = sweep >= 0;
+        // 上一取样点的角度：末点用多段线顶点坐标替换，其角度由该坐标反求并对齐到同一支
+        // （周期参数跨 2π 时不能把末点参数折回负角，否则参数区间会反向）。
+        var previousAngle = initialAngle;
         for (var index = 1; index <= count; index++)
         {
             if ((index & 63) == 0) cancellationToken.ThrowIfCancellationRequested();
@@ -533,12 +573,24 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 error = new("ART-POLYLINE-BULGE", "bulge 弧段离散点超出有限坐标范围。");
                 return false;
             }
+            if (index == count)
+            {
+                // 末点坐标取自多段线顶点（权威值），因此其角度按该坐标反求；再取与上一取样点相差
+                // 整周数最小的那一支，保证参数区间单调、不出现整周跳变。
+                var solved = Math.Atan2(endY - centerY, endX - centerX);
+                angle = solved + 2 * Math.PI * Math.Round((previousAngle - solved) / (2 * Math.PI));
+            }
             sampled.Add((index == count ? end.Point : point with { IsCurveSample = true }) with
             {
                 IncomingCurveRadiusMm = radius,
                 OutgoingSourceCurve = index < count ? curve : null,
-                IncomingSourceCurve = curve
+                IncomingSourceCurve = curve,
+                OutgoingSourceParameter = index < count ? angle : null,
+                IncomingSourceParameter = angle,
+                OutgoingParameterIncreases = increases,
+                IncomingParameterIncreases = increases
             });
+            previousAngle = angle;
         }
         foreach (var point in sampled)
         {
@@ -570,7 +622,11 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
                 IsCurveSample = index > 0 && index < count,
                 IncomingCurveRadiusMm = index > 0 ? radius : null,
                 OutgoingSourceCurve = index < count ? curve : null,
-                IncomingSourceCurve = index > 0 ? curve : null
+                IncomingSourceCurve = index > 0 ? curve : null,
+                OutgoingSourceParameter = index < count ? angle : null,
+                IncomingSourceParameter = index > 0 ? angle : null,
+                OutgoingParameterIncreases = sweep >= 0,
+                IncomingParameterIncreases = sweep >= 0
             });
         }
         foreach (var point in sampled)
@@ -579,6 +635,13 @@ public sealed class ArtworkImportService : IArtworkImporter, IArtworkRetessellat
             points.Add(point);
         }
         return true;
+    }
+
+    /// <summary>椭圆在给定参数处的真实曲率半径（纸面 mm）；无法给出时返回 null，绝不返回 0 冒充直线。</summary>
+    private static double? CurveRadiusAt(EllipseCurve curve, double parameter)
+    {
+        var radius = curve.CurvatureRadius(parameter);
+        return radius is { } value && double.IsFinite(value) && value > 0 ? value : null;
     }
 
     // For a circular span θ, sagitta is r(1-cos(θ/2)).  An ellipse is an affine image of

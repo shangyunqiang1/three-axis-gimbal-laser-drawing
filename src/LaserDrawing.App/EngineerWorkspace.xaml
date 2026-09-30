@@ -450,7 +450,7 @@
                             <Grid IsEnabled="{Binding ConfigurationEditor.CanEdit}">
                                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <StackPanel Margin="0,0,14,0"><TextBlock Text="直线加减速度"/><TextBox Text="{Binding Operator.CornerAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方直线加减速度"/></StackPanel>
-                                <StackPanel Grid.Column="1"><TextBlock Text="曲线向心加速度上限"/><TextBox Text="{Binding Operator.CurveCentripetalAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方曲线向心加速度"/><TextBlock Text="仅对有半径来源的圆、圆弧、椭圆生效：局部速度不超过 √(此值 × 纸面半径)；可单独改为实测合适的值。" TextWrapping="Wrap" Foreground="#60738A" Margin="0,4,0,0"/></StackPanel>
+                                <StackPanel Grid.Column="1"><TextBlock Text="曲线向心加速度上限"/><TextBox Text="{Binding Operator.CurveCentripetalAcceleration, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方曲线向心加速度"/><TextBlock Text="{Binding Engineer.CurveCentripetalAccelerationHint}" TextWrapping="Wrap" Foreground="#60738A" Margin="0,4,0,0"/></StackPanel>
                             </Grid>
                             <TextBlock Text="距离与容差（mm）" FontWeight="Bold" Foreground="#1B2B41" Margin="0,14,0,6"/>
                             <Grid IsEnabled="{Binding ConfigurationEditor.CanEdit}">
@@ -461,13 +461,33 @@
                             </Grid>
                             <StackPanel Margin="0,14,0,0">
                                 <CheckBox Content="尖角保真（轮廓转角零速通过）" IsChecked="{Binding Engineer.PreserveCorners, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="CornerFidelityToggle"/>
-                                <TextBlock Text="开启后在真实转角局部减速到零；共线细分点及已知曲线的内部采样点连续通过。已知曲线同时受画曲线速度与向心加速度上限约束。可与下方两项同时开启。无曲线标记的折线和样条仍按转角处理。" TextWrapping="Wrap" Foreground="#526B84" Margin="0,4,0,10"/>
+                                <TextBlock Text="开启后在真实转角局部减速到零；共线细分点及已知曲线的内部采样点连续通过。已知曲线同时受画曲线速度与向心加速度上限约束。两直线转角按下方范围与最小直线长度筛选。无曲线标记的折线仍按转角处理。" TextWrapping="Wrap" Foreground="#526B84" Margin="0,4,0,10"/>
                                 <Grid Margin="0,0,0,10" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
                                     <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <TextBlock Text="尖角保真最小直线长度（mm）" VerticalAlignment="Center"/>
                                     <TextBox Grid.Column="1" Margin="8,0,10,0" Text="{Binding Operator.CornerFidelityMinLineLength, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="配方尖角保真最小直线长度" AutomationProperties.AutomationId="CornerFidelityMinLineLengthInput" ToolTip="只有转角两侧的直线都长于该值，才在该转角零速停车"/>
                                     <TextBlock Grid.Column="2" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#60738A" Text="只有转角两侧的直线都长于该值才零速停车；0 表示不设下限（所有真实转角都停车）。导入折线、离散样条弦这类微段逐点停车会看到接连的停顿，默认 5.00 mm 让它们按普通转角速度连续通过，长直线（如五角星边）仍保真。长度按共线细分段累计的整条直线计算，不按执行细分段。"/>
                                 </Grid>
+                                <Grid Margin="0,0,0,12" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="两直线转角范围（°）" VerticalAlignment="Center"/>
+                                    <TextBox Grid.Column="1" Margin="8,0,10,0" Text="{Binding Engineer.CornerStopMinAngle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.IsCornerAngleRangeEnabled}" AutomationProperties.Name="两直线转角范围下限" AutomationProperties.AutomationId="CornerStopMinAngleInput" ToolTip="行进方向转角下限；直行 0°、直角 90°、掉头 180°，不是多边形内角"/>
+                                    <TextBlock Grid.Column="2" Text="～" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBox Grid.Column="3" Text="{Binding Engineer.CornerStopMaxAngle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.IsCornerAngleRangeEnabled}" AutomationProperties.Name="两直线转角范围上限" AutomationProperties.AutomationId="CornerStopMaxAngleInput" ToolTip="行进方向转角上限，默认 180°"/>
+                                    <TextBlock Grid.Column="4" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#60738A" Text="行进方向转角：同向直行 0°、直角转弯 90°、掉头 180°（内角 30° 对应转向 150°）。默认 10°～180°；上下限均包含，0° 方向连续点不因本规则停车。0～180 内可调，下限不得大于上限。尖角保真关闭时输入禁用但保存值保留。"/>
+                                </Grid>
+                                <CheckBox Content="曲线保真（曲率限速与接缝保真）" IsChecked="{Binding Engineer.PreserveCurves, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="CurveFidelityToggle"/>
+                                <TextBlock Text="开启后对有源几何的圆、圆弧、椭圆和样条按曲率连续限速（v ≤ min(画曲线速度, √(向心上限 ÷ 区间最大曲率))），两条曲线的真实接缝切向转角命中范围时零速通过；平滑曲线内部不停点。普通无来源折线不自动拟合为曲线，也不因此得到曲率限速。复用「画曲线速度」「曲线向心上限」「小线段容差」「最大线段长度」，不新增重复的精度或平滑系数。" TextWrapping="Wrap" Foreground="#526B84" Margin="0,4,0,10"/>
+                                <Grid Margin="0,0,0,12" IsEnabled="{Binding ConfigurationEditor.CanEdit}">
+                                    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="80"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                    <TextBlock Text="两曲线接缝切向转角范围（°）" VerticalAlignment="Center"/>
+                                    <TextBox Grid.Column="1" Margin="8,0,10,0" Text="{Binding Engineer.CurveJoinStopMinAngle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.IsCurveJoinAngleRangeEnabled}" AutomationProperties.Name="两曲线接缝切向转角范围下限" AutomationProperties.AutomationId="CurveJoinStopMinAngleInput" ToolTip="比较上一曲线末端与下一曲线起端沿行进方向的单位切向量"/>
+                                    <TextBlock Grid.Column="2" Text="～" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                                    <TextBox Grid.Column="3" Text="{Binding Engineer.CurveJoinStopMaxAngle, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.IsCurveJoinAngleRangeEnabled}" AutomationProperties.Name="两曲线接缝切向转角范围上限" AutomationProperties.AutomationId="CurveJoinStopMaxAngleInput" ToolTip="切向转角上限，默认 180°"/>
+                                    <TextBlock Grid.Column="4" Margin="10,0,0,0" VerticalAlignment="Center" TextWrapping="Wrap" Foreground="#60738A" Text="比较上一条曲线末端与下一条曲线起端的单位切向量：相切=0°、掉头=180°。默认 5°～180°；用源解析切线判定，不用离散弦角或半径差，因此角度不随最大线段长度改变。相切但半径不同的两段圆弧不因半径差停车，仍受两侧曲率限速。曲线保真关闭时输入禁用但保存值保留。"/>
+                                </Grid>
+                                <CheckBox Content="直线／曲线切换零速" IsChecked="{Binding Engineer.StopAtLineCurveTransition, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="LineCurveTransitionToggle"/>
+                                <TextBlock Text="开启后，连续绘制中直线与曲线双向切换时，在交界点减速到零后再起步，相切连接也生效。不关闭连续插补，不增加停留或实际到位等待。关闭后按尖角保真与普通速度规划处理。该选项独立于两个保真开关，任意组合下可单独开启；默认关闭。" TextWrapping="Wrap" Foreground="#526B84" Margin="0,4,0,10"/>
                                 <CheckBox Content="轴动态限制优化（自动调整 X 往返）" IsChecked="{Binding Engineer.PrioritizeDrawingSpeed, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="DrawingSpeedPriorityToggle"/>
                                 <CheckBox Content="超限处局部降速" IsChecked="{Binding Engineer.LocalDynamicSlowdown, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" IsEnabled="{Binding Engineer.CanChangeDrawingSpeedPriority}" AutomationProperties.AutomationId="LocalDynamicSlowdownToggle" Margin="0,6,0,0"/>
                                 <TextBlock Text="两项都关闭时不考虑 X/A/B 动态限制。仅开启第一项时，超限先减少 X 往返次数，再缩短 X 行程；仍无法满足则预检失败。仅开启第二项时保持 X 设置不变，只在超限位置及必要的减速/恢复过渡段局部降低绘图速度。两项都开启时先调整 X 往返，仍超限才局部降速。两项均对所有配方生效，保存后下次启动保留。" TextWrapping="Wrap" Foreground="#60738A" Margin="0,5,0,0"/>
@@ -475,6 +495,8 @@
                             <StackPanel Margin="0,14,0,0">
                                 <TextBlock Text="X 往返绘制参数" FontWeight="Bold" Foreground="#1B2B41"/>
                                 <TextBlock Text="总开关“绘图时 X 往返”在操作员页纸面设置中；范围使用 X 轴伺服坐标（mm），自动次数按目标周期由预检确定。绘图自纸面中心 Xc 出发并回到 Xc（准备与收尾腿不再有 X 位移），X 最小/最大位置是往返的极值，因此 Xc 必须落在范围内，否则预检会拒绝并提示。修改后立即持久化，无需点击下方保存按钮。" Style="{StaticResource Caption}" Margin="0,4,0,10"/>
+                                <!-- 固定 X 图案（内置 Logo）被选中时这里的输入会禁用：先说明原因，否则只看到一片灰。 -->
+                                <TextBlock Text="{Binding Operator.XAxisMotionConstraintText}" Foreground="#B45309" TextWrapping="Wrap" Margin="0,-6,0,10" Visibility="{Binding Operator.HasXAxisMotionConstraint, Converter={StaticResource BoolToVisibility}}"/>
                                 <Grid>
                                     <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
                                     <StackPanel Margin="0,0,10,0"><TextBlock Text="X 最小位置（mm）"/><TextBox Text="{Binding Operator.XMinPosition, UpdateSourceTrigger=PropertyChanged}" AutomationProperties.Name="X 最小位置" AutomationProperties.AutomationId="XRecipMinInput" IsEnabled="{Binding Operator.IsXReciprocationInputEnabled}"/></StackPanel>

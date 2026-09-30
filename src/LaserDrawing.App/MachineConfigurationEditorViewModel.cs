@@ -116,9 +116,9 @@ public sealed class MachineConfigurationEditorViewModel : ObservableViewModel
             if (_recipeConfigurationStore is null) throw new InvalidOperationException("当前运行未配置配方文件存储。");
             var configuration = _owner.Operator.CreateRecipeConfiguration();
             _recipeConfigurationStore.Save(configuration);
-            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；尖角保真：{(configuration.PreserveCorners ? "开启" : "关闭")}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm）；自动调整 X 往返：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}；轴动态局部降速：{(configuration.LocalDynamicSlowdown ? "开启" : "关闭")}。";
+            Status = $"三种工艺配方已保存到 recipes.json；当前选择：{configuration.SelectedRecipeName}；尖角保真：{(configuration.PreserveCorners ? "开启" : "关闭")}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm，转角范围 {_owner.Operator.CornerStopMinAngle}～{_owner.Operator.CornerStopMaxAngle}°）；曲线保真：{(configuration.EffectivePreserveCurves ? "开启" : "关闭")}（接缝范围 {_owner.Operator.CurveJoinStopMinAngle}～{_owner.Operator.CurveJoinStopMaxAngle}°）；直线／曲线切换零速：{(configuration.StopAtLineCurveTransition ? "开启" : "关闭")}；自动调整 X 往返：{(configuration.PrioritizeDrawingSpeed ? "开启" : "关闭")}；轴动态局部降速：{(configuration.LocalDynamicSlowdown ? "开启" : "关闭")}。";
             _owner.ReportMessage(Status);
-            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；自动调整 X 往返 {configuration.PrioritizeDrawingSpeed}；轴动态局部降速 {configuration.LocalDynamicSlowdown}；尖角保真 {configuration.PreserveCorners}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm）。");
+            await _owner.RecordAsync("RecipesSaved", $"已保存三种工艺配方：当前选择 {configuration.SelectedRecipeName}；自动调整 X 往返 {configuration.PrioritizeDrawingSpeed}；轴动态局部降速 {configuration.LocalDynamicSlowdown}；尖角保真 {configuration.PreserveCorners}（最小直线 {_owner.Operator.CornerFidelityMinLineLength} mm，转角范围 {_owner.Operator.CornerStopMinAngle}～{_owner.Operator.CornerStopMaxAngle}°）；曲线保真 {configuration.EffectivePreserveCurves}（接缝范围 {_owner.Operator.CurveJoinStopMinAngle}～{_owner.Operator.CurveJoinStopMaxAngle}°）；直线／曲线切换零速 {configuration.StopAtLineCurveTransition}。");
         }
         catch (Exception error) { Status = $"工艺配方未保存：{error.Message}"; }
     }

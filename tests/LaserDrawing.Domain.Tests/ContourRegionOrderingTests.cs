@@ -140,11 +140,87 @@ public class ContourRegionOrderingTests
         Assert.Equal(50, ordered[2].IncomingCurveRadiusMm!.Value, 10);
         Assert.Equal(100, ordered[3].IncomingCurveRadiusMm!.Value, 10);
         Assert.Equal(70, ordered[4].IncomingCurveRadiusMm!.Value, 10);
-        // 曲线标记跟随点本身保留（引入段按首段实际几何双向判定来源）。
+        // 曲线标记与到达半径一样跟随线段迁移：反向后「离开第 j 点的段」就是原来的「到达第 j 点的段」。
+        // 只迁移半径而让来源曲线留在原位置，会让曲线保真在错误的参数区间上求曲率上界与接缝切线。
+        // 原收尾点（此处 (0,0)）反向后成为首点，它的到达侧来自原来的收尾段，离开侧指向原来的
+        // 第一段起点。
         Assert.Same(arc, ordered[0].IncomingSourceCurve);
         Assert.Same(arc, ordered[0].OutgoingSourceCurve);
         Assert.Same(arc, ordered[1].OutgoingSourceCurve);
-        Assert.Null(ordered[3].OutgoingSourceCurve);
+        // 反向后第 3 点是原起点：它现在有「离开」段（原来的第一段）因而带来源，没有「到达」段。
+        Assert.Same(arc, ordered[3].OutgoingSourceCurve);
+        Assert.Null(ordered[3].IncomingSourceCurve);
+    }
+
+    /// <summary>
+    /// 反转必须把源曲线参数与参数增大方向与几何成对迁移：曲线保真按执行段自己的参数区间求曲率上界，
+    /// 参数留在原位置就会取到另一条线段的区间（周期曲线上甚至可能取到完全不同的分支）。
+    /// 用开放笔划（不自最左端起笔）隔离反转本身：闭合轮廓还会同时发生旋转与收尾点补全，属于另一条规则。
+    /// </summary>
+    [Fact]
+    public void Reversal_moves_curve_parameters_and_direction_with_the_segments()
+    {
+        var arc = new ArcCurve(new(5, 5), 7.1);
+        // 开放笔划自右向左书写，排序要求自左端起笔，因此必然整体反转。
+        // 数据自洽：每一直达段的「离开」参数与它终点的「到达」参数描述同一段，数值相同。
+        var source = new[]
+        {
+            Point(20, 0) with { OutgoingSourceCurve = arc, OutgoingSourceParameter = 0.1, OutgoingParameterIncreases = true },
+            Point(10, 0) with
+            {
+                IncomingCurveRadiusMm = 100, IncomingSourceCurve = arc,
+                IncomingSourceParameter = 0.1, IncomingParameterIncreases = true,
+                OutgoingSourceCurve = arc, OutgoingSourceParameter = 0.2, OutgoingParameterIncreases = true
+            },
+            Point(0, 0) with
+            {
+                IncomingCurveRadiusMm = 50, IncomingSourceCurve = arc,
+                IncomingSourceParameter = 0.2, IncomingParameterIncreases = true
+            },
+        };
+        IReadOnlyList<IReadOnlyList<PaperPoint>> contours = [source];
+
+        var ordered = ContourRegionOrdering.Order(contours)[0];
+        Assert.Equal(new[] { (0d, 0d), (10d, 0d), (20d, 0d) },
+            ordered.Select(point => (point.U.Value, point.V.Value)));
+
+        // 反转后段序倒过来，且「离开/到达」成对交换：segment j 的离开参数与第 j+1 点的到达参数
+        // 必须来自同一段、数值相同。只交换来源曲线而不交换参数时，这条恒等式立刻被打破。
+        for (var index = 0; index + 1 < ordered.Count; index++)
+        {
+            Assert.NotNull(ordered[index].OutgoingSourceCurve);
+            Assert.Same(ordered[index].OutgoingSourceCurve, ordered[index + 1].IncomingSourceCurve);
+            Assert.NotNull(ordered[index].OutgoingSourceParameter);
+            Assert.NotNull(ordered[index + 1].IncomingSourceParameter);
+            Assert.Equal(ordered[index].OutgoingSourceParameter!.Value,
+                ordered[index + 1].IncomingSourceParameter!.Value, 12);
+            Assert.Equal(ordered[index].OutgoingParameterIncreases, ordered[index + 1].IncomingParameterIncreases);
+        }
+        // 具体取值：反转后第 j 点的「到达」参数是原来倒数第 j 段的到达参数（原来的离开参数）。
+        Assert.Equal(0.2, ordered[1].IncomingSourceParameter!.Value, 12);
+        Assert.Equal(0.1, ordered[2].IncomingSourceParameter!.Value, 12);
+        // 「离开」参数同样成对迁移：第 j 点的离开参数是原来倒数第 j 段的离开参数（原来的到达参数）。
+        Assert.Equal(0.2, ordered[0].OutgoingSourceParameter!.Value, 12);
+        Assert.Equal(0.1, ordered[1].OutgoingSourceParameter!.Value, 12);
+        // 新首点（原末点）没有到达段，新末点（原起点）没有离开段。
+        Assert.Null(ordered[0].IncomingSourceParameter);
+        Assert.Null(ordered[2].OutgoingSourceParameter);
+        // 反转只交换角色、不复制也不丢弃参数。
+        var before = source.SelectMany(point => new[] { point.IncomingSourceParameter, point.OutgoingSourceParameter })
+            .Where(value => value is not null).Select(value => value!.Value).OrderBy(value => value).ToArray();
+        var after = ordered.SelectMany(point => new[] { point.IncomingSourceParameter, point.OutgoingSourceParameter })
+            .Where(value => value is not null).Select(value => value!.Value).OrderBy(value => value).ToArray();
+        Assert.Equal(before, after);
+        Assert.Equal(new[] { 0.1, 0.1, 0.2, 0.2 }, after);
+        // 到达半径随段迁移：反向后到达第 j 点的段是原来的倒数第 j 段。
+        Assert.Null(ordered[0].IncomingCurveRadiusMm);
+        Assert.Equal(50, ordered[1].IncomingCurveRadiusMm!.Value, 10);
+        Assert.Equal(100, ordered[2].IncomingCurveRadiusMm!.Value, 10);
+        // 参数增大方向随段一起交换：全部段原本都沿参数增大方向，交换后仍全部为真。
+        Assert.All(ordered, point =>
+        {
+            Assert.True(point.IncomingParameterIncreases || point.OutgoingParameterIncreases);
+        });
     }
 
     [Fact]

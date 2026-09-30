@@ -159,10 +159,11 @@ public static class ContourRegionOrdering
         if (start != 0)
         {
             // 原收尾点随旋转进入走线中部：它原本是笔划终点（导入的收尾点不带曲线采样标记），
-            // 现在却成了内部接合点。带曲线来源时必须按曲线采样点标记，否则尖角保真会把曲线
-            // 内部点当成真拐角而零速停车；真实的直线拐点（无到达半径）保持原样。
+            // 现在却成了内部接合点。带曲线来源时必须按曲线采样点标记，否则曲线保真会把同一条
+            // 曲线的内部点当成真实接缝而零速停车；真实的直线拐点保持原样。旋转不改变段序列，
+            // 因此各点的「离开/到达」来源与参数仍然描述原来那两段，不需要迁移。
             var moved = rotated.Length - 1 - start;
-            if (rotated[moved].IncomingCurveRadiusMm is not null)
+            if (rotated[moved].IncomingCurveRadiusMm is not null || rotated[moved].IncomingSourceCurve is not null)
                 rotated[moved] = rotated[moved] with { IsCurveSample = true };
         }
         var du = rotated[1].U.Value - rotated[0].U.Value;
@@ -180,10 +181,10 @@ public static class ContourRegionOrdering
     }
 
     /// <summary>
-    /// 反转笔划。逐点曲线标记（IsCurveSample、Outgoing/IncomingSourceCurve）跟随点本身保留：
-    /// 引入段按首段实际几何双向判定来源（见 LeadInBuilder.ResolveCurve），与去重反向笔划的
-    /// 既有约定一致。到达半径随段走：反向后到达第 j 点的段是原来的倒数第 j 段，其半径存在
-    /// 原来的到达点上，必须随段迁移，否则曲线限速与尖角保真会取错端的半径。
+    /// 反转笔划。到达半径随段走：反向后到达第 j 点的段是原来的倒数第 j 段，其半径存在原来的到达点上，
+    /// 必须随段迁移，否则曲线限速与尖角保真会取错端的半径。源曲线身份、参数与参数增大方向同样必须
+    /// 随段迁移：反向后「离开第 j 点的段」就是原来的「到达第 j 点的段」，两者成对交换；只迁移半径
+    /// 而让来源曲线留在原位置，会让曲线保真在错误的参数区间上求曲率上界与接缝切线。
     /// </summary>
     private static IReadOnlyList<PaperPoint> Reverse(IReadOnlyList<PaperPoint> contour)
     {
@@ -192,9 +193,18 @@ public static class ContourRegionOrdering
         for (var index = 0; index < count; index++)
         {
             var point = contour[count - 1 - index];
-            reversed[index] = index == 0
-                ? point with { IncomingCurveRadiusMm = null }
-                : point with { IncomingCurveRadiusMm = contour[count - index].IncomingCurveRadiusMm };
+            reversed[index] = point with
+            {
+                // 反向后第 j 点到达的段是原来的第 count−1−j 段，其半径存在原来的到达点上（即原
+                // count−1−j+1 = count−j 点）；新首点没有到达段，半径为 null。
+                IncomingCurveRadiusMm = index == 0 ? null : contour[count - index].IncomingCurveRadiusMm,
+                OutgoingSourceCurve = point.IncomingSourceCurve,
+                IncomingSourceCurve = point.OutgoingSourceCurve,
+                OutgoingSourceParameter = point.IncomingSourceParameter,
+                IncomingSourceParameter = point.OutgoingSourceParameter,
+                OutgoingParameterIncreases = point.IncomingParameterIncreases,
+                IncomingParameterIncreases = point.OutgoingParameterIncreases
+            };
         }
         return reversed;
     }

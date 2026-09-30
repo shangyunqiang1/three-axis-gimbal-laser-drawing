@@ -10,10 +10,12 @@ public sealed class ArtworkPreviewTests
     {
         var card = new PatternCard("tiny", "tiny", "test",
         [
-            new(new(2730.438), new(1663.026)),
-            new(new(2730.496), new(1663.026)),
-            new(new(2730.496), new(1663.097)),
-            new(new(2730.438), new(1663.097))
+            [
+                new(new(2730.438), new(1663.026)),
+                new(new(2730.496), new(1663.026)),
+                new(new(2730.496), new(1663.097)),
+                new(new(2730.438), new(1663.097))
+            ]
         ]);
 
         var bounds = card.ThumbnailGeometry.Bounds;
@@ -29,7 +31,7 @@ public sealed class ArtworkPreviewTests
         var points = vertical
             ? new PaperPoint[] { new(new(2730.438), new(1663.026)), new(new(2730.438), new(1663.097)) }
             : [new(new(2730.438), new(1663.026)), new(new(2730.496), new(1663.026))];
-        var card = new PatternCard("line", "line", "test", points);
+        var card = new PatternCard("line", "line", "test", [points]);
 
         var bounds = card.ThumbnailGeometry.Bounds;
         Assert.InRange(vertical ? bounds.Height : bounds.Width, vertical ? 39 : 35, vertical ? 41 : 37);

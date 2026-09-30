@@ -2,8 +2,25 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.Application;
 
-/// <summary>One image in a batch demo. The artwork is planned and preflighted fresh for every pass.</summary>
-public sealed record BatchDemoItem(string Name, ArtworkDocument Artwork);
+/// <summary>
+/// One image in a batch demo. The artwork is planned and preflighted fresh for every pass.
+/// <para>
+/// <see cref="AllowsXAxisMotion"/> is false for an image that must be drawn without X movement (the built-in
+/// 固定 X logo). A batch shares one reciprocation setting, so the constraint is carried per image and applied by
+/// <see cref="ReciprocationFor"/> — otherwise a playlist would sweep X across a pattern that forbids it.
+/// </para>
+/// </summary>
+public sealed record BatchDemoItem(string Name, ArtworkDocument Artwork, bool AllowsXAxisMotion = true)
+{
+    /// <summary>
+    /// 本张图实际使用的往返设置：图案不允许 X 轴动作时一律固定 X，其余图片沿用同一份批量设置。
+    /// 批量预检与批量执行都走这一个入口，因此「预检说会往返、执行时却固定 X」这类分叉不会出现。
+    /// </summary>
+    public XReciprocationSettings? ReciprocationFor(XReciprocationSettings? requested) =>
+        requested is null || AllowsXAxisMotion
+            ? requested
+            : XReciprocationSettings.FixedX(requested.PrioritizeDrawingSpeed, requested.LocalDynamicSlowdown);
+}
 
 /// <summary>
 /// The paper setup, recipe and X reciprocation settings are shared by the whole list; only the laser-off
@@ -84,7 +101,7 @@ public sealed class BatchDemoRunner : IAsyncDisposable
                     try
                     {
                         prepared = await _preparation.PrepareAndCheckAsync(item.Artwork, settings.Setup, settings.Recipe,
-                                settings.XReciprocation, stopping.Token)
+                                item.ReciprocationFor(settings.XReciprocation), stopping.Token)
                             .ConfigureAwait(false);
                     }
                     catch (Exception error) when (error is not OperationCanceledException)

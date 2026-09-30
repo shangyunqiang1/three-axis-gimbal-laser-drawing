@@ -24,6 +24,25 @@ public sealed record PaperPoint(Millimeters U, Millimeters V)
     public SourceCurve? OutgoingSourceCurve { get; init; }
     /// <summary>到达该点的线段所属的源曲线几何；去重反向后的笔划首段可能由该描述定义。null 同上。</summary>
     public SourceCurve? IncomingSourceCurve { get; init; }
+    /// <summary>
+    /// 本点在「离开该点的线段」源曲线上的参数。曲线保真据此在源几何上求该执行段的曲率上界与接缝切线；
+    /// 布局缩放与平移不改变参数，只有源几何身份变化或没有来源时才为 null。
+    /// </summary>
+    public double? OutgoingSourceParameter { get; init; }
+    /// <summary>本点在「到达该点的线段」源曲线上的参数。</summary>
+    public double? IncomingSourceParameter { get; init; }
+    /// <summary>
+    /// 离开该点的线段的参数是否随行进方向增大。周期参数（圆、椭圆）跨 2π 分支时方向无法由两个端点
+    /// 参数的大小推断，必须显式记录；普通折线没有来源，保持 false。
+    /// </summary>
+    public bool OutgoingParameterIncreases { get; init; }
+    /// <summary>到达该点的线段的参数是否随行进方向增大。</summary>
+    public bool IncomingParameterIncreases { get; init; }
+
+    /// <summary>该点是否由已知源曲线几何定义（曲线保真的识别依据，不依赖半径字段是否恰好存在）。</summary>
+    public bool HasCurveSource =>
+        OutgoingSourceCurve is not null || IncomingSourceCurve is not null ||
+        IncomingCurveRadiusMm is not null;
 }
 public sealed record AxisPoint(Millimeters X, Degrees A, Degrees B)
 {
@@ -152,6 +171,18 @@ public sealed record XReciprocationSettings(
 
     public static XReciprocationSettings Default { get; } = new(true, new(50), new(100), 1);
 
+    /// <summary>
+    /// 绘图时 X 轴不动作的往返设置：X 固定在纸面中心 Xc，范围／次数／模式一律成为休眠值（不读原值，
+    /// 因此操作员输到一半的范围不会影响本次规划）。操作员关闭往返与「不允许 X 轴动作」的内置图案共用
+    /// 这一个构造，两条入口不会各写一份固定 X 的定义；动态选项原样保留，因为局部限速与往返开关无关。
+    /// </summary>
+    public static XReciprocationSettings FixedX(bool prioritizeDrawingSpeed = false, bool localDynamicSlowdown = false) =>
+        new(false, Default.MinX, Default.MaxX, 1)
+        {
+            PrioritizeDrawingSpeed = prioritizeDrawingSpeed,
+            LocalDynamicSlowdown = localDynamicSlowdown
+        };
+
     public IReadOnlyList<string> Validate()
     {
         var errors = new List<string>();
@@ -257,14 +288,50 @@ public sealed record Recipe(
     /// <summary>轮廓非共线转角零速衔接；共线细分点连续通过。</summary>
     public bool PreserveCorners { get; init; }
     /// <summary>
+    /// 曲线保真：对有源几何的圆、圆弧、椭圆与样条按曲率连续限速，并在真实曲线接缝达到切向转角范围时
+    /// 零速通过；平滑曲线内部不停点。普通无来源折线不自动拟合为曲线，也不因此得到曲率限速。
+    /// </summary>
+    public bool PreserveCurves { get; init; }
+    /// <summary>
+    /// 直线／曲线切换零速：同一连续亮光笔画中，直线与曲线双向切换的真实源几何交界处前后都为零速，
+    /// 相切连接也生效。独立于另外两个保真开关，任意组合下可单独开启。默认关闭。
+    /// </summary>
+    public bool StopAtLineCurveTransition { get; init; }
+    /// <summary>
+    /// 两直线转角范围下限（°，行进方向转角：直行 0、直角 90、掉头 180）。与上限一起筛选哪些真实
+    /// 直线转角零速衔接；仅受 <see cref="PreserveCorners"/> 与既有最小直线长度条件约束。默认 10°。
+    /// </summary>
+    public double CornerStopMinAngleDegrees { get; init; } = DefaultCornerStopMinAngleDegrees;
+    /// <summary>两直线转角范围上限（°）。默认 180°（覆盖大角度转向）。</summary>
+    public double CornerStopMaxAngleDegrees { get; init; } = DefaultCornerStopMaxAngleDegrees;
+    /// <summary>
+    /// 两曲线接缝切向转角范围下限（°，比较上一曲线末端与下一曲线起端沿行进方向的单位切向量）。
+    /// 仅受 <see cref="PreserveCurves"/> 约束，不使用直线长度阈值。默认 5°。
+    /// </summary>
+    public double CurveJoinStopMinAngleDegrees { get; init; } = DefaultCurveJoinStopMinAngleDegrees;
+    /// <summary>两曲线接缝切向转角范围上限（°）。默认 180°。</summary>
+    public double CurveJoinStopMaxAngleDegrees { get; init; } = DefaultCurveJoinStopMaxAngleDegrees;
+
+    public const double DefaultCornerStopMinAngleDegrees = 10;
+    public const double DefaultCornerStopMaxAngleDegrees = 180;
+    public const double DefaultCurveJoinStopMinAngleDegrees = 5;
+    public const double DefaultCurveJoinStopMaxAngleDegrees = 180;
+    /// <summary>角度比较的统一数值容差（°）：与长度阈值、毫米容差严格区分，不扩大为平滑区。</summary>
+    public const double AngleToleranceDegrees = 1e-6;
+
+    /// <summary>
     /// 尖角保真的最小直线长度（纸面 mm）：只有转角两侧的直线都超过该长度才在该转角零速衔接。
     /// 导入折线、离散样条弦这类微段组合若逐点停车，现场看到的是接连的中间停顿，这类短直线转角
     /// 按普通转角速度连续通过。长度按同向共线细分段累计的整条直线计算，不按执行细分段计算。
     /// 0 表示不设下限（所有真实转角零速，兼容旧行为）。
     /// </summary>
     public double CornerFidelityMinLineLengthMm { get; init; }
-    /// <summary>已知曲线的纸面向心加速度限值。null 沿用原加减速度，兼容旧配方。</summary>
+    /// <summary>已知曲线的纸面向心加速度限值。null 表示不做向心限速（兼容旧配方的显式关闭语义）。</summary>
     public double? CurveCentripetalAccelerationMmPerSecondSquared { get; init; }
+
+    /// <summary>
+    /// 生效的向心加速度上限：null 沿用原转角加减速度，兼容旧配方（旧代码里缺字段就是走这个兜底）。
+    /// </summary>
     public double EffectiveCurveCentripetalAccelerationMmPerSecondSquared =>
         CurveCentripetalAccelerationMmPerSecondSquared ?? CornerAccelerationMmPerSecondSquared;
     /// <summary>画曲线速度（纸面 mm/s）：已知圆/圆弧/椭圆的绘制段巡航上限。null 沿用绘制速度，兼容旧配方。</summary>
@@ -289,19 +356,36 @@ public sealed record Recipe(
     /// </summary>
     public const int MaxLaserDelayMs = 60000;
 
-    public IReadOnlyList<string> Validate() =>
-        string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
-        !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
-        CornerAccelerationMmPerSecondSquared <= 0 ||
-        (CurveCentripetalAccelerationMmPerSecondSquared is double curveAcceleration &&
-            (!double.IsFinite(curveAcceleration) || curveAcceleration <= 0)) ||
-        (CurveSpeedMmPerSecond is double curveSpeed && (!double.IsFinite(curveSpeed) || curveSpeed <= 0)) ||
-        (RapidSpeedMmPerSecond is double rapidSpeed && (!double.IsFinite(rapidSpeed) || rapidSpeed <= 0)) ||
-        !double.IsFinite(RapidApproachDistanceMm) || RapidApproachDistanceMm < 0 ||
-        !double.IsFinite(CornerFidelityMinLineLengthMm) || CornerFidelityMinLineLengthMm < 0 ||
-        (StandbySpeedMmPerSecond is double standbySpeed && (!double.IsFinite(standbySpeed) || standbySpeed <= 0)) ||
-        !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
-        LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs
-            ? ["配方参数无效。"]
-            : [];
+    public IReadOnlyList<string> Validate()
+    {
+        var errors = new List<string>();
+        if (string.IsNullOrWhiteSpace(Version) || !double.IsFinite(DrawingSpeedMmPerSecond) || !double.IsFinite(SegmentToleranceMm) ||
+            !double.IsFinite(CornerAccelerationMmPerSecondSquared) || DrawingSpeedMmPerSecond <= 0 || SegmentToleranceMm <= 0 ||
+            CornerAccelerationMmPerSecondSquared <= 0 ||
+            (CurveCentripetalAccelerationMmPerSecondSquared is double curveAcceleration &&
+                (!double.IsFinite(curveAcceleration) || curveAcceleration <= 0)) ||
+            (CurveSpeedMmPerSecond is double curveSpeed && (!double.IsFinite(curveSpeed) || curveSpeed <= 0)) ||
+            (RapidSpeedMmPerSecond is double rapidSpeed && (!double.IsFinite(rapidSpeed) || rapidSpeed <= 0)) ||
+            !double.IsFinite(RapidApproachDistanceMm) || RapidApproachDistanceMm < 0 ||
+            !double.IsFinite(CornerFidelityMinLineLengthMm) || CornerFidelityMinLineLengthMm < 0 ||
+            (StandbySpeedMmPerSecond is double standbySpeed && (!double.IsFinite(standbySpeed) || standbySpeed <= 0)) ||
+            !double.IsFinite(MaxSegmentLengthMm) || MaxSegmentLengthMm <= 0 || EffectiveBufferCapacity is < 2 or > 512 ||
+            LaserOnDelayMs is < 0 or > MaxLaserDelayMs || LaserOffDelayMs is < 0 or > MaxLaserDelayMs)
+            errors.Add("配方参数无效。");
+        ValidateAngleRange(errors, "两直线转角范围", CornerStopMinAngleDegrees, CornerStopMaxAngleDegrees);
+        ValidateAngleRange(errors, "两曲线接缝切向转角范围", CurveJoinStopMinAngleDegrees, CurveJoinStopMaxAngleDegrees);
+        return errors;
+    }
+
+    /// <summary>
+    /// 夹角范围必须满足 0 ≤ 下限 ≤ 上限 ≤ 180，且拒绝 NaN、无穷与颠倒范围（不静默交换或截断）。
+    /// 下限 = 上限 = 0 是合法的显式「取消该范围停点」：0° 方向连续点始终不因该规则停车。
+    /// </summary>
+    private static void ValidateAngleRange(List<string> errors, string name, double minimum, double maximum)
+    {
+        if (!double.IsFinite(minimum) || !double.IsFinite(maximum) || minimum < 0 || maximum > 180)
+            errors.Add($"{name}必须是 0–180 的有限数值。");
+        else if (minimum > maximum)
+            errors.Add($"{name}的下限不能大于上限（{minimum:F4}° > {maximum:F4}°）。");
+    }
 }

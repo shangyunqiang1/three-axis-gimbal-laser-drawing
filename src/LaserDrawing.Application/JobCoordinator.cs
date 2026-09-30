@@ -122,6 +122,25 @@ public sealed class PreflightService
         if (plan is not null && Math.Abs(plan.CornerFidelityMinLineLengthMm - recipe.CornerFidelityMinLineLengthMm) > 1e-9)
             failures.Add($"轨迹计划的尖角保真最小直线长度与当前配方不一致" +
                 $"（计划：{plan.CornerFidelityMinLineLengthMm:F2} mm；当前：{recipe.CornerFidelityMinLineLengthMm:F2} mm）。请重新预检后启动。");
+        // 曲线保真与「直线／曲线切换零速」同样进入计划快照：任一开关变化都会改变曲率限速与零速结点，
+        // 旧计划不能继续用。
+        if (plan is not null && plan.PreserveCurves != recipe.PreserveCurves)
+            failures.Add("轨迹计划的曲线保真选项与当前配方不一致，请重新预检后启动。");
+        if (plan is not null && plan.StopAtLineCurveTransition != recipe.StopAtLineCurveTransition)
+            failures.Add("轨迹计划的“直线／曲线切换零速”选项与当前配方不一致，请重新预检后启动。");
+        // 两类角度范围同属计划输入：任一边界变化都会改变哪些真实连接点零速。
+        if (plan is not null && AngleRangeChanged(
+                plan.CornerStopMinAngleDegrees, plan.CornerStopMaxAngleDegrees,
+                recipe.CornerStopMinAngleDegrees, recipe.CornerStopMaxAngleDegrees))
+            failures.Add($"轨迹计划的两直线转角范围与当前配方不一致" +
+                $"（计划：{plan.CornerStopMinAngleDegrees:0.###}°～{plan.CornerStopMaxAngleDegrees:0.###}°；" +
+                $"当前：{recipe.CornerStopMinAngleDegrees:0.###}°～{recipe.CornerStopMaxAngleDegrees:0.###}°）。请重新预检后启动。");
+        if (plan is not null && AngleRangeChanged(
+                plan.CurveJoinStopMinAngleDegrees, plan.CurveJoinStopMaxAngleDegrees,
+                recipe.CurveJoinStopMinAngleDegrees, recipe.CurveJoinStopMaxAngleDegrees))
+            failures.Add($"轨迹计划的两曲线接缝切向转角范围与当前配方不一致" +
+                $"（计划：{plan.CurveJoinStopMinAngleDegrees:0.###}°～{plan.CurveJoinStopMaxAngleDegrees:0.###}°；" +
+                $"当前：{recipe.CurveJoinStopMinAngleDegrees:0.###}°～{recipe.CurveJoinStopMaxAngleDegrees:0.###}°）。请重新预检后启动。");
         // 绘制点与空移腿（含待机位）都必须落在生效软限位内；限位取自控制器，不是本地默认值。
         if (plan is not null && enforcedLimits is { } limits)
         {
@@ -148,6 +167,13 @@ public sealed class PreflightService
         }
         return failures.Count == 0 ? PreflightResult.Success : new(false, failures);
     }
+
+    /// <summary>
+    /// 角度范围是否发生了变化（作为预检有效性判据）。与 Domain 的角度比较容差同量级：范围进入计划
+    /// 快照与哈希，任何边界变化都必须让旧预检失效。
+    /// </summary>
+    private static bool AngleRangeChanged(double plannedMin, double plannedMax, double currentMin, double currentMax) =>
+        Math.Abs(plannedMin - currentMin) > 1e-9 || Math.Abs(plannedMax - currentMax) > 1e-9;
 
     /// <summary>
     /// 批量上传（一次 DirectCommand 事务携带整段 MOVEABS/参数串）下单次事务只占一次往返：

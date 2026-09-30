@@ -283,8 +283,9 @@ public sealed class MainWindowViewModelTests
             // 机构标定 carries nine rows, the manual page shows its state in the axis columns and carries none,
             // 控制器连接 keeps its address form and guidance column and carries none,
             // 激光控制 lists TTL output, polarity, gate delays, readback and manual output,
-            // 工艺配方 lists the ten recipe values plus the corner-fidelity minimum line length.
-            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" or "控制器连接" => 0, "激光控制" => 5, "工艺配方" => 11, _ => 4 };
+            // 工艺配方 lists the recipe values, the corner-fidelity minimum line length, the two angle ranges
+            // (直线转角范围、曲线接缝切向转角范围) and the 直线／曲线切换零速 state.
+            var expected = tab switch { "机构标定" => 9, "轴参数" or "手动动作" or "控制器连接" => 0, "激光控制" => 5, "工艺配方" => 14, _ => 4 };
             Assert.Equal(expected, viewModel.Engineer.EngineerDetailRows.Count);
         }
 

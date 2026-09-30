@@ -172,6 +172,9 @@ public static class LeadInBuilder
         var points = new List<PlanePoint> { startPoint };
         Subdivide(from, to, 0);
         var samples = new List<LeadInSample>(parameters.Count);
+        // 引入段沿参数递增还是递减由延长点与起点参数的先后决定：曲线保真据此在源几何上取向，
+        // 不能假定方向恒定（不同曲线上延长点可能小于或大于起点参数）。
+        var increases = to >= from;
         for (var index = 0; index < parameters.Count; index++)
         {
             var radius = curve.CurvatureRadius(parameters[index]);
@@ -180,8 +183,12 @@ public static class LeadInBuilder
                 // 引入段与正式曲线绘制使用同一套曲线速度与向心规则。
                 IsCurveSample = true,
                 IncomingCurveRadiusMm = radius is { } value && double.IsFinite(value) && value > 0 ? value : null,
-                OutgoingSourceCurve = curve,
-                IncomingSourceCurve = curve
+                OutgoingSourceCurve = index < parameters.Count - 1 ? curve : null,
+                IncomingSourceCurve = index > 0 ? curve : null,
+                OutgoingSourceParameter = index < parameters.Count - 1 ? parameters[index] : null,
+                IncomingSourceParameter = index > 0 ? parameters[index] : null,
+                OutgoingParameterIncreases = increases,
+                IncomingParameterIncreases = increases
             };
             if (!curve.TryArcLengthBetween(from, parameters[index], out var distance, out var arcError))
                 throw new PlanningException($"关光引入的曲线弧长无法核对：{arcError}", PlanningFailureCategory.TrajectoryInfeasible);

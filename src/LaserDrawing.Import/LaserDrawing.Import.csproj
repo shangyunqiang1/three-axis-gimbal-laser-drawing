@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <ItemGroup>
     <ProjectReference Include="..\LaserDrawing.Application\LaserDrawing.Application.csproj" />
@@ -9,6 +9,13 @@
     <!-- MIT-licensed, pure managed, no transitive dependencies on net8.0: reads the proprietary DWG
          container so ArtworkImportService can hand the ASCII DXF path a document it already understands. -->
     <PackageReference Include="ACadSharp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- 内置「Logo」图案的 CAD 原文：与 doc\测试样例\logo.dxf 是同一份文件，不复制副本以免两处漂移。
+         以嵌入资源随程序集发布，运行时不依赖磁盘上的样例目录；它留在这里而不是表现层，因为读图纸原文
+         与解析都属于导入实现，表现层只认 IBuiltinArtworkSource 契约。 -->
+    <EmbeddedResource Include="..\..\doc\测试样例\logo.dxf" Link="Assets\logo.dxf" LogicalName="LaserDrawing.Import.Assets.logo.dxf" />
   </ItemGroup>
 
   <PropertyGroup>

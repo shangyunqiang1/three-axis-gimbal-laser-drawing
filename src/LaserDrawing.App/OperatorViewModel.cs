@@ -7,18 +7,32 @@ using LaserDrawing.Domain;
 
 namespace LaserDrawing.App;
 
-public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnlyList<PaperPoint> Points)
+/// <summary>
+/// 一张内置图案卡。轮廓是逐条保存的（Logo 由 16 条 CAD 折线组成），缩略图与预览因此不会把彼此独立的轮廓
+/// 用一条线连起来；<see cref="Points"/> 只是全部轮廓点的顺序拼接，供单轮廓图案与既有断言读取。
+/// </summary>
+public sealed record PatternCard(string Id, string Name, string Recipe, IReadOnlyList<IReadOnlyList<PaperPoint>> Contours)
 {
-    public Geometry ThumbnailGeometry { get; } = ArtworkPreview.Create([Points], 46, 50, 5).Geometry;
-    public bool IsClosed { get; } = Points.Count > 1 && Points[0] == Points[^1];
-    public int ContourVertexCount { get; } = Points.Count > 1 && Points[0] == Points[^1] ? Points.Count - 1 : Points.Count;
+    public IReadOnlyList<PaperPoint> Points { get; } = Contours.SelectMany(contour => contour).ToArray();
+    public Geometry ThumbnailGeometry { get; } = ArtworkPreview.Create(Contours, 46, 50, 5).Geometry;
+    public bool IsClosed { get; } = Contours.Count > 0 && Contours.All(contour => contour.Count > 1 && contour[0] == contour[^1]);
+    public int ContourVertexCount { get; } = Contours.Sum(contour => contour.Count > 1 && contour[0] == contour[^1] ? contour.Count - 1 : contour.Count);
+    /// <summary>
+    /// 该图案是否允许 X 轴动作。false 表示固定 X 图案：绘图时 X 轴不动作（X 固定在纸面中心 Xc），
+    /// 往返设置对这张图不生效。约束随卡片声明，规划与界面读取同一处。
+    /// </summary>
+    public bool AllowsXAxisMotion { get; init; } = true;
+    /// <summary>固定 X 图案在卡片上的标记；绑定可见性用（转换器只能取正向布尔）。</summary>
+    public bool IsXAxisFixed => !AllowsXAxisMotion;
 
     public override string ToString() => $"{Name}，{ContourVertexCount} 个轮廓顶点{(IsClosed ? "（闭合）" : "")}，推荐：{Recipe}";
 }
 public sealed record RecipeCard(string Name, string Version, string DrawingSpeed, string SegmentTolerance, string CornerAcceleration,
     string MaxSegmentLength = "5.00", string? CurveCentripetalAcceleration = null,
     string? CurveSpeed = null, string? RapidSpeed = null, string? StandbySpeed = null,
-    string? RapidApproachDistance = null, string? CornerFidelityMinLineLength = null);
+    string? RapidApproachDistance = null, string? CornerFidelityMinLineLength = null,
+    string? CornerStopMinAngle = null, string? CornerStopMaxAngle = null,
+    string? CurveJoinStopMinAngle = null, string? CurveJoinStopMaxAngle = null);
 
 /// <summary>
 /// One playlist slot as shown to the operator. The geometry object is shared with the source card, and the
@@ -85,6 +99,12 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// </summary>
     public const string DefaultCornerFidelityMinLineLength = "5.00";
 
+    /// <summary>旧 recipes.json 缺少角度范围字段时的回退值（°），与 Domain 默认值一致。</summary>
+    public const string DefaultCornerStopMinAngle = "10.00";
+    public const string DefaultCornerStopMaxAngle = "180.00";
+    public const string DefaultCurveJoinStopMinAngle = "5.00";
+    public const string DefaultCurveJoinStopMaxAngle = "180.00";
+
     private readonly JobCoordinator _coordinator;
     private readonly IArtworkImporter _artworkImporter;
     private readonly JobPreparationService _preparation;
@@ -103,6 +123,10 @@ public sealed class OperatorViewModel : ObservableViewModel
     private bool _prioritizeDrawingSpeed;
     private bool _localDynamicSlowdown;
     private bool _preserveCorners;
+    private bool _preserveCurves;
+    private bool _stopAtLineCurveTransition;
+    private string _cornerStopMinAngle = DefaultCornerStopMinAngle, _cornerStopMaxAngle = DefaultCornerStopMaxAngle,
+        _curveJoinStopMinAngle = DefaultCurveJoinStopMinAngle, _curveJoinStopMaxAngle = DefaultCurveJoinStopMaxAngle;
     private string _patternSource = "内置图案", _message = "";
     private int _currentStep = 1;
     private bool _canStart, _hasPrechecked;
@@ -211,18 +235,17 @@ public sealed class OperatorViewModel : ObservableViewModel
             });
         };
 
-        Patterns =
-        [
-            new("star", "五角星", "演示", Star()),
-            new("lotus", "莲花", "演示", Lotus()),
-            new("spiral", "旋涡", "演示", Spiral()),
-            new("heart", "爱心", "演示", Heart()),
-            new("snowflake", "雪花", "演示", Snowflake())
-        ];
+        // 内置图案 = 程序内生成的图样 + 导入服务提供的内置 CAD 图纸（Logo）。用契约查询而不是新增构造参数：
+        // 替换导入器的测试替身不实现 IBuiltinArtworkSource，就只少这张 CAD 来源的卡，其它内置图案照常可用。
+        Patterns = BuiltinPatternLibrary.Load(_artworkImporter as IBuiltinArtworkSource);
         var loadedRecipes = recipeConfiguration ?? RecipeConfiguration.Default;
         _prioritizeDrawingSpeed = loadedRecipes.PrioritizeDrawingSpeed;
         _localDynamicSlowdown = loadedRecipes.LocalDynamicSlowdown;
         _preserveCorners = loadedRecipes.PreserveCorners;
+        // 旧配置缺 PreserveCurves 时按旧尖角保真推导（保持旧文件向心限速的开关意图）；
+        // 「直线／曲线切换零速」缺字段一律 false，避免升级后凭空增加停点。
+        _preserveCurves = loadedRecipes.EffectivePreserveCurves;
+        _stopAtLineCurveTransition = loadedRecipes.StopAtLineCurveTransition;
         Recipes = loadedRecipes.Recipes.ToArray();
         SelectedPattern = Patterns[0];
         var initialRecipe = Recipes.FirstOrDefault(recipe => recipe.Name == loadedRecipes.SelectedRecipeName) ?? Recipes[0];
@@ -237,7 +260,11 @@ public sealed class OperatorViewModel : ObservableViewModel
         _standbySpeed = initialRecipe.StandbySpeed ?? initialRecipe.RapidSpeed ?? initialRecipe.DrawingSpeed;
         _rapidApproachDistance = initialRecipe.RapidApproachDistance ?? "5.00";
         _cornerFidelityMinLineLength = initialRecipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength;
-        UpdatePreview(SelectedPattern.Points);
+        _cornerStopMinAngle = initialRecipe.CornerStopMinAngle ?? DefaultCornerStopMinAngle;
+        _cornerStopMaxAngle = initialRecipe.CornerStopMaxAngle ?? DefaultCornerStopMaxAngle;
+        _curveJoinStopMinAngle = initialRecipe.CurveJoinStopMinAngle ?? DefaultCurveJoinStopMinAngle;
+        _curveJoinStopMaxAngle = initialRecipe.CurveJoinStopMaxAngle ?? DefaultCurveJoinStopMaxAngle;
+        UpdatePreview(SelectedPattern.Contours);
         RefreshCustomPatterns();
         RefreshBatchPlaylist();
 
@@ -459,6 +486,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             OnPropertyChanged(nameof(IsBuiltInPatternSource));
             OnPropertyChanged(nameof(IsCustomPatternSource));
             UpdatePreview(CurrentArtwork());
+            NotifyPatternXAxisConstraint();
             NotifyArtworkProperties();
             InvalidatePrecheck();
         }
@@ -476,17 +504,40 @@ public sealed class OperatorViewModel : ObservableViewModel
     public string CenterX { get => _centerX; set { if (Set(ref _centerX, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string VerticalOffset { get => _verticalOffset; set { if (Set(ref _verticalOffset, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     // X 往返设置：位于操作员页 Xc 参数下方；范围使用 X 轴伺服绝对坐标（mm），仅约束绘图阶段。
+    /// <summary>
+    /// 操作员在纸面设置里保存的往返开关（落盘到 paper-setup.json）。它是操作员的偏好，不会因为选中了
+    /// 某个不允许 X 轴动作的内置图案而被改写——切回其它图案后按原偏好恢复。界面与规划读的是
+    /// <see cref="IsXReciprocationEffective"/>。
+    /// </summary>
     public bool XReciprocationEnabled
     {
         get => _xReciprocationEnabled;
         set
         {
             if (!Set(ref _xReciprocationEnabled, value)) return;
+            // 生效开关由保存的开关与图案约束共同决定，这里必须一并通知：复选框绑定的是生效值。
+            OnPropertyChanged(nameof(IsXReciprocationEffective));
             NotifyXReciprocationInputAvailability();
             AdvanceToPaperStep();
             SavePaperSetup();
         }
     }
+    /// <summary>
+    /// 本次真正生效的往返开关 = 操作员保存的开关 且 当前图案允许 X 轴动作。复选框绑定这里，因此固定 X
+    /// 图案下显示的就是实际会发生的事（X 不动，复选框为未勾选且禁用）；写入只在允许时转交保存的开关，
+    /// 锁定期间界面已禁用，这一层是防御而不是正常路径。
+    /// </summary>
+    public bool IsXReciprocationEffective
+    {
+        get => XReciprocationEnabled && PatternAllowsXAxisMotion;
+        set { if (PatternAllowsXAxisMotion) XReciprocationEnabled = value; }
+    }
+    /// <summary>当前图案是否允许 X 轴动作；内置固定 X 图案（Logo）为 false，自定义图案不受该约束。</summary>
+    public bool PatternAllowsXAxisMotion => PatternSource == "自定义图案" || SelectedPattern?.AllowsXAxisMotion != false;
+    /// <summary>固定 X 图案的说明行；允许 X 动作时为空，界面据此整行折叠。</summary>
+    public bool HasXAxisMotionConstraint => !PatternAllowsXAxisMotion;
+    public string XAxisMotionConstraintText => PatternAllowsXAxisMotion ? "" :
+        $"「{SelectedPattern?.Name}」为固定 X 图案：绘图时 X 轴不动作（X 固定在纸面中心 Xc），往返设置本次不生效。";
     public string XMinPosition { get => _xMinPosition; set { if (Set(ref _xMinPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string XMaxPosition { get => _xMaxPosition; set { if (Set(ref _xMaxPosition, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
     public string XRoundTrips { get => _xRoundTrips; set { if (Set(ref _xRoundTrips, value)) { AdvanceToPaperStep(); SavePaperSetup(); } } }
@@ -511,8 +562,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         get => _xRoundTripTargetPeriod;
         set { if (Set(ref _xRoundTripTargetPeriod, value)) { AdvanceToPaperStep(); SavePaperSetup(); } }
     }
-    /// <summary>关闭往返后保留参数值并禁用相关输入；批量占用设备时与其它纸面输入一同禁用。</summary>
-    public bool IsXReciprocationInputEnabled => IsManualControlEnabled && XReciprocationEnabled;
+    /// <summary>往返未生效（关闭往返，或当前图案固定 X）时保留参数值并禁用相关输入；批量占用设备时与其它纸面输入一同禁用。</summary>
+    public bool IsXReciprocationInputEnabled => IsManualControlEnabled && IsXReciprocationEffective;
+    /// <summary>固定 X 图案下连开关本身也禁用：此时勾选它不会有任何效果。</summary>
+    public bool IsXReciprocationToggleEnabled => IsManualControlEnabled && PatternAllowsXAxisMotion;
     /// <summary>手动往返次数仅在手动模式（且往返开启）下可编辑；自动模式下次数由预检确定。</summary>
     public bool IsXRoundTripsInputEnabled => IsXReciprocationInputEnabled && !IsXRoundTripAuto;
     /// <summary>目标周期仅在自动模式（且往返开启）下可编辑；手动模式按设定次数执行，周期休眠。</summary>
@@ -525,8 +578,22 @@ public sealed class OperatorViewModel : ObservableViewModel
     private void NotifyXReciprocationInputAvailability()
     {
         OnPropertyChanged(nameof(IsXReciprocationInputEnabled));
+        OnPropertyChanged(nameof(IsXReciprocationToggleEnabled));
         OnPropertyChanged(nameof(IsXRoundTripsInputEnabled));
         OnPropertyChanged(nameof(IsXRoundTripTargetPeriodInputEnabled));
+    }
+
+    /// <summary>
+    /// 图案切换会改变「本次是否允许 X 轴动作」：生效开关、开关与输入的可用性、以及固定 X 说明行必须一起
+    /// 刷新，否则界面会停留在上一个图案的状态（固定 X 图案下仍显示可勾选的往返开关）。
+    /// </summary>
+    private void NotifyPatternXAxisConstraint()
+    {
+        OnPropertyChanged(nameof(PatternAllowsXAxisMotion));
+        OnPropertyChanged(nameof(IsXReciprocationEffective));
+        OnPropertyChanged(nameof(HasXAxisMotionConstraint));
+        OnPropertyChanged(nameof(XAxisMotionConstraintText));
+        NotifyXReciprocationInputAvailability();
     }
 
     /// <summary>“停止演示”的可用性与禁用原因同源，成对刷新避免按钮与提示说的不是一回事。</summary>
@@ -543,8 +610,101 @@ public sealed class OperatorViewModel : ObservableViewModel
         internal set
         {
             if (!Set(ref _preserveCorners, value)) return;
+            NotifyAngleAvailability();
             InvalidatePrecheck();
         }
+    }
+
+    /// <summary>
+    /// 曲线保真：对有源几何的圆、圆弧、椭圆与样条按曲率连续限速，并在真实曲线接缝达到切向转角范围时
+    /// 零速通过。普通无来源折线不自动拟合为曲线，也不因此得到曲率限速。
+    /// </summary>
+    public bool PreserveCurves
+    {
+        get => _preserveCurves;
+        internal set
+        {
+            if (!Set(ref _preserveCurves, value)) return;
+            NotifyAngleAvailability();
+            InvalidatePrecheck();
+        }
+    }
+
+    /// <summary>
+    /// 生效的曲线保真值：加载旧 recipes.json 时已按旧尖角保真推导过（见构造函数），因此这里与
+    /// <see cref="PreserveCurves"/> 同值；单独暴露是为了让「持久化值可能为 null」的兼容路径显式可见。
+    /// </summary>
+    public bool EffectivePreserveCurves => PreserveCurves;
+
+    /// <summary>
+    /// 直线／曲线切换零速：连续亮光笔画中直线与曲线双向切换时前后都为零速，相切连接也生效。
+    /// 独立于另外两个保真开关，任意组合下可单独开启；默认关闭。
+    /// </summary>
+    public bool StopAtLineCurveTransition
+    {
+        get => _stopAtLineCurveTransition;
+        internal set
+        {
+            if (!Set(ref _stopAtLineCurveTransition, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
+    /// <summary>
+    /// 两直线转角范围（°，行进方向转角：直行 0、直角 90、掉头 180）。保真开关关闭时输入禁用但保存值保留；
+    /// 修改任一边界都会让旧预检失效并更新计划哈希。
+    /// </summary>
+    public string CornerStopMinAngle
+    {
+        get => _cornerStopMinAngle;
+        set
+        {
+            if (!Set(ref _cornerStopMinAngle, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
+    public string CornerStopMaxAngle
+    {
+        get => _cornerStopMaxAngle;
+        set
+        {
+            if (!Set(ref _cornerStopMaxAngle, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
+    /// <summary>两曲线接缝切向转角范围（°）：比较上一曲线末端与下一曲线起端的单位切向量。</summary>
+    public string CurveJoinStopMinAngle
+    {
+        get => _curveJoinStopMinAngle;
+        set
+        {
+            if (!Set(ref _curveJoinStopMinAngle, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
+    public string CurveJoinStopMaxAngle
+    {
+        get => _curveJoinStopMaxAngle;
+        set
+        {
+            if (!Set(ref _curveJoinStopMaxAngle, value)) return;
+            InvalidatePrecheck();
+        }
+    }
+
+    /// <summary>直线转角范围是否可编辑：只在尖角保真开启时有意义（关闭时禁用但保留保存值）。</summary>
+    public bool IsCornerAngleRangeEnabled => PreserveCorners;
+
+    /// <summary>曲线接缝范围是否可编辑：只在曲线保真开启时有意义（关闭时禁用但保留保存值）。</summary>
+    public bool IsCurveJoinAngleRangeEnabled => PreserveCurves;
+
+    private void NotifyAngleAvailability()
+    {
+        OnPropertyChanged(nameof(IsCornerAngleRangeEnabled));
+        OnPropertyChanged(nameof(IsCurveJoinAngleRangeEnabled));
     }
 
     public bool PrioritizeDrawingSpeed
@@ -715,7 +875,8 @@ public sealed class OperatorViewModel : ObservableViewModel
         {
             if (!Set(ref _selectedPattern, value)) return;
             CancelPendingImport();
-            if (PatternSource == "内置图案") UpdatePreview(value?.Points ?? []);
+            if (PatternSource == "内置图案") UpdatePreview(value?.Contours ?? []);
+            NotifyPatternXAxisConstraint();
             NotifyArtworkProperties();
             InvalidatePrecheck();
         }
@@ -844,6 +1005,12 @@ public sealed class OperatorViewModel : ObservableViewModel
         _machineOptions?.LaserOnDelayMs ?? 0, _machineOptions?.LaserOffDelayMs ?? 0)
         {
             PreserveCorners = PreserveCorners,
+            PreserveCurves = PreserveCurves,
+            StopAtLineCurveTransition = StopAtLineCurveTransition,
+            CornerStopMinAngleDegrees = ParseRecipeValue(CornerStopMinAngle),
+            CornerStopMaxAngleDegrees = ParseRecipeValue(CornerStopMaxAngle),
+            CurveJoinStopMinAngleDegrees = ParseRecipeValue(CurveJoinStopMinAngle),
+            CurveJoinStopMaxAngleDegrees = ParseRecipeValue(CurveJoinStopMaxAngle),
             CurveCentripetalAccelerationMmPerSecondSquared = ParseRecipeValue(CurveCentripetalAcceleration),
             CurveSpeedMmPerSecond = ParseRecipeValue(CurveSpeed),
             RapidSpeedMmPerSecond = ParseRecipeValue(RapidSpeed),
@@ -1256,11 +1423,12 @@ public sealed class OperatorViewModel : ObservableViewModel
             var xReciprocation = BuildXReciprocation();
             var failures = new List<string>();
             var executionPoints = 0;
-            // 每张图独立选次数（自动模式下按各自基准估时确定）；摘要逐图给出结果，不互相代表。
+            // 每张图独立选次数（自动模式下按各自基准估时确定），且固定 X 图案在本张图上强制关闭往返；
+            // 摘要逐图给出结果，不互相代表。
             var perImageCounts = new List<string>(items.Count);
             foreach (var item in items)
             {
-                var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, xReciprocation, CancellationToken.None);
+                var preparation = await _preparation.PrepareAndCheckAsync(item.Artwork, setup, recipe, item.ReciprocationFor(xReciprocation), CancellationToken.None);
                 if (version != _precheckVersion)
                 {
                     BatchPrecheckMessage = "参数或设备状态在批量预检期间发生变化，请重新开始批量演示。";
@@ -1310,7 +1478,7 @@ public sealed class OperatorViewModel : ObservableViewModel
             if (entry.Kind == "内置图案")
             {
                 if (Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } pattern)
-                    items.Add(new BatchDemoItem(pattern.Name, new ArtworkDocument(pattern.Name, [pattern.Points], [])));
+                    items.Add(new BatchDemoItem(pattern.Name, new ArtworkDocument(pattern.Name, pattern.Contours, []), pattern.AllowsXAxisMotion));
                 continue;
             }
             if (_savedPatterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } saved)
@@ -1352,7 +1520,7 @@ public sealed class OperatorViewModel : ObservableViewModel
         if (index < 0 || index >= _batchPlaylist.Count) return null;
         var entry = _batchPlaylist[index];
         if (entry.Kind == "内置图案")
-            return Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } pattern ? [pattern.Points] : null;
+            return Patterns.FirstOrDefault(pattern => pattern.Id == entry.Id)?.Contours;
         return _savedPatterns.FirstOrDefault(pattern => pattern.Id == entry.Id) is { } saved
             ? saved.Contours.Select(ToContour).ToArray()
             : null;
@@ -1733,8 +1901,7 @@ public sealed class OperatorViewModel : ObservableViewModel
     /// </summary>
     private XReciprocationSettings BuildXReciprocation()
     {
-        if (!XReciprocationEnabled) return new XReciprocationSettings(false, XReciprocationSettings.Default.MinX, XReciprocationSettings.Default.MaxX, 1)
-            { PrioritizeDrawingSpeed = PrioritizeDrawingSpeed, LocalDynamicSlowdown = LocalDynamicSlowdown };
+        if (!IsXReciprocationEffective) return XReciprocationSettings.FixedX(PrioritizeDrawingSpeed, LocalDynamicSlowdown);
         var minX = Parse(XMinPosition);
         var maxX = Parse(XMaxPosition);
         var roundTrips = 1;
@@ -1845,12 +2012,25 @@ public sealed class OperatorViewModel : ObservableViewModel
                 RapidSpeedMmPerSecond = ParseRecipeValue(recipe.RapidSpeed ?? recipe.DrawingSpeed),
                 StandbySpeedMmPerSecond = ParseRecipeValue(recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed),
                 RapidApproachDistanceMm = ParseRecipeValue(recipe.RapidApproachDistance ?? "5.00"),
-                CornerFidelityMinLineLengthMm = ParseRecipeValue(recipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength)
+                CornerFidelityMinLineLengthMm = ParseRecipeValue(recipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength),
+                // 持久化的曲线保真值可能为 null（旧文件缺字段）：这里按生效值校验，与预检和规划一致。
+                PreserveCurves = EffectivePreserveCurves,
+                StopAtLineCurveTransition = StopAtLineCurveTransition,
+                CornerStopMinAngleDegrees = ParseRecipeValue(recipe.CornerStopMinAngle ?? DefaultCornerStopMinAngle),
+                CornerStopMaxAngleDegrees = ParseRecipeValue(recipe.CornerStopMaxAngle ?? DefaultCornerStopMaxAngle),
+                CurveJoinStopMinAngleDegrees = ParseRecipeValue(recipe.CurveJoinStopMinAngle ?? DefaultCurveJoinStopMinAngle),
+                CurveJoinStopMaxAngleDegrees = ParseRecipeValue(recipe.CurveJoinStopMaxAngle ?? DefaultCurveJoinStopMaxAngle)
             }.Validate();
             if (validation.Count != 0)
                 throw new InvalidOperationException($"配方“{recipe.Name}”无效：{string.Join(" ", validation)}");
         }
-        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed, PreserveCorners, LocalDynamicSlowdown);
+        return new RecipeConfiguration(1, SelectedRecipeName, Recipes.ToArray(), PrioritizeDrawingSpeed, PreserveCorners,
+            LocalDynamicSlowdown)
+        {
+            // 首次正常保存写入显式布尔值：此后启动的往返不再依赖「缺字段按尖角保真推导」的兼容路径。
+            PreserveCurves = EffectivePreserveCurves,
+            StopAtLineCurveTransition = StopAtLineCurveTransition
+        };
     }
 
     private void ApplyRecipe(string name)
@@ -1868,6 +2048,10 @@ public sealed class OperatorViewModel : ObservableViewModel
         StandbySpeed = recipe.StandbySpeed ?? recipe.RapidSpeed ?? recipe.DrawingSpeed;
         RapidApproachDistance = recipe.RapidApproachDistance ?? "5.00";
         CornerFidelityMinLineLength = recipe.CornerFidelityMinLineLength ?? DefaultCornerFidelityMinLineLength;
+        CornerStopMinAngle = recipe.CornerStopMinAngle ?? DefaultCornerStopMinAngle;
+        CornerStopMaxAngle = recipe.CornerStopMaxAngle ?? DefaultCornerStopMaxAngle;
+        CurveJoinStopMinAngle = recipe.CurveJoinStopMinAngle ?? DefaultCurveJoinStopMinAngle;
+        CurveJoinStopMaxAngle = recipe.CurveJoinStopMaxAngle ?? DefaultCurveJoinStopMaxAngle;
         OnPropertyChanged(nameof(CurrentRecipe));
     }
 
@@ -1887,6 +2071,10 @@ public sealed class OperatorViewModel : ObservableViewModel
             StandbySpeed = StandbySpeed,
             RapidApproachDistance = RapidApproachDistance,
             CornerFidelityMinLineLength = CornerFidelityMinLineLength,
+            CornerStopMinAngle = CornerStopMinAngle,
+            CornerStopMaxAngle = CornerStopMaxAngle,
+            CurveJoinStopMinAngle = CurveJoinStopMinAngle,
+            CurveJoinStopMaxAngle = CurveJoinStopMaxAngle,
             MaxSegmentLength = MaxSegmentLength
         };
         if (updated == current) return;
@@ -1895,7 +2083,7 @@ public sealed class OperatorViewModel : ObservableViewModel
 
     private IReadOnlyList<IReadOnlyList<PaperPoint>> CurrentArtwork() => PatternSource == "自定义图案"
         ? _customArtwork?.IsUsable == true ? _customArtwork.Contours : []
-        : SelectedPattern is null ? [] : [SelectedPattern.Points];
+        : SelectedPattern?.Contours ?? [];
 
     private void UpdatePreview(IReadOnlyList<PaperPoint> artwork)
     {
@@ -1908,66 +2096,6 @@ public sealed class OperatorViewModel : ObservableViewModel
         PreviewPoints = preview.Points;
         PreviewGeometry = preview.Geometry;
     }
-
-    private static IReadOnlyList<PaperPoint> Star()
-    {
-        var vertices = Enumerable.Range(0, 10).Select(index =>
-        {
-            var angle = Math.PI / 2 + index * Math.PI / 5;
-            var radius = index % 2 == 0 ? 120 : 48;
-            return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
-        }).ToArray();
-        return [.. vertices, vertices[0]];
-    }
-    private static IReadOnlyList<PaperPoint> Lotus()
-    {
-        var points = Enumerable.Range(0, 96).Select(index =>
-        {
-            var angle = index * 2 * Math.PI / 96;
-            var radius = 92 + 38 * Math.Cos(6 * angle);
-            return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
-        }).ToArray();
-        return [.. points, points[0]];
-    }
-    private static IReadOnlyList<PaperPoint> Spiral() => Enumerable.Range(0, 72).Select(index =>
-    {
-        var angle = index * Math.PI / 9;
-        var radius = 4 + index * 1.7;
-        return new PaperPoint(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
-    }).ToArray();
-    private static IReadOnlyList<PaperPoint> Heart() => Enumerable.Range(0, 80).Select(index =>
-    {
-        var t = index * 2 * Math.PI / 79;
-        return new PaperPoint(new(9 * Math.Pow(Math.Sin(t), 3)), new(7 * Math.Cos(t) - 3 * Math.Cos(2 * t) - 1.5 * Math.Cos(3 * t) - .7 * Math.Cos(4 * t)));
-    }).ToArray();
-    private static IReadOnlyList<PaperPoint> Snowflake()
-    {
-        const double armRadius = 150;
-        const double branchRadius = 86;
-        const double branchLength = 45;
-        var points = new List<PaperPoint> { new(new(0), new(0)) };
-
-        for (var arm = 0; arm < 6; arm++)
-        {
-            var angle = Math.PI / 2 + arm * Math.PI / 3;
-            var tip = PolarPoint(angle, armRadius);
-            var branchBase = PolarPoint(angle, branchRadius);
-            points.Add(tip);
-            points.Add(branchBase);
-            points.Add(Offset(branchBase, angle + Math.PI / 3, branchLength));
-            points.Add(branchBase);
-            points.Add(Offset(branchBase, angle - Math.PI / 3, branchLength));
-            points.Add(branchBase);
-            points.Add(new(new(0), new(0)));
-        }
-
-        return points;
-    }
-
-    private static PaperPoint PolarPoint(double angle, double radius) => new(new(radius * Math.Cos(angle)), new(radius * Math.Sin(angle)));
-    private static PaperPoint Offset(PaperPoint point, double angle, double distance) =>
-        new(new(point.U.Value + distance * Math.Cos(angle)), new(point.V.Value + distance * Math.Sin(angle)));
-    private static IReadOnlyList<PaperPoint> Points(params (double X, double Y)[] coordinates) => coordinates.Select(point => new PaperPoint(new(point.X), new(point.Y))).ToArray();
 
     private bool TryGetLaidOutArtwork(out IReadOnlyList<IReadOnlyList<PaperPoint>> artwork, out string? error)
     {

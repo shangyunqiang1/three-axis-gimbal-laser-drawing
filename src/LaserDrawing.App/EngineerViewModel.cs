@@ -80,6 +80,94 @@ public sealed class EngineerViewModel : ObservableViewModel
             if (!CanChangeDrawingSpeedPriority) return;
             _owner.Operator.PreserveCorners = value;
             OnPropertyChanged();
+            OnPropertyChanged(nameof(IsCornerAngleRangeEnabled));
+        }
+    }
+
+    /// <summary>曲线保真：与尖角保真同级的独立开关，打开后按源几何曲率连续限速并处理曲线接缝。</summary>
+    public bool PreserveCurves
+    {
+        get => _owner.Operator.PreserveCurves;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.PreserveCurves = value;
+            OnPropertyChanged();
+            OnPropertyChanged(nameof(IsCurveJoinAngleRangeEnabled));
+            OnPropertyChanged(nameof(CurveCentripetalAccelerationHint));
+        }
+    }
+
+    /// <summary>直线／曲线切换零速：独立选项，任意保真组合下都可单独开启。</summary>
+    public bool StopAtLineCurveTransition
+    {
+        get => _owner.Operator.StopAtLineCurveTransition;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.StopAtLineCurveTransition = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public bool IsCornerAngleRangeEnabled => _owner.Operator.IsCornerAngleRangeEnabled;
+    public bool IsCurveJoinAngleRangeEnabled => _owner.Operator.IsCurveJoinAngleRangeEnabled;
+
+    /// <summary>
+    /// 曲线向心上限的说明文案随「曲线保真」开关变化：曲线保真关闭时该限制未启用，必须直接说明，
+    /// 不能让人误以为它正在生效。
+    /// </summary>
+    public string CurveCentripetalAccelerationHint => _owner.Operator.PreserveCurves
+        ? "曲线保真开启：按源几何曲率上界限速，局部速度不超过 min(画曲线速度, √(此值 ÷ 区间最大曲率))；圆用精确半径，椭圆按解析极值，样条按有界自适应细分。"
+        : "曲线保真关闭：该限制未启用（输入值仅保留，不参与规划）。开启「曲线保真」后才按源几何曲率限速。";
+
+    public string CornerStopMinAngle
+    {
+        get => _owner.Operator.CornerStopMinAngle;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.CornerStopMinAngle = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string CornerStopMaxAngle
+    {
+        get => _owner.Operator.CornerStopMaxAngle;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.CornerStopMaxAngle = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string CurveJoinStopMinAngle
+    {
+        get => _owner.Operator.CurveJoinStopMinAngle;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.CurveJoinStopMinAngle = value;
+            OnPropertyChanged();
+        }
+    }
+
+    public string CurveJoinStopMaxAngle
+    {
+        get => _owner.Operator.CurveJoinStopMaxAngle;
+        set
+        {
+            _owner.RequireEngineerAccess();
+            if (!CanChangeDrawingSpeedPriority) return;
+            _owner.Operator.CurveJoinStopMaxAngle = value;
+            OnPropertyChanged();
         }
     }
 
@@ -235,7 +323,16 @@ public sealed class EngineerViewModel : ObservableViewModel
             new("直线加减速度", $"{_owner.Operator.CornerAcceleration} mm/s²", "路径切向加减速前瞻"),
             new("尖角保真最小直线", $"{_owner.Operator.CornerFidelityMinLineLength} mm",
                 "转角两侧的直线都长于该值才零速停车；0 不设下限"),
-            new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²", "按半径限制已知曲线速度"),
+            new("两直线转角范围", $"{_owner.Operator.CornerStopMinAngle}° ～ {_owner.Operator.CornerStopMaxAngle}°",
+                "行进方向转角：直行 0°、直角 90°、掉头 180°；尖角保真开启时才生效"),
+            new("两曲线接缝切向转角范围", $"{_owner.Operator.CurveJoinStopMinAngle}° ～ {_owner.Operator.CurveJoinStopMaxAngle}°",
+                "比较上一曲线末端与下一曲线起端的单位切向量；曲线保真开启时才生效，不用半径差或采样弦角"),
+            new("曲线向心上限", $"{_owner.Operator.CurveCentripetalAcceleration} mm/s²",
+                _owner.Operator.PreserveCurves
+                    ? "按源几何曲率限制已知曲线速度（曲线保真开启）"
+                    : "曲线保真关闭：该限制未启用，输入值仅保留"),
+            new("直线／曲线切换零速", _owner.Operator.StopAtLineCurveTransition ? "开启" : "关闭",
+                "开启时直线与曲线双向切换的前后段都为零速，相切也生效；独立于两个保真开关"),
             new("缓冲容量", $"{_owner.Operator.EffectiveBufferCapacity} 项", "来自已连接控制器或受控配置")
         ],
         "激光控制" =>
@@ -261,6 +358,15 @@ public sealed class EngineerViewModel : ObservableViewModel
         OnPropertyChanged(nameof(PrioritizeDrawingSpeed));
         OnPropertyChanged(nameof(LocalDynamicSlowdown));
         OnPropertyChanged(nameof(PreserveCorners));
+        OnPropertyChanged(nameof(PreserveCurves));
+        OnPropertyChanged(nameof(StopAtLineCurveTransition));
+        OnPropertyChanged(nameof(IsCornerAngleRangeEnabled));
+        OnPropertyChanged(nameof(IsCurveJoinAngleRangeEnabled));
+        OnPropertyChanged(nameof(CurveCentripetalAccelerationHint));
+        OnPropertyChanged(nameof(CornerStopMinAngle));
+        OnPropertyChanged(nameof(CornerStopMaxAngle));
+        OnPropertyChanged(nameof(CurveJoinStopMinAngle));
+        OnPropertyChanged(nameof(CurveJoinStopMaxAngle));
         if (_coordinator.State == JobState.FaultLocked &&
             _coordinator.LastManualLaserTestStopReason is not null &&
             _coordinator.LatestSnapshot?.Laser != OutputState.Off)
